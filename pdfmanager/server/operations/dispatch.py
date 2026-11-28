@@ -639,6 +639,25 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
         notes.append(
             f"{src.name}: exported {res['pages']} page(s) ({res['duration_sec']}s audio, {res['backend']})"
         )
+    elif op == "study":
+        from pdfmanager import study
+
+        fmt = str(opts.get("format") or "tsv").strip().lower()
+        if fmt not in ("tsv", "csv", "md", "pdf"):
+            fmt = "tsv"
+        out = out_dir / f"{src.stem}_study.{fmt}"
+        deck = study.export_study(
+            src, out,
+            fmt=fmt,
+            pages=str(opts.get("pages") or "").strip() or None,
+            password=password,
+            max_cards=max(5, min(200, int(opts.get("max_cards") or 40))),
+            use_ai=bool(opts.get("use_ai", False)),
+        )
+        notes.append(
+            f"{src.name}: generated {len(deck['cards'])} study card(s) "
+            f"({deck['highlights_used']} highlight(s), .{fmt})"
+        )
     # -- end of pptx and html --
     elif op == "from-office":
         out = out_dir / f"{src.stem}.pdf"

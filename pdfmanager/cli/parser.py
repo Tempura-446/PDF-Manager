@@ -623,6 +623,38 @@ def build_parser():
     sp.add_argument("--password", help=f"password for encrypted PDFs (or set {PASSWORD_ENV})")
     sp.add_argument("--json", action="store_true", help="print JSON")
 
+    def cmd_study(a):
+        from pdfmanager import study
+
+        fmt = (a.format or (Path(a.output).suffix.lstrip(".").lower() if a.output else "tsv") or "tsv").lower()
+        if fmt not in ("tsv", "csv", "md", "pdf"):
+            fmt = "tsv"
+        out = Path(a.output) if a.output else Path(a.input).with_name(f"{Path(a.input).stem}_study.{fmt}")
+        deck = study.export_study(
+            a.input, out,
+            fmt=fmt,
+            pages=a.pages,
+            password=a.password,
+            max_cards=a.max_cards,
+            use_ai=bool(a.ai),
+        )
+        if a.json:
+            print(json.dumps({**deck, "output": str(out)}, indent=2, ensure_ascii=False))
+        else:
+            print(f"Generated {len(deck['cards'])} study card(s) ({deck['highlights_used']} highlight(s)) → {out}")
+        return 0
+
+    sp = other("study", cmd_study,
+               "export PDF highlights & pages into Anki flashcards (.tsv/.csv) or a Study Guide (.md/.pdf)")
+    sp.add_argument("input", metavar="input.pdf", help="PDF to turn into flashcards / study guide")
+    sp.add_argument("-o", "--output", help="output file path (.tsv, .csv, .md, or .pdf)")
+    sp.add_argument("--format", choices=("tsv", "csv", "md", "pdf"), help="output format (default: inferred or tsv)")
+    sp.add_argument("-p", "--pages", help="page range (e.g. 1-10)")
+    sp.add_argument("--max-cards", type=int, default=40, help="maximum flashcards to generate (default: 40)")
+    sp.add_argument("--ai", action="store_true", help="enhance Q&A flashcards using configured local LLM")
+    sp.add_argument("--password", help=f"password for encrypted PDFs (or set {PASSWORD_ENV})")
+    sp.add_argument("--json", action="store_true", help="print JSON")
+
     sp = other("cbz-to-pdf", cmd_cbz_to_pdf,
                "convert a .cbz comic/manga archive to a PDF (natural page sort + optional RTL viewer)")
     sp.add_argument("input", metavar="input.cbz", help="CBZ archive to convert")
