@@ -642,10 +642,10 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
     elif op == "study":
         from pdfmanager import study
 
-        fmt = str(opts.get("format") or "tsv").strip().lower()
-        if fmt not in ("tsv", "csv", "md", "pdf"):
-            fmt = "tsv"
-        out = out_dir / f"{src.stem}_study.{fmt}"
+        raw_fmt = str(opts.get("format") or "tsv").strip().lower()
+        fmt = {"tsv": "tsv", "csv": "csv", "md": "md", "pdf": "pdf"}.get(raw_fmt, "tsv")
+        ext = {"tsv": ".tsv", "csv": ".csv", "md": ".md", "pdf": ".pdf"}[fmt]
+        out = out_dir / (src.stem + "_study" + ext)
         deck = study.export_study(
             src, out,
             fmt=fmt,

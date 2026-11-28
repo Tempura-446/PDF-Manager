@@ -926,9 +926,14 @@ class ReaderRoutesMixin:
         file_id = str(fields.get("id") or "").strip()
         password = fields.get("password") or None
         pages = str(fields.get("pages") or "").strip() or None
-        fmt = str(fields.get("format") or "tsv").strip().lower().lstrip(".")
-        if fmt not in ("tsv", "csv", "md", "pdf"):
-            fmt = "tsv"
+        raw_fmt = str(fields.get("format") or "tsv").strip().lower().lstrip(".")
+        fmt_spec = {
+            "tsv": ("tsv", "study.tsv", "text/tab-separated-values; charset=utf-8"),
+            "csv": ("csv", "study.csv", "text/csv; charset=utf-8"),
+            "md": ("md", "study.md", "text/markdown; charset=utf-8"),
+            "pdf": ("pdf", "study.pdf", "application/pdf"),
+        }
+        fmt, out_name, mime = fmt_spec.get(raw_fmt, fmt_spec["tsv"])
         try:
             max_cards = max(5, min(200, int(fields.get("max_cards") or 40)))
         except (TypeError, ValueError):
@@ -938,12 +943,6 @@ class ReaderRoutesMixin:
         if not uploads and (opened_path is None or not opened_path.is_file()):
             raise UserError("PDF not found")
 
-        mime_map = {
-            "tsv": "text/tab-separated-values; charset=utf-8",
-            "csv": "text/csv; charset=utf-8",
-            "md": "text/markdown; charset=utf-8",
-            "pdf": "application/pdf",
-        }
         with tempfile.TemporaryDirectory(prefix="pdfm-study-") as tmp:
             tmp_dir = Path(tmp)
             if uploads:
@@ -953,7 +952,7 @@ class ReaderRoutesMixin:
             else:
                 src = _resolve_opened_pdf(opened_path, tmp)
                 stem = opened_path.stem
-            out = tmp_dir / f"study.{fmt}"
+            out = tmp_dir / out_name
             deck = study.export_study(
                 src, out,
                 fmt=fmt,
@@ -968,7 +967,7 @@ class ReaderRoutesMixin:
         return self._send(
             HTTPStatus.OK,
             raw,
-            mime_map[fmt],
+            mime,
             {
                 "X-Pdfm-Filename": urllib.parse.quote(fname),
                 "X-Pdfm-Note": urllib.parse.quote(note),
