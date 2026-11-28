@@ -1236,6 +1236,7 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   gap: 14px;
 }
 .shelf-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   text-align: left;
@@ -1248,6 +1249,82 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   transition: transform 0.12s ease, border-color 0.12s ease;
 }
 .shelf-card:hover { transform: translateY(-2px); border-color: var(--accent); }
+.shelf-fav-btn {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(18, 20, 26, 0.78);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.12s ease;
+}
+.shelf-fav-btn.starred {
+  opacity: 1;
+  color: #facc15;
+}
+.shelf-card:hover .shelf-fav-btn,
+.shelf-card:focus-within .shelf-fav-btn {
+  opacity: 1;
+}
+.shelf-fav-btn:hover { transform: scale(1.1); }
+.shelf-tags-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.shelf-tag-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.shelf-tag-pill:hover { border-color: var(--accent); }
+.shelf-tag-pill.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.shelf-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+}
+.shelf-tag-mini {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  opacity: 0.82;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shelf-tag-edit {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  opacity: 0.55;
+  cursor: pointer;
+}
+.shelf-card:hover .shelf-tag-edit,
+.shelf-tag-edit:hover { opacity: 1; }
 .shelf-thumb {
   position: relative;
   width: 100%;

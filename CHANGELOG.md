@@ -4,6 +4,18 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 0.96.0
+
+Bookshelf 2.0 — Favorites (`★`), Custom Tags & Offline Smart Auto-Categorization:
+
+- **Favorites & Custom Tags (`bookshelf.py`, `server/reader_routes.py`, `gui.py`).**
+  - Added persistent per-book metadata (`bookshelf-meta.json`) with `toggle_favorite()` (`POST /api/library/favorite`) and `set_tags()` (`POST /api/library/tags`).
+  - Upgraded `GET /api/library` (`scan_library()`) to enrich every book with `favorite` & `tags`, aggregate `all_tags` counts + `favorites_count`, and filter by `?tag=...`, `?favorite=1`, or text query (including tag names).
+- **Offline Smart Auto-Tagging (`bookshelf.py`, `POST /api/library/auto-tag`).**
+  - Added `suggest_tags_for_book()` and `auto_tag_library()` to classify PDFs, EPUBs, and CBZ/CBR manga offline into **Invoices & Receipts**, **Contracts & Legal**, **Research Papers**, **Textbooks & Study**, **Manuals & Specs**, **Reports & Finance**, **Manga / Comics**, and **E-Books** without overwriting your custom tags.
+- **Bookshelf 2.0 Home UI (`static/tools.js`, `static/app.css`).**
+  - Added clickable filter pills (`All`, `★ Favorites`, and per-tag counts), an **Auto-Tag** button in the Bookshelf header, per-card star toggles (`★`/`☆`), and inline tag chips with quick tag editing.
+
 ## 0.95.1
 
 Command Palette Parity, Read-Aloud Live Captions, Click-to-Reindex & Companion Page Reordering:

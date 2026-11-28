@@ -499,10 +499,49 @@ class ReaderRoutesMixin:
         return self._send(HTTPStatus.OK, pdf_bytes, "application/pdf",
                           {"X-Pdfm-Filename": urllib.parse.quote(f"{_safe_name(title)}.pdf")})
 
-    def _library_list(self, query=""):
+    def _library_list(self, query="", tag="", favorite_only=False):
         from pdfmanager import bookshelf
 
-        return self._send(HTTPStatus.OK, bookshelf.scan_library(query=query))
+        return self._send(HTTPStatus.OK, bookshelf.scan_library(query=query, tag=tag, favorite_only=favorite_only))
+
+    def _library_favorite(self, body):
+        from pdfmanager import bookshelf
+
+        data = json.loads(body or b"{}")
+        book_id = str(data.get("id") or "").strip()
+        if not book_id:
+            raise UserError("no book id")
+        fav = data.get("favorite")
+        res = bookshelf.toggle_favorite(book_id, favorite=None if fav is None else bool(fav))
+        if res is None:
+            raise UserError("book not found")
+        return self._send(HTTPStatus.OK, res)
+
+    def _library_tags(self, body):
+        from pdfmanager import bookshelf
+
+        data = json.loads(body or b"{}")
+        book_id = str(data.get("id") or "").strip()
+        if not book_id:
+            raise UserError("no book id")
+        raw_tags = data.get("tags")
+        if isinstance(raw_tags, str):
+            tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+        elif isinstance(raw_tags, list):
+            tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+        else:
+            tags = []
+        res = bookshelf.set_tags(book_id, tags)
+        if res is None:
+            raise UserError("book not found")
+        return self._send(HTTPStatus.OK, res)
+
+    def _library_auto_tag(self, body):
+        from pdfmanager import bookshelf
+
+        data = json.loads(body or b"{}")
+        overwrite = bool(data.get("overwrite", False))
+        return self._send(HTTPStatus.OK, bookshelf.auto_tag_library(overwrite=overwrite))
 
     def _library_folder(self, body):
         from pdfmanager import bookshelf
