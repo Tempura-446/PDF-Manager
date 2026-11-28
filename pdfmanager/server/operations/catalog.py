@@ -742,6 +742,16 @@ OPERATIONS = [
                    choices=[["af_heart", "Heart (English Female)"], ["af_bella", "Bella (English Female)"],
                             ["am_adam", "Adam (English Male)"], ["bf_emma", "Emma (British Female)"],
                             ["jf_alpha", "Alpha (Japanese)"], ["zf_xiaobei", "Xiaobei (Chinese)"]])]},
+    {"id": "study", "group": "Convert", "label": "Study Guide & Anki Flashcards", "files": "pdf",
+     "action": "Export Study Pack",
+     "help": "Turn PDF highlights, sticky notes, definitions, and key facts into Anki-ready flashcards (.tsv / .csv) "
+             "or a structured Study Guide (.md / .pdf) — 100% offline, with optional local-LLM Q&A.",
+     "fields": [_f("format", "Output format", "select", "tsv",
+                   choices=[["tsv", "Anki Flashcards (.tsv)"], ["csv", "Flashcards CSV (.csv)"],
+                            ["md", "Study Guide Markdown (.md)"], ["pdf", "Study Guide PDF (.pdf)"]]),
+                _f("pages", "Pages (optional)", "text", "", placeholder="First 40 pages, or e.g. 1-12"),
+                _f("max_cards", "Max flashcards", "number", 40, min=5, max=200),
+                _f("use_ai", "Enhance Q&A with configured local LLM (optional)", "check", False)]},
     # Quantities: a schedule of what was measured on a drawing (pdfmanager/quantities.py)
     {"id": "quantities", "group": "Convert", "label": "Quantities from a drawing", "files": "pdf",
      "help": "A schedule (takeoff) of everything measured on a drawing: the dimensions and measurements "

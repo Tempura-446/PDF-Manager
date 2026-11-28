@@ -523,6 +523,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       this.#menuItem("edittext", "Translate this page…", () => this.translateCurrentPage()),
       this.#menuItem("edittext", "Vision-LLM OCR / Translate page…", () => this.openVlmPageTool()),
       this.#menuItem("book", "Read aloud (Audiobook player)", () => this.toggleReadAloud(), !!this._ttsBar && !this._ttsBar.hidden),
+      this.#menuItem("book", "Export Study Flashcards / Guide…", () => this.exportStudyPack()),
       this.#menuItem("edittext", "Manga Lens (live page overlay & bubble editor)", () => this.openMangaLens(), !!this.mangaLens?.active),
       this.#menuItem("split", "Live bilingual reading…", () => this.openSplitView("__translate__")),
       this.#menuItem("command", "Local AI assistant (Ask / Summarize / Extract)…", () => openAiAssistant(this, "ask")),
@@ -2066,6 +2067,79 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     }
   }
 
+  async exportStudyPack() {
+    if (!this.doc) return;
+    const fmtSel = el("select", { class: "rd-input" },
+      el("option", { value: "tsv" }, "Anki Flashcards (.tsv)"),
+      el("option", { value: "csv" }, "Flashcards CSV (.csv)"),
+      el("option", { value: "md" }, "Study Guide Markdown (.md)"),
+      el("option", { value: "pdf" }, "Study Guide PDF (.pdf — opens in tab)"),
+    );
+    const pagesInput = el("input", { type: "text", class: "rd-input", placeholder: "All (up to 40 pages), or e.g. 1-10" });
+    const aiCb = el("input", { type: "checkbox" });
+    const choice = await this._dialog("Export Study Flashcards / Guide", [
+      el("p", {}, "Turn your highlights, notes, definitions, and key facts into Anki flashcards or a clean Study Guide — 100% offline."),
+      el("label", { class: "rd-field" }, "Format", fmtSel),
+      el("label", { class: "rd-field" }, "Pages (optional)", pagesInput),
+      el("label", { class: "rd-check" }, aiCb, "Enhance Q&A with configured local LLM (optional)"),
+    ], [["cancel", "Cancel"], ["ok", "Export", true]]);
+    if (choice !== "ok") return;
+    const fmt = fmtSel.value || "tsv";
+    this._busy(true);
+    try {
+      const tab = this.activeTab;
+      let res;
+      if (tab?.fileId) {
+        res = await fetch("/api/study/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(this.token ? { "X-Pdfm-Token": this.token } : {}) },
+          body: JSON.stringify({
+            id: tab.fileId,
+            password: tab.password || "",
+            format: fmt,
+            pages: pagesInput.value.trim(),
+            use_ai: !!aiCb.checked,
+          }),
+        });
+      } else {
+        const form = new FormData();
+        const bytes = await this._bytes();
+        form.append("file", new Blob([bytes], { type: "application/pdf" }), tab?.name || "document.pdf");
+        form.append("format", fmt);
+        if (pagesInput.value.trim()) form.append("pages", pagesInput.value.trim());
+        if (tab?.password) form.append("password", tab.password);
+        if (aiCb.checked) form.append("use_ai", "true");
+        res = await fetch("/api/study/export", {
+          method: "POST",
+          headers: this.token ? { "X-Pdfm-Token": this.token } : {},
+          body: form,
+        });
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const fname = decodeURIComponent(res.headers.get("X-Pdfm-Filename") || `study.${fmt}`);
+      const note = decodeURIComponent(res.headers.get("X-Pdfm-Note") || "Study pack ready.");
+      if (fmt === "pdf") {
+        await this.openFile(new File([blob], fname, { type: "application/pdf" }));
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = el("a", { href: url, download: fname });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 15000);
+      }
+      this.toast(note, 7000);
+    } catch (err) {
+      this.toast(`Study export failed: ${err?.message || err}`, 7000);
+    } finally {
+      this._busy(false);
+    }
+  }
+
   async openNeighborChapter(delta = 1) {
     const fileId = this.activeTab?.fileId;
     if (!fileId) {
@@ -2257,6 +2331,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       { icon: "edittext", label: "Translate this page", words: "translate language offline page spanish french german chinese", run: () => this.translateCurrentPage() },
       { icon: "edittext", label: "Vision-LLM OCR / Translate page…", words: "vlm vision llm ollama ocr translate scan handwriting table formula", run: () => this.openVlmPageTool() },
       { icon: "book", label: "Read aloud (Audiobook player)", words: "tts speech voice kokoro listen audio narrator read aloud", run: () => this.toggleReadAloud() },
+      { icon: "book", label: "Export Study Flashcards / Guide…", words: "study anki flashcards cloze quiz notes highlights exam", run: () => this.exportStudyPack() },
       { icon: "layers", label: "Smart Redline with another PDF…", words: "redline contract diff compare legal clause changes specification", run: () => this.redlineWithFile() },
       { icon: "edittext", label: "Manga Lens (translate page overlay & bubble editor)", keys: "Shift+T", words: "manga lens comic bubble translate overlay edit scanlation", run: () => this.openMangaLens() },
       { icon: "split", label: "Live bilingual reading", words: "translate bilingual book split view side by side language", run: () => this.openSplitView("__translate__") },

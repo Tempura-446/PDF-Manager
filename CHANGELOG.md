@@ -4,6 +4,15 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 0.97.0
+
+Study & Research Mode — Highlights & PDF Pages to Anki Flashcards (`.tsv`/`.csv`) & Study Guides (`.md`/`.pdf`):
+
+- **Offline Study & Flashcard Engine (`study.py`).**
+  - Extracts PDF highlights, sticky notes, definitions, and key factual sentences into Anki 2.1+ `.tsv` flashcards (with `#separator:tab`, `#tags column:3`, and `{{c1::...}}` cloze deletions), `.csv` decks, and structured `.md` / ReportLab `.pdf` Study Guides — 100% offline, with optional local-LLM Q&A synthesis (`--ai`).
+- **In-Reader Shortcut, Command Palette, Catalog Tool & CLI (`server/reader_routes.py`, `gui.py`, `static/reader.js`, `server/operations/catalog.py`, `server/operations/dispatch.py`, `cli/parser.py`).**
+  - Added `POST /api/study/export`, **Export Study Flashcards / Guide…** in the Reader More menu & `Ctrl+K` Command Palette (opens Study Guide PDFs directly in a new tab), **Study Guide & Anki Flashcards** in the Convert tools group, and `zpdf study input.pdf -o cards.tsv [--format tsv|csv|md|pdf] [-p 1-10] [--max-cards 40] [--ai]`.
+
 ## 0.96.0
 
 Bookshelf 2.0 — Favorites (`★`), Custom Tags & Offline Smart Auto-Categorization:

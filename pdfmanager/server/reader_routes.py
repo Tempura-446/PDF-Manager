@@ -914,6 +914,66 @@ class ReaderRoutesMixin:
             },
         )
 
+    def _study_export(self, body):
+        """Export Anki flashcards (.tsv/.csv) or a Study Guide (.md/.pdf) from an open/uploaded PDF."""
+        from pdfmanager import study
+
+        ctype = self.headers.get("Content-Type", "")
+        if ctype.startswith("multipart/form-data"):
+            fields, uploads = _parse_multipart(ctype, body)
+        else:
+            fields, uploads = json.loads(body or b"{}"), []
+        file_id = str(fields.get("id") or "").strip()
+        password = fields.get("password") or None
+        pages = str(fields.get("pages") or "").strip() or None
+        raw_fmt = str(fields.get("format") or "tsv").strip().lower().lstrip(".")
+        fmt_spec = {
+            "tsv": ("tsv", "study.tsv", "text/tab-separated-values; charset=utf-8"),
+            "csv": ("csv", "study.csv", "text/csv; charset=utf-8"),
+            "md": ("md", "study.md", "text/markdown; charset=utf-8"),
+            "pdf": ("pdf", "study.pdf", "application/pdf"),
+        }
+        fmt, out_name, mime = fmt_spec.get(raw_fmt, fmt_spec["tsv"])
+        try:
+            max_cards = max(5, min(200, int(fields.get("max_cards") or 40)))
+        except (TypeError, ValueError):
+            max_cards = 40
+        use_ai = str(fields.get("use_ai") or "").lower() in ("1", "true", "yes")
+        opened_path = self.opened.get(file_id) if (file_id and self.opened is not None) else None
+        if not uploads and (opened_path is None or not opened_path.is_file()):
+            raise UserError("PDF not found")
+
+        with tempfile.TemporaryDirectory(prefix="pdfm-study-") as tmp:
+            tmp_dir = Path(tmp)
+            if uploads:
+                src = tmp_dir / "source.pdf"
+                src.write_bytes(uploads[0][2])
+                stem = Path(uploads[0][1] or "document").stem
+            else:
+                src = _resolve_opened_pdf(opened_path, tmp)
+                stem = opened_path.stem
+            out = tmp_dir / out_name
+            deck = study.export_study(
+                src, out,
+                fmt=fmt,
+                pages=pages,
+                password=password,
+                max_cards=max_cards,
+                use_ai=use_ai,
+            )
+            raw = out.read_bytes()
+        fname = _safe_name(f"{stem}_study") + f".{fmt}"
+        note = f"Generated {len(deck['cards'])} study card(s) ({deck['highlights_used']} highlight(s))."
+        return self._send(
+            HTTPStatus.OK,
+            raw,
+            mime,
+            {
+                "X-Pdfm-Filename": urllib.parse.quote(fname),
+                "X-Pdfm-Note": urllib.parse.quote(note),
+            },
+        )
+
     def _library_neighbors(self, body):
         from pdfmanager import bookshelf
 
