@@ -298,3 +298,104 @@ def pdf_to_markdown(path, output, password=None, pages=None, extract_images=Fals
     out.write_text(text, encoding="utf-8", newline="\n")
     stats["output"] = str(out)
     return stats
+
+
+def _format_notes_section(found, *, style="obsidian"):
+    """Format PDF highlights & sticky notes as Obsidian callouts or Notion blockquotes."""
+    if not found:
+        return ""
+    lines = ["", "## Highlights & Notes", ""]
+    use_callout = str(style or "obsidian").strip().lower() != "notion"
+    for item in found:
+        pg = item.get("page") or 1
+        kind = str(item.get("kind") or "Note").strip()
+        author = str(item.get("author") or "").strip()
+        marked = " ".join(str(item.get("marked") or "").split()).strip()
+        note = " ".join(str(item.get("text") or "").split()).strip()
+        if not marked and not note:
+            continue
+        header = f"Page {pg} · {kind}" + (f" ({author})" if author else "")
+        if use_callout:
+            callout_type = "quote" if marked else "note"
+            lines.append(f"> [!{callout_type}] {header}")
+            if marked:
+                lines.append(f"> {marked}")
+            if note:
+                if marked:
+                    lines.append(">")
+                lines.append(f"> **Note:** {note}")
+            lines.append("")
+        else:
+            lines.append(f"### {header}")
+            if marked:
+                lines.append(f"> {marked}")
+                lines.append("")
+            if note:
+                lines.append(note)
+                lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def export_knowledge_bundle(
+    path,
+    output_zip,
+    *,
+    password=None,
+    pages=None,
+    include_images=True,
+    include_notes=True,
+    style="obsidian",
+):
+    """Export a PDF as a portable Knowledge-Base .zip bundle containing:
+    - Clean Markdown with YAML frontmatter (title, author, page count, source)
+    - Extracted figures in ``<stem>_assets/`` referenced via relative links
+    - PDF highlights & sticky notes appended as Obsidian callouts or Notion quotes
+    """
+    import tempfile
+    import zipfile
+
+    from pdfmanager import comments
+
+    src = Path(path)
+    out_zip = Path(output_zip)
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    stem = src.stem or "document"
+
+    with tempfile.TemporaryDirectory(prefix="pdfm-kb-") as tmp:
+        tmp_dir = Path(tmp)
+        md_path = tmp_dir / f"{stem}.md"
+        stats = pdf_to_markdown(
+            src,
+            md_path,
+            password=password,
+            pages=pages,
+            extract_images=bool(include_images),
+            page_breaks=True,
+            front_matter=True,
+        )
+        notes_count = 0
+        if include_notes:
+            try:
+                found = comments.collect(src, password=password)
+            except Exception:
+                found = []
+            if found:
+                notes_md = _format_notes_section(found, style=style)
+                if notes_md.strip():
+                    notes_count = len(found)
+                    with md_path.open("a", encoding="utf-8", newline="\n") as f:
+                        f.write(notes_md)
+
+        with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.write(md_path, arcname=md_path.name)
+            assets_dir = tmp_dir / f"{stem}_assets"
+            if assets_dir.is_dir():
+                for asset in sorted(assets_dir.iterdir()):
+                    if asset.is_file():
+                        zf.write(asset, arcname=f"{assets_dir.name}/{asset.name}")
+
+    stats["notes"] = notes_count
+    stats["style"] = str(style or "obsidian").lower()
+    stats["output"] = str(out_zip)
+    return stats
+

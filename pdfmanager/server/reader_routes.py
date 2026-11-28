@@ -974,6 +974,56 @@ class ReaderRoutesMixin:
             },
         )
 
+    def _kb_bundle_export(self, body):
+        """Export an Obsidian/Notion Knowledge-Base .zip bundle from an open/uploaded PDF."""
+        from pdfmanager import markdown_export
+
+        ctype = self.headers.get("Content-Type", "")
+        if ctype.startswith("multipart/form-data"):
+            fields, uploads = _parse_multipart(ctype, body)
+        else:
+            fields, uploads = json.loads(body or b"{}"), []
+        file_id = str(fields.get("id") or "").strip()
+        password = fields.get("password") or None
+        pages = str(fields.get("pages") or "").strip() or None
+        style = "notion" if str(fields.get("style") or "").strip().lower() == "notion" else "obsidian"
+        include_images = str(fields.get("include_images", "true")).lower() not in ("0", "false", "no")
+        include_notes = str(fields.get("include_notes", "true")).lower() not in ("0", "false", "no")
+        opened_path = self.opened.get(file_id) if (file_id and self.opened is not None) else None
+        if not uploads and (opened_path is None or not opened_path.is_file()):
+            raise UserError("PDF not found")
+
+        with tempfile.TemporaryDirectory(prefix="pdfm-kb-api-") as tmp:
+            tmp_dir = Path(tmp)
+            if uploads:
+                src = tmp_dir / "source.pdf"
+                src.write_bytes(uploads[0][2])
+                stem = Path(uploads[0][1] or "document").stem
+            else:
+                src = _resolve_opened_pdf(opened_path, tmp)
+                stem = opened_path.stem
+            out_zip = tmp_dir / "bundle.zip"
+            st = markdown_export.export_knowledge_bundle(
+                src, out_zip,
+                password=password,
+                pages=pages,
+                include_images=include_images,
+                include_notes=include_notes,
+                style=style,
+            )
+            raw = out_zip.read_bytes()
+        fname = _safe_name(f"{stem}_{style}_bundle") + ".zip"
+        note = f"Exported {style} bundle ({st.get('images', 0)} figure(s), {st.get('notes', 0)} note(s))."
+        return self._send(
+            HTTPStatus.OK,
+            raw,
+            "application/zip",
+            {
+                "X-Pdfm-Filename": urllib.parse.quote(fname),
+                "X-Pdfm-Note": urllib.parse.quote(note),
+            },
+        )
+
     def _library_neighbors(self, body):
         from pdfmanager import bookshelf
 

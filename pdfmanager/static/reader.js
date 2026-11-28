@@ -524,6 +524,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       this.#menuItem("edittext", "Vision-LLM OCR / Translate page…", () => this.openVlmPageTool()),
       this.#menuItem("book", "Read aloud (Audiobook player)", () => this.toggleReadAloud(), !!this._ttsBar && !this._ttsBar.hidden),
       this.#menuItem("book", "Export Study Flashcards / Guide…", () => this.exportStudyPack()),
+      this.#menuItem("save", "Export Markdown + Figures + Notes (Obsidian / Notion)…", () => this.exportKnowledgeBundle()),
       this.#menuItem("edittext", "Manga Lens (live page overlay & bubble editor)", () => this.openMangaLens(), !!this.mangaLens?.active),
       this.#menuItem("split", "Live bilingual reading…", () => this.openSplitView("__translate__")),
       this.#menuItem("command", "Local AI assistant (Ask / Summarize / Extract)…", () => openAiAssistant(this, "ask")),
@@ -2140,6 +2141,76 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     }
   }
 
+  async exportKnowledgeBundle() {
+    if (!this.doc) return;
+    const styleSel = el("select", { class: "rd-input" },
+      el("option", { value: "obsidian" }, "Obsidian (YAML frontmatter + > [!quote] callouts)"),
+      el("option", { value: "notion" }, "Notion (YAML frontmatter + headings & blockquotes)"),
+    );
+    const pagesInput = el("input", { type: "text", class: "rd-input", placeholder: "All pages, or e.g. 1-15" });
+    const imgCb = el("input", { type: "checkbox", checked: true });
+    const notesCb = el("input", { type: "checkbox", checked: true });
+    const choice = await this._dialog("Export Markdown + Figures + Notes", [
+      el("p", {}, "Download a portable .zip bundle ready to drop into an Obsidian vault or import into Notion."),
+      el("label", { class: "rd-field" }, "Note style", styleSel),
+      el("label", { class: "rd-field" }, "Pages (optional)", pagesInput),
+      el("label", { class: "rd-check" }, imgCb, "Extract figures into assets folder"),
+      el("label", { class: "rd-check" }, notesCb, "Append PDF highlights & sticky notes"),
+    ], [["cancel", "Cancel"], ["ok", "Export .zip", true]]);
+    if (choice !== "ok") return;
+    this._busy(true);
+    try {
+      const tab = this.activeTab;
+      let res;
+      if (tab?.fileId) {
+        res = await fetch("/api/export/kb-bundle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(this.token ? { "X-Pdfm-Token": this.token } : {}) },
+          body: JSON.stringify({
+            id: tab.fileId,
+            password: tab.password || "",
+            style: styleSel.value || "obsidian",
+            pages: pagesInput.value.trim(),
+            include_images: !!imgCb.checked,
+            include_notes: !!notesCb.checked,
+          }),
+        });
+      } else {
+        const form = new FormData();
+        const bytes = await this._bytes();
+        form.append("file", new Blob([bytes], { type: "application/pdf" }), tab?.name || "document.pdf");
+        form.append("style", styleSel.value || "obsidian");
+        if (pagesInput.value.trim()) form.append("pages", pagesInput.value.trim());
+        if (tab?.password) form.append("password", tab.password);
+        form.append("include_images", imgCb.checked ? "true" : "false");
+        form.append("include_notes", notesCb.checked ? "true" : "false");
+        res = await fetch("/api/export/kb-bundle", {
+          method: "POST",
+          headers: this.token ? { "X-Pdfm-Token": this.token } : {},
+          body: form,
+        });
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const fname = decodeURIComponent(res.headers.get("X-Pdfm-Filename") || "knowledge_bundle.zip");
+      const note = decodeURIComponent(res.headers.get("X-Pdfm-Note") || "Knowledge bundle ready.");
+      const url = URL.createObjectURL(blob);
+      const a = el("a", { href: url, download: fname });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 15000);
+      this.toast(note, 7000);
+    } catch (err) {
+      this.toast(`Knowledge bundle export failed: ${err?.message || err}`, 7000);
+    } finally {
+      this._busy(false);
+    }
+  }
+
   async openNeighborChapter(delta = 1) {
     const fileId = this.activeTab?.fileId;
     if (!fileId) {
@@ -2332,6 +2403,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       { icon: "edittext", label: "Vision-LLM OCR / Translate page…", words: "vlm vision llm ollama ocr translate scan handwriting table formula", run: () => this.openVlmPageTool() },
       { icon: "book", label: "Read aloud (Audiobook player)", words: "tts speech voice kokoro listen audio narrator read aloud", run: () => this.toggleReadAloud() },
       { icon: "book", label: "Export Study Flashcards / Guide…", words: "study anki flashcards cloze quiz notes highlights exam", run: () => this.exportStudyPack() },
+      { icon: "save", label: "Export Markdown + Figures + Notes (Obsidian / Notion)…", words: "obsidian notion markdown bundle zip vault notes callouts figures", run: () => this.exportKnowledgeBundle() },
       { icon: "layers", label: "Smart Redline with another PDF…", words: "redline contract diff compare legal clause changes specification", run: () => this.redlineWithFile() },
       { icon: "edittext", label: "Manga Lens (translate page overlay & bubble editor)", keys: "Shift+T", words: "manga lens comic bubble translate overlay edit scanlation", run: () => this.openMangaLens() },
       { icon: "split", label: "Live bilingual reading", words: "translate bilingual book split view side by side language", run: () => this.openSplitView("__translate__") },

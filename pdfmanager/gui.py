@@ -442,6 +442,8 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 return self._redline_pdf(body)
             if path == "/api/study/export":
                 return self._study_export(body)
+            if path == "/api/export/kb-bundle":
+                return self._kb_bundle_export(body)
             if path == "/api/tts/page-text":
                 return self._tts_page_text(body)
             if path == "/api/tts/speak":

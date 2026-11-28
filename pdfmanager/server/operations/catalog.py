@@ -752,6 +752,15 @@ OPERATIONS = [
                 _f("pages", "Pages (optional)", "text", "", placeholder="First 40 pages, or e.g. 1-12"),
                 _f("max_cards", "Max flashcards", "number", 40, min=5, max=200),
                 _f("use_ai", "Enhance Q&A with configured local LLM (optional)", "check", False)]},
+    {"id": "kb-bundle", "group": "Convert", "label": "Obsidian / Notion Bundle (.zip)", "files": "pdf",
+     "action": "Export Bundle",
+     "help": "Export a portable .zip bundle with YAML frontmatter Markdown, extracted figures in an assets folder, "
+             "and your PDF highlights & comments formatted as Obsidian callouts or Notion blockquotes.",
+     "fields": [_f("style", "Note style", "select", "obsidian",
+                   choices=[["obsidian", "Obsidian (callouts > [!quote])"], ["notion", "Notion (headings + blockquotes)"]]),
+                _f("pages", "Pages (optional)", "text", "", placeholder="All pages, or e.g. 1-15"),
+                _f("include_images", "Extract figures into assets folder", "check", True),
+                _f("include_notes", "Append PDF highlights & sticky notes", "check", True)]},
     # Quantities: a schedule of what was measured on a drawing (pdfmanager/quantities.py)
     {"id": "quantities", "group": "Convert", "label": "Quantities from a drawing", "files": "pdf",
      "help": "A schedule (takeoff) of everything measured on a drawing: the dimensions and measurements "

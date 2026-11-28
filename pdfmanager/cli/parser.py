@@ -655,6 +655,35 @@ def build_parser():
     sp.add_argument("--password", help=f"password for encrypted PDFs (or set {PASSWORD_ENV})")
     sp.add_argument("--json", action="store_true", help="print JSON")
 
+    def cmd_kb_bundle(a):
+        from pdfmanager import markdown_export
+
+        out = Path(a.output) if a.output else Path(a.input).with_name(f"{Path(a.input).stem}_{a.style}_bundle.zip")
+        st = markdown_export.export_knowledge_bundle(
+            a.input, out,
+            password=a.password,
+            pages=a.pages,
+            include_images=not a.no_images,
+            include_notes=not a.no_notes,
+            style=a.style,
+        )
+        if a.json:
+            print(json.dumps(st, indent=2, ensure_ascii=False))
+        else:
+            print(f"Exported {a.style} bundle ({st.get('images', 0)} figure(s), {st.get('notes', 0)} note(s)) → {out}")
+        return 0
+
+    sp = other("kb-bundle", cmd_kb_bundle,
+               "export a PDF as an Obsidian/Notion .zip bundle (Markdown + YAML frontmatter + figures + highlights)")
+    sp.add_argument("input", metavar="input.pdf", help="PDF to export as a knowledge bundle")
+    sp.add_argument("-o", "--output", help="output .zip path")
+    sp.add_argument("--style", choices=("obsidian", "notion"), default="obsidian", help="note callout style (default: obsidian)")
+    sp.add_argument("-p", "--pages", help="page range (e.g. 1-15)")
+    sp.add_argument("--no-images", action="store_true", help="skip extracting embedded figures")
+    sp.add_argument("--no-notes", action="store_true", help="skip appending PDF highlights & comments")
+    sp.add_argument("--password", help=f"password for encrypted PDFs (or set {PASSWORD_ENV})")
+    sp.add_argument("--json", action="store_true", help="print JSON")
+
     sp = other("cbz-to-pdf", cmd_cbz_to_pdf,
                "convert a .cbz comic/manga archive to a PDF (natural page sort + optional RTL viewer)")
     sp.add_argument("input", metavar="input.cbz", help="CBZ archive to convert")

@@ -658,6 +658,22 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
             f"{src.name}: generated {len(deck['cards'])} study card(s) "
             f"({deck['highlights_used']} highlight(s), .{fmt})"
         )
+    elif op == "kb-bundle":
+        from pdfmanager import markdown_export
+
+        style = "notion" if str(opts.get("style") or "").lower() == "notion" else "obsidian"
+        out = out_dir / f"{src.stem}_{style}_bundle.zip"
+        st = markdown_export.export_knowledge_bundle(
+            src, out,
+            password=password,
+            pages=str(opts.get("pages") or "").strip() or None,
+            include_images=bool(opts.get("include_images", True)),
+            include_notes=bool(opts.get("include_notes", True)),
+            style=style,
+        )
+        notes.append(
+            f"{src.name}: exported {style} bundle ({st.get('images', 0)} figure(s), {st.get('notes', 0)} note(s))"
+        )
     # -- end of pptx and html --
     elif op == "from-office":
         out = out_dir / f"{src.stem}.pdf"
