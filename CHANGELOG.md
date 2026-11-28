@@ -4,6 +4,16 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 0.99.0
+
+Batch Receipt & Invoice Extractor → Excel (`.xlsx`) / CSV:
+
+- **Offline Receipt & Invoice Extraction Engine (`receipts.py`).**
+  - Extracts `Vendor`, `Date` (normalized `YYYY-MM-DD`), `Invoice #`, `Currency`, `Subtotal`, `Tax`, `Total`, and `Confidence` from one or more PDFs or an entire folder using deterministic offline heuristics, with optional local-LLM refinement (`--ai`).
+  - Exports to a styled Excel workbook (`.xlsx` with currency formatting & live `=SUM(...)` totals row) or UTF-8 `.csv` ledger.
+- **Catalog Tool, Runner & CLI (`server/operations/catalog.py`, `server/operations/runner.py`, `static/app-core.js`, `cli/parser.py`).**
+  - Added **Extract Receipts & Invoices → Excel / CSV** under the Convert tools group and `zpdf receipts file1.pdf [file2.pdf ...] -o expenses.xlsx [--format xlsx|csv] [--ai] [--json]`.
+
 ## 0.98.0
 
 Obsidian / Notion Knowledge-Base Export Bundle (`.zip` with Markdown, YAML Frontmatter, Figures & Annotation Callouts):

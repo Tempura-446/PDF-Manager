@@ -684,6 +684,34 @@ def build_parser():
     sp.add_argument("--password", help=f"password for encrypted PDFs (or set {PASSWORD_ENV})")
     sp.add_argument("--json", action="store_true", help="print JSON")
 
+    def cmd_receipts(a):
+        from pdfmanager import receipts
+
+        fmt = (a.format or (Path(a.output).suffix.lstrip(".").lower() if a.output else "xlsx") or "xlsx").lower()
+        fmt = "csv" if fmt == "csv" else "xlsx"
+        out = Path(a.output) if a.output else Path(f"receipts_ledger.{fmt}")
+        res = receipts.export_receipts(
+            a.inputs, out,
+            fmt=fmt,
+            password=a.password,
+            use_ai=bool(a.ai),
+        )
+        if a.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            totals_str = ", ".join(f"{cur} {amt:,.2f}" for cur, amt in res["totals_by_currency"].items()) or "no totals"
+            print(f"Extracted {res['count']} receipt(s)/invoice(s) ({totals_str}) → {out}")
+        return 0
+
+    sp = other("receipts", cmd_receipts,
+               "extract Vendor, Date, Invoice #, Subtotal, Tax & Total from PDF receipts/invoices to Excel or CSV")
+    sp.add_argument("inputs", nargs="+", metavar="file_or_folder", help="one or more PDFs or folders of PDFs")
+    sp.add_argument("-o", "--output", help="output .xlsx or .csv path")
+    sp.add_argument("--format", choices=("xlsx", "csv"), help="output format (default: inferred or xlsx)")
+    sp.add_argument("--ai", action="store_true", help="use configured local LLM to fill missing fields")
+    sp.add_argument("--password", help=f"password for encrypted PDFs (or set {PASSWORD_ENV})")
+    sp.add_argument("--json", action="store_true", help="print JSON")
+
     sp = other("cbz-to-pdf", cmd_cbz_to_pdf,
                "convert a .cbz comic/manga archive to a PDF (natural page sort + optional RTL viewer)")
     sp.add_argument("input", metavar="input.cbz", help="CBZ archive to convert")

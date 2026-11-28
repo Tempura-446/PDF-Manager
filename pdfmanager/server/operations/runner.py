@@ -142,6 +142,26 @@ def _run_files(op, files, opts, password, extra_files, work, notes):
             f"({s['modified']} modified, {s['added']} added, {s['removed']} removed, {s['material']} material)"
         )
         outputs = [out]
+    elif op == "receipts":
+        from pdfmanager import receipts
+
+        if not files:
+            raise UserError("add one or more PDF receipts or invoices")
+        raw_fmt = str(opts.get("format") or "xlsx").strip().lower()
+        fmt, out_name = (
+            ("csv", "receipts_ledger.csv") if raw_fmt == "csv" else ("xlsx", "receipts_ledger.xlsx")
+        )
+        out = out_dir / out_name
+        res = receipts.export_receipts(
+            files,
+            out,
+            fmt=fmt,
+            password=password,
+            use_ai=_bool(opts.get("use_ai")),
+        )
+        totals_str = ", ".join(f"{cur} {amt:,.2f}" for cur, amt in res["totals_by_currency"].items()) or "no totals detected"
+        notes.append(f"Extracted {res['count']} receipt(s)/invoice(s) ({totals_str})")
+        outputs = [out]
     elif op == "compare-sets":
         from pdfmanager import sheetsets
 

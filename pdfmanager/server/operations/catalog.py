@@ -761,6 +761,13 @@ OPERATIONS = [
                 _f("pages", "Pages (optional)", "text", "", placeholder="All pages, or e.g. 1-15"),
                 _f("include_images", "Extract figures into assets folder", "check", True),
                 _f("include_notes", "Append PDF highlights & sticky notes", "check", True)]},
+    {"id": "receipts", "group": "Convert", "label": "Extract Receipts & Invoices → Excel / CSV", "files": "pdfs",
+     "action": "Extract Ledger",
+     "help": "Drop one or more PDF receipts or invoices to extract Vendor, Date, Invoice #, Currency, Subtotal, Tax, "
+             "and Total into an Excel workbook (.xlsx with SUM formulas) or CSV — 100% offline.",
+     "fields": [_f("format", "Output format", "select", "xlsx",
+                   choices=[["xlsx", "Excel workbook (.xlsx)"], ["csv", "CSV spreadsheet (.csv)"]]),
+                _f("use_ai", "Use configured local LLM to fill missing fields (optional)", "check", False)]},
     # Quantities: a schedule of what was measured on a drawing (pdfmanager/quantities.py)
     {"id": "quantities", "group": "Convert", "label": "Quantities from a drawing", "files": "pdf",
      "help": "A schedule (takeoff) of everything measured on a drawing: the dimensions and measurements "
