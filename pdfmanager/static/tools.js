@@ -406,6 +406,9 @@ async function renderHome() {
       }
     } catch { shelfIndexBadge.hidden = true; }
   };
+  let activeTag = "";
+  let favOnly = false;
+  const shelfTagsBar = el("div", { class: "shelf-tags-bar", hidden: true });
   const makeBookCard = (item, seq, { compact = false } = {}) => {
     const img = el("img", {
       class: "shelf-cover",
@@ -456,6 +459,64 @@ async function renderHome() {
           },
         }, "×")
       : null;
+    const favBtn = !compact
+      ? el("span", {
+          role: "button",
+          tabIndex: 0,
+          class: item.favorite ? "shelf-fav-btn starred" : "shelf-fav-btn",
+          title: item.favorite ? "Remove from Favorites" : "Add to Favorites",
+          "aria-label": item.favorite ? `Unstar ${item.stem}` : `Star ${item.stem}`,
+          onclick: async (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            try {
+              await jsonApi("/api/library/favorite", { id: item.id });
+              refreshShelf(shelfFilter.value);
+            } catch (err) {
+              if (typeof toast === "function") toast(err?.message || "Could not update favorite");
+            }
+          },
+          onkeydown: (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.stopPropagation();
+              e.preventDefault();
+              e.currentTarget.click();
+            }
+          },
+        }, item.favorite ? "★" : "☆")
+      : null;
+    const itemTags = Array.isArray(item.tags) ? item.tags : [];
+    const tagRow = !compact
+      ? el("div", { class: "shelf-card-tags" },
+          ...itemTags.slice(0, 2).map((t) => el("span", { class: "shelf-tag-mini" }, t)),
+          el("span", {
+            role: "button",
+            tabIndex: 0,
+            class: "shelf-tag-edit",
+            title: "Edit tags for this book",
+            "aria-label": `Edit tags for ${item.stem}`,
+            onclick: async (e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              const raw = window.prompt(`Tags for “${item.stem}” (comma-separated):`, itemTags.join(", "));
+              if (raw === null) return;
+              try {
+                await jsonApi("/api/library/tags", { id: item.id, tags: raw });
+                refreshShelf(shelfFilter.value);
+              } catch (err) {
+                if (typeof toast === "function") toast(err?.message || "Could not save tags");
+              }
+            },
+            onkeydown: (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.stopPropagation();
+                e.preventDefault();
+                e.currentTarget.click();
+              }
+            },
+          }, itemTags.length ? "✎" : "+ tag"),
+        )
+      : null;
     return el("button", {
       type: "button",
       class: compact ? "shelf-card continue-card" : "shelf-card",
@@ -479,19 +540,26 @@ async function renderHome() {
       },
     },
       dismissBtn,
+      favBtn,
       el("div", { class: "shelf-thumb" }, img, el("span", { class: "shelf-badge" }, item.ext), progBar),
       el("div", { class: "shelf-name" }, item.stem),
       el("div", { class: "shelf-folder" }, subText),
+      tagRow,
     );
   };
   const refreshShelf = async (q = "") => {
     const seq = ++shelfSeq;
     try {
-      const data = await (await api(`/api/library${q ? `?q=${encodeURIComponent(q)}` : ""}`)).json();
+      const qs = new URLSearchParams();
+      if (q) qs.set("q", q);
+      if (activeTag) qs.set("tag", activeTag);
+      if (favOnly) qs.set("favorite", "1");
+      const queryStr = qs.toString();
+      const data = await (await api(`/api/library${queryStr ? `?${queryStr}` : ""}`)).json();
       if (seq !== shelfSeq || !inHome()) return;
       revokeShelfBlobs();
       const recent = data.recent || [];
-      if (recent.length && !q) {
+      if (recent.length && !q && !activeTag && !favOnly) {
         continueSec.hidden = false;
         continueGrid.replaceChildren(...recent.slice(0, 8).map((item) => makeBookCard(item, seq, { compact: true })));
       } else {
@@ -512,6 +580,36 @@ async function renderHome() {
         chip.append(rm);
         return chip;
       }));
+      const allTags = data.all_tags || [];
+      const favCount = Number(data.favorites_count) || 0;
+      if (allTags.length || favCount > 0 || favOnly || activeTag) {
+        shelfTagsBar.hidden = false;
+        const pills = [
+          el("button", {
+            type: "button",
+            class: (!favOnly && !activeTag) ? "shelf-tag-pill active" : "shelf-tag-pill",
+            onclick: () => { favOnly = false; activeTag = ""; refreshShelf(shelfFilter.value); },
+          }, "All"),
+        ];
+        if (favCount > 0 || favOnly) {
+          pills.push(el("button", {
+            type: "button",
+            class: favOnly ? "shelf-tag-pill active" : "shelf-tag-pill",
+            onclick: () => { favOnly = !favOnly; activeTag = ""; refreshShelf(shelfFilter.value); },
+          }, `★ Favorites (${favCount})`));
+        }
+        for (const t of allTags) {
+          pills.push(el("button", {
+            type: "button",
+            class: activeTag === t.name ? "shelf-tag-pill active" : "shelf-tag-pill",
+            onclick: () => { favOnly = false; activeTag = activeTag === t.name ? "" : t.name; refreshShelf(shelfFilter.value); },
+          }, `${t.name} (${t.count})`));
+        }
+        shelfTagsBar.replaceChildren(...pills);
+      } else {
+        shelfTagsBar.hidden = true;
+        shelfTagsBar.replaceChildren();
+      }
       const items = data.items || [];
       if (!items.length) {
         shelfGrid.replaceChildren(el("p", { class: "start-empty" },
@@ -723,6 +821,29 @@ async function renderHome() {
       }
     },
   }, "Connect Phone");
+  const autoTagBtn = el("button", {
+    type: "button",
+    class: "btn secondary pb-small",
+    title: "Automatically categorize books in your Bookshelf offline (Contracts, Invoices, Manga, Textbooks, Research Papers, Manuals)",
+    onclick: async () => {
+      autoTagBtn.disabled = true;
+      const prev = autoTagBtn.textContent;
+      autoTagBtn.textContent = "Tagging…";
+      try {
+        const res = await jsonApi("/api/library/auto-tag", {});
+        await refreshShelf(shelfFilter.value);
+        if (typeof toast === "function") {
+          const n = Number(res.tagged_books) || 0;
+          toast(n ? `Auto-tagged ${n} book${n === 1 ? "" : "s"}.` : "All books are already tagged.");
+        }
+      } catch (err) {
+        if (typeof toast === "function") toast(err?.message || "Auto-tag failed");
+      } finally {
+        autoTagBtn.textContent = prev;
+        autoTagBtn.disabled = false;
+      }
+    },
+  }, "Auto-Tag");
   parts.push(continueSec);
   parts.push(el("section", { class: "start-sec shelf-sec", "aria-label": "Bookshelf library" },
     el("div", { class: "shelf-head" },
@@ -731,10 +852,12 @@ async function renderHome() {
       shelfFilter,
       shelfFullTextBtn,
       shelfAskBtn,
+      autoTagBtn,
       phonePairBtn,
       addFolderBtn,
     ),
     shelfFoldersBar,
+    shelfTagsBar,
     shelfAskBox,
     shelfGrid,
     shelfSearchList,

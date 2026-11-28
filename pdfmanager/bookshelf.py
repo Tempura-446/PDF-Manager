@@ -160,28 +160,60 @@ def _all_items_cached(folders):
     return items
 
 
-def scan_library(query="", *, max_items=400):
+def scan_library(query="", *, tag="", favorite_only=False, max_items=400):
     """Scan all configured Bookshelf folders and return natural-sorted book items
-    enriched with per-book reading progress and a Continue Reading recent list."""
+    enriched with per-book reading progress, favorites, tags, and a Continue Reading list."""
     folders = list_folders()
     all_items = _all_items_cached(folders)
-    q = str(query or "").strip().lower()
-    if q:
-        filtered = [it for it in all_items if q in it["name"].lower() or q in it["folder"].lower()]
-    else:
-        filtered = all_items
     prog_map = _load_progress()
+    meta_map = _load_meta()
+
+    tag_counts = {}
+    favorites_count = 0
+    for it in all_items:
+        m = meta_map.get(it["path"]) or {}
+        if m.get("favorite"):
+            favorites_count += 1
+        for t in m.get("tags") or ():
+            tag_counts[t] = tag_counts.get(t, 0) + 1
+
+    q = str(query or "").strip().lower()
+    want_tag = str(tag or "").strip().lower()
+    filtered = []
+    for it in all_items:
+        m = meta_map.get(it["path"]) or {}
+        fav = bool(m.get("favorite"))
+        tags = list(m.get("tags") or ())
+        if favorite_only and not fav:
+            continue
+        if want_tag and not any(t.lower() == want_tag for t in tags):
+            continue
+        if q:
+            in_tags = any(q in t.lower() for t in tags)
+            if q not in it["name"].lower() and q not in it["folder"].lower() and not in_tags:
+                continue
+        filtered.append((it, fav, tags))
+
     enriched = []
-    for it in filtered[:max_items]:
+    for it, fav, tags in filtered[:max_items]:
         copy = dict(it)
+        copy["favorite"] = fav
+        copy["tags"] = tags
         p = prog_map.get(it["path"])
         if p:
             copy["progress"] = dict(p)
         enriched.append(copy)
+
+    all_tags = [
+        {"name": k, "count": v}
+        for k, v in sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+    ]
     return {
         "folders": folders,
         "items": enriched,
         "recent": list_recent_progress(limit=8, _prog_map=prog_map),
+        "all_tags": all_tags,
+        "favorites_count": favorites_count,
     }
 
 
@@ -623,5 +655,194 @@ def rebuild_index():
     sync_stats = library_index.sync_index(all_items)
     status = library_index.index_status()
     return {**status, "sync": sync_stats}
+
+
+_META_LOCK = threading.Lock()
+
+_AUTO_TAG_RULES = (
+    ("Invoices & Receipts", (
+        "invoice", "receipt", "subtotal", "total due", "amount due",
+        "tax invoice", "bill to", "payment due", "purchase order", "order summary",
+    )),
+    ("Contracts & Legal", (
+        "agreement", "hereinafter", "witnesseth", "indemnify", "indemnification",
+        "governing law", "non-disclosure", "confidentiality agreement", "lease agreement",
+        "terms and conditions", "parties hereto", "contract",
+    )),
+    ("Research Papers", (
+        "abstract", "doi:", "arxiv", "methodology", "et al.", "bibliography",
+        "literature review", "peer-reviewed", "proceedings of",
+    )),
+    ("Textbooks & Study", (
+        "syllabus", "textbook", "workbook", "homework", "exercises",
+        "lecture notes", "study guide", "practice exam", "chapter 1",
+    )),
+    ("Manuals & Specs", (
+        "user manual", "datasheet", "specification", "installation guide",
+        "troubleshooting", "quick start", "owner's manual", "reference manual",
+    )),
+    ("Reports & Finance", (
+        "quarterly report", "annual report", "balance sheet", "income statement",
+        "executive summary", "financial statement", "audit report", "cash flow",
+    )),
+    ("Manga / Comics", (
+        "manga", "tankobon", "comic", "doujin", "vol.", "volume ", "ch.", "chapter ",
+    )),
+)
+
+
+def _meta_path():
+    return appdata.data_dir() / "bookshelf-meta.json"
+
+
+def _load_meta():
+    p = _meta_path()
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("bookshelf._load_meta: %s", exc)
+        return {}
+
+
+def _write_meta(data):
+    p = _meta_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _clean_tags(tags):
+    out = []
+    seen = set()
+    for raw in tags or ():
+        t = " ".join(str(raw or "").strip().split())[:32]
+        if not t:
+            continue
+        low = t.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(t)
+        if len(out) >= 12:
+            break
+    return out
+
+
+def toggle_favorite(book_id, favorite=None):
+    """Toggle or set the favorite flag for a Bookshelf item by its 16-char book id."""
+    p = find_by_id(book_id)
+    if p is None or not p.is_file():
+        return None
+    key = str(p.resolve())
+    with _META_LOCK:
+        meta = _load_meta()
+        entry = dict(meta.get(key) or {})
+        new_val = (not bool(entry.get("favorite"))) if favorite is None else bool(favorite)
+        entry["favorite"] = new_val
+        tags = _clean_tags(entry.get("tags"))
+        if tags:
+            entry["tags"] = tags
+        else:
+            entry.pop("tags", None)
+        if not entry.get("favorite") and not entry.get("tags"):
+            meta.pop(key, None)
+        else:
+            meta[key] = entry
+        try:
+            _write_meta(meta)
+        except OSError as exc:
+            _LOG.debug("bookshelf.toggle_favorite: %s", exc)
+    return {"id": book_id, "favorite": new_val, "tags": tags}
+
+
+def set_tags(book_id, tags):
+    """Set custom tags for a Bookshelf item by its 16-char book id."""
+    p = find_by_id(book_id)
+    if p is None or not p.is_file():
+        return None
+    key = str(p.resolve())
+    cleaned = _clean_tags(tags)
+    with _META_LOCK:
+        meta = _load_meta()
+        entry = dict(meta.get(key) or {})
+        fav = bool(entry.get("favorite"))
+        if cleaned:
+            entry["tags"] = cleaned
+        else:
+            entry.pop("tags", None)
+        if not fav and not cleaned:
+            meta.pop(key, None)
+        else:
+            entry["favorite"] = fav
+            meta[key] = entry
+        try:
+            _write_meta(meta)
+        except OSError as exc:
+            _LOG.debug("bookshelf.set_tags: %s", exc)
+    return {"id": book_id, "favorite": fav, "tags": cleaned}
+
+
+def suggest_tags_for_book(path):
+    """Classify a single book offline using extension, filename, and opening page text."""
+    p = Path(path)
+    ext = p.suffix.lower()
+    tags = []
+    if ext in (".cbz", ".cbr"):
+        return ["Manga / Comics"]
+    if ext == ".epub":
+        tags.append("E-Books")
+
+    haystack_parts = [p.stem.replace("_", " ").replace("-", " "), p.parent.name]
+    if ext == ".pdf":
+        try:
+            reader = core.open_pdf(p)
+            for page in reader.pages[:2]:
+                txt = (page.extract_text() or "").strip()
+                if txt:
+                    haystack_parts.append(txt[:1800])
+        except Exception as exc:  # noqa: BLE001
+            _LOG.debug("bookshelf.suggest_tags_for_book %s: %s", p, exc)
+
+    haystack = " ".join(haystack_parts).lower()
+    for label, keywords in _AUTO_TAG_RULES:
+        score = sum(1 for kw in keywords if kw in haystack)
+        threshold = 1 if label in ("Invoices & Receipts", "Manga / Comics") else 2
+        if score >= threshold:
+            tags.append(label)
+        elif score == 1 and any(kw in p.stem.lower() for kw in keywords):
+            tags.append(label)
+
+    return _clean_tags(tags)[:3]
+
+
+def auto_tag_library(*, overwrite=False):
+    """Run offline smart auto-categorization across all configured Bookshelf items."""
+    all_items = _all_items_cached(list_folders())
+    tagged_books = 0
+    with _META_LOCK:
+        meta = _load_meta()
+        for it in all_items:
+            key = it["path"]
+            existing = dict(meta.get(key) or {})
+            cur_tags = _clean_tags(existing.get("tags"))
+            suggested = suggest_tags_for_book(key)
+            if not suggested:
+                continue
+            merged = suggested if overwrite else _clean_tags([*cur_tags, *suggested])
+            if merged != cur_tags:
+                existing["tags"] = merged
+                existing["favorite"] = bool(existing.get("favorite"))
+                meta[key] = existing
+                tagged_books += 1
+        try:
+            _write_meta(meta)
+        except OSError as exc:
+            _LOG.debug("bookshelf.auto_tag_library: %s", exc)
+    return {
+        "tagged_books": tagged_books,
+        "total_books": len(all_items),
+    }
 
 

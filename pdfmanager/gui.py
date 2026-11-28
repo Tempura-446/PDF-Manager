@@ -229,8 +229,11 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
 
             return self._send(HTTPStatus.OK, {"models": models_manager.list_models()})
         if path == "/api/library":
-            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
-            return self._library_list(query=q)
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            q = qs.get("q", [""])[0]
+            tag = qs.get("tag", [""])[0]
+            fav = qs.get("favorite", [""])[0].lower() in ("1", "true", "yes")
+            return self._library_list(query=q, tag=tag, favorite_only=fav)
         if path == "/api/library/progress":
             fid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("file_id", [""])[0]
             return self._library_progress_get(file_id=fid)
@@ -423,6 +426,12 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 return self._library_progress_clear(body)
             if path == "/api/library/index/rebuild":
                 return self._library_index_rebuild()
+            if path == "/api/library/favorite":
+                return self._library_favorite(body)
+            if path == "/api/library/tags":
+                return self._library_tags(body)
+            if path == "/api/library/auto-tag":
+                return self._library_auto_tag(body)
             if path == "/api/library/ask":
                 return self._library_ask(body)
             if path == "/api/translate/manga-batch":
