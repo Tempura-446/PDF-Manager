@@ -80,6 +80,7 @@ const ICONS = {
   redline: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6M7 17h8"/>',
   audiobook: '<path d="M4 12a8 8 0 0 1 16 0v5a2 2 0 0 1-2 2h-1v-6h3M4 12v5a2 2 0 0 0 2 2h1v-6H4"/>',
   study: '<path d="M2 7l10-4 10 4-10 4-10-4z"/><path d="M6 9v6c0 1.7 2.7 3 6 3s6-1.3 6-3V9"/>',
+  "kb-bundle": '<path d="M4 6a2 2 0 0 1 2-2h5l2 2h5a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M9 12h6M9 16h4"/>',
   /* -- end of pptx and html -- */
   "from-office": '<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><path d="M17 14v6M14 17l3 3 3-3"/>',
   "to-dxf": '<path d="M3 20h18M4 16l5-10 5 6 4-8 2 12"/>',

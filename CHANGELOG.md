@@ -4,6 +4,15 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 0.98.0
+
+Obsidian / Notion Knowledge-Base Export Bundle (`.zip` with Markdown, YAML Frontmatter, Figures & Annotation Callouts):
+
+- **Knowledge-Base Exporter (`markdown_export.py`).**
+  - Added `export_knowledge_bundle()` building on `pdf_to_markdown()` to package clean YAML-frontmatter Markdown, extracted figures in `<stem>_assets/`, and PDF highlights & comments formatted as native **Obsidian callouts** (`> [!quote]`) or **Notion blockquotes** into a portable `.zip` archive.
+- **In-Reader Shortcut, Command Palette, Catalog Tool & CLI (`server/reader_routes.py`, `gui.py`, `static/reader.js`, `server/operations/catalog.py`, `server/operations/dispatch.py`, `cli/parser.py`).**
+  - Added `POST /api/export/kb-bundle`, **Export Markdown + Figures + Notes (Obsidian / Notion)…** in the Reader More menu & `Ctrl+K` Command Palette, **Obsidian / Notion Bundle (.zip)** in Convert tools, and `zpdf kb-bundle input.pdf -o bundle.zip [--style obsidian|notion] [-p 1-15] [--no-images] [--no-notes]`.
+
 ## 0.97.0
 
 Study & Research Mode — Highlights & PDF Pages to Anki Flashcards (`.tsv`/`.csv`) & Study Guides (`.md`/`.pdf`):
