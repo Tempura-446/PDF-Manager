@@ -4,6 +4,15 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.0.0
+
+**ZPDF 1.0.0 — Milestone Stable Release:**
+
+- **Complete 100% Offline Document, Book & Manga Studio.**
+  - Brings together the full suite built and hardened across `v0.60–v0.99`: Universal PDF/EPUB/CBZ/CBR/CAD Reader, **Bookshelf 2.0** (Continue Reading, Favorites, Custom Tags, Offline Auto-Tagging, Persistent SQLite FTS5 Search & *Ask Your Bookshelf* RAG), **Two-Way QR Phone Companion** (wireless scanner with thumbnails/reordering, file drop & *Grab from Desktop*), **Zero-Cloud Kokoro-82M Neural Read-Aloud & `.wav` Audiobook Export**, **Smart Redline Contract Diff**, **Study & Research Mode** (Anki `.tsv`/`.csv` flashcards & Study Guides), **Obsidian / Notion Knowledge-Base Bundles** (`.zip`), **Batch Receipt & Invoice Extractor** (`.xlsx`/`.csv`), **Offline Manga Translation Studio** (RT-DETR v2 + `manga-ocr` + LaMa + Live Manga Lens + Batch Volume Translator), **PP-OCRv6 & Vision-LLM OCR**, and **Press-Room CMYK Preflight & CAD Takeoff**.
+- **Documentation & Showcase Refresh (`README.md`).**
+  - Updated `README.md` hero showcase and CLI reference for `v1.0.0` parity (`library-search`, `library-ask`, `translate-manga-batch`, `redline`, `audiobook`, `study`, `kb-bundle`, `receipts`, and `gui --lan`).
+
 ## 0.99.0
 
 Batch Receipt & Invoice Extractor → Excel (`.xlsx`) / CSV:

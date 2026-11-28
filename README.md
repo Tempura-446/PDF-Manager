@@ -1,13 +1,15 @@
 # ZPDF
 
-**The 100% Offline Document, Book & Manga Studio** *(PDF · EPUB · CBZ/CBR · CAD · Offline AI)*
+**The 100% Offline Document, Book & Manga Studio** *(PDF · EPUB · CBZ/CBR · CAD · Offline AI · Neural Audio)*
 
-`ZPDF` runs three ways: as a **desktop app** (Windows, macOS, Linux + Android Companion), from the **command line**, or as a **Python library** — with zero telemetry, zero cloud uploads, and zero subscriptions.
+`ZPDF` runs three ways: as a **desktop app** (Windows, macOS, Linux + Android Companion), from the **command line** (`zpdf` / `pdfm`), or as a **Python library** — with zero telemetry, zero cloud uploads, and zero subscriptions.
 
-- **Universal Reader & Bookshelf:** Open **PDF**, **`.epub`** (with chapter bookmarks), **`.cbz`/`.cbr`** comic archives, **`.dxf`/`.dwg`** drawings, and image folders directly. Includes a **Visual Cover-Art Bookshelf**, **`[` / `]` chapter navigation**, **True RTL Manga Spreads** with cover-page offset, 4 reading themes (Light, Smart Night, Warm Sepia, E-Ink), split view + revision diff, Workspace Sessions, direct text editing, fillable forms (auto-detected), digital signing (`pyHanko`), and permanent redaction.
-- **Offline Manga & Book Translation Studio:** Commercial-safe Apache-2.0 MADLAD-400, OPUS-MT, or your local LLM — featuring the optional pure-ONNX **Manga AI Pack** (RT-DETR v2 bubble/borderless detector, Japanese `manga-ocr`, LaMa-Manga neural inpainting), **Live Manga Lens (`Shift+T`)** with hold-`Space` peek and an **Interactive Bubble Editor**, scanlation-grade stroked SFX, vertical CJK (*tategaki*) with furigana stripping, and live bilingual reading.
-- **Built-in PP-OCRv6 & Local AI:** Shipped **PP-OCRv6 Medium** OCR (50 languages), in-place **Check OCR** editor, **Settings → Offline AI Models Manager**, **Vision-LLM OCR & visual translation**, plus *Ask this PDF* (with `[p. N]` citations), Summarizer, and JSON/CSV extraction via Ollama / LM Studio / BYOK.
-- **Press-Room, CAD & Full PDF Toolkit:** Pure-Python CMYK preflight (PDF/X-1a & PDF/X-4, C/M/Y/K plates, TAC heatmap, live ink eyedropper), PDF ↔ DXF & calibrated blueprint takeoff, merge/split/reorder/crop/booklets/compress/PDF-A/PDF-UA accessibility, Word/Excel/PowerPoint/HTML/Markdown conversions, multi-step **Recipes**, Watch Folders, Smart Auto-Filing, and Local Semantic Folder Search.
+- **Universal Reader & Bookshelf 2.0:** Open **PDF**, **`.epub`** (with chapter bookmarks), **`.cbz`/`.cbr`** comic archives, **`.dxf`/`.dwg`** drawings, and image folders directly. Features a **Visual Cover-Art Bookshelf** with **Continue Reading** progress sync, **Favorites (`★`)**, custom tags & one-click offline **Auto-Tagging**, persistent **SQLite FTS5 full-text library search**, **Ask Your Bookshelf** RAG with clickable `[Book · p. N]` citations, **`[` / `]` chapter navigation**, **True RTL Manga Spreads** with cover-page offset, 4 reading themes (Light, Smart Night, Warm Sepia, E-Ink), split view + revision overlay, Workspace Sessions, direct text editing, fillable forms, digital signing (`pyHanko`), and permanent redaction.
+- **Two-Way QR Phone Companion & Wireless Scanner:** Launch with `zpdf gui --lan` and scan the Home screen QR code — zero app install needed. Snap multi-page paper documents on your phone (with live thumbnail previews & page reordering) to bundle straight into desktop ZPDF, drop PDFs/EPUBs/CBZs wirelessly, or **Grab from Desktop** to download open desktop files over local Wi-Fi.
+- **Zero-Cloud Neural Read-Aloud & Audiobook Export:** Floating in-Reader **Read-Aloud Player** with live sentence captions, speed control, auto-page-turn, and **Kokoro-82M ONNX** neural voices (one-click download in *Offline AI Models Manager*, with native OS TTS fallback) plus offline **`.wav` Audiobook Export**.
+- **Smart Redline, Study Mode, Knowledge Bundles & Receipts:** Clause-by-clause **Smart Redline Contract Diff** (flagging numeric/currency/date changes to `.pdf`/`.html`/`.md` + in-Reader shortcut), **Study & Research Mode** (highlights & pages → **Anki `.tsv`/`.csv` flashcards** & `.md`/`.pdf` Study Guides), **Obsidian / Notion Knowledge Bundles** (`.zip` with YAML frontmatter, extracted figures, and highlight callouts), and **Batch Receipt & Invoice Extraction** to styled Excel (`.xlsx` with `SUM` formulas) or `.csv`.
+- **Offline Manga & Book Translation Studio:** Commercial-safe Apache-2.0 MADLAD-400, OPUS-MT, or your local LLM — featuring the pure-ONNX **Manga AI Pack** (RT-DETR v2 bubble detector, Japanese `manga-ocr`, LaMa-Manga neural inpainting), **Live Manga Lens (`Shift+T`)** with hold-`Space` peek and **Interactive Bubble Editor**, **Batch Manga Volume Translator**, scanlation-grade stroked SFX, vertical CJK (*tategaki*) with furigana stripping, and live bilingual reading.
+- **Built-in PP-OCRv6, Vision-LLM & Press-Room CAD Toolkit:** Shipped **PP-OCRv6 Medium** OCR (50 languages), in-place **Check OCR** editor, **Vision-LLM OCR & visual translation**, pure-Python CMYK preflight (PDF/X-1a & PDF/X-4, C/M/Y/K plates, TAC heatmap, live ink eyedropper), PDF ↔ DXF & calibrated blueprint takeoff, merge/split/reorder/crop/booklets/compress/PDF-A/PDF-UA accessibility, Office/HTML/Markdown conversions, multi-step **Recipes**, Watch Folders, and Smart Auto-Filing.
 
 ## Install
 
@@ -1364,6 +1366,35 @@ crop), `stretch`, or `none` (no scaling).
 Links, form fields and comments move with the page content when resizing,
 rotating or placing several pages per sheet. In `nup` output, links to
 other pages point to the sheet that now holds that page.
+
+### Bookshelf, AI, Study, Redline, Audio & Accounting
+
+```bash
+# Phone Companion over local Wi-Fi (QR code on Home screen)
+zpdf gui --lan
+
+# Persistent SQLite FTS5 Bookshelf search & offline RAG Q&A
+zpdf library-search "indemnification"
+zpdf library-ask "What are the payment terms across our vendor agreements?"
+
+# Batch Manga Volume Translator (CBZ/CBR/PDF)
+zpdf translate-manga-batch vol1.cbz vol2.cbz -o ./translated --from ja --to en
+
+# Smart Redline Contract & Specification Diff (.pdf / .html / .md)
+zpdf redline contract_v1.pdf contract_v2.pdf -o redline.pdf --explain
+
+# Zero-Cloud Offline Audiobook (.wav via Kokoro-82M ONNX or native OS TTS)
+zpdf audiobook book.pdf -o book.wav -p 1-10 --speed 1.1 --voice af_heart
+
+# Study & Research Mode (Anki .tsv/.csv flashcards or .md/.pdf Study Guide)
+zpdf study textbook.pdf -o cards.tsv --format tsv -p 1-20
+
+# Obsidian / Notion Knowledge-Base Bundle (.zip with Markdown, YAML, figures & callouts)
+zpdf kb-bundle paper.pdf -o paper_obsidian.zip --style obsidian
+
+# Batch Receipt & Invoice Extractor -> Excel (.xlsx with SUM formulas) or CSV
+zpdf receipts ./receipts_folder -o expenses_2026.xlsx
+```
 
 ## Library use
 
