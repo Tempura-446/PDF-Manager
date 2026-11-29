@@ -9,18 +9,21 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
-import android.graphics.pdf.PdfRenderer
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.os.ParcelFileDescriptor
-import android.provider.OpenableColumns
 import android.text.InputType
+import android.text.TextUtils
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
-import android.widget.Button
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -28,161 +31,653 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import java.io.File
-import java.io.FileOutputStream
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Standalone 100% Offline Native Android PDF Reader powered by Android's C++ PdfRenderer.
+ * ZPDF Pro Native Offline Reader 3.0.
  *
- * Works with zero Wi-Fi / Airplane Mode: open local PDFs from storage, pinch-to-zoom & pan,
- * swipe left/right to turn pages, SeekBar scrubber, jump to any page, persistent bookmarks,
- * last-read page resume, and Light / Sepia / Night reading themes.
+ * - Continuous Vertical Scroll mode (default) + Single-Page LTR + Manga RTL flip mode
+ * - Multi-page LruCache + background neighbor prefetch (+1, +2, -1)
+ * - Smart double-tap zoom (1x <-> 2.5x at tap point), clamped pan, and high-DPI zoom re-render
+ * - Light / Sepia / Night / AMOLED themes, Auto-Crop white margins, Rotate 90°, Keep Screen On
+ * - Tap-center Immersive Fullscreen, 3-column Thumbnail Grid Jump Sheet, persistent bookmarks & resume
+ * - Supports PDF, CBZ comics/manga, Images, and Text/Markdown 100% offline
  */
 class OfflinePdfActivity : AppCompatActivity() {
 
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var verticalRecycler: RecyclerView
+    private lateinit var singlePageView: ZoomPdfImageView
+    private lateinit var topBar: LinearLayout
+    private lateinit var bottomDock: LinearLayout
     private lateinit var titleView: TextView
+    private lateinit var formatBadgeView: TextView
     private lateinit var pageLabel: TextView
-    private lateinit var pageView: ZoomPdfImageView
-    private lateinit var prevBtn: Button
-    private lateinit var nextBtn: Button
-    private lateinit var nightBtn: Button
-    private lateinit var starBtn: Button
+    private lateinit var themePill: TextView
+    private lateinit var starBtn: TextView
     private lateinit var pageSeek: SeekBar
 
-    private val renderExecutor = Executors.newSingleThreadExecutor()
-    private val renderLock = Any()
-    private var renderer: PdfRenderer? = null
-    private var pfd: ParcelFileDescriptor? = null
-    private var tempCopy: File? = null
+    private val renderExecutor = Executors.newFixedThreadPool(2)
+    private val docLock = Any()
+    private var document: OfflineDocument? = null
+    private val bitmapCache = PageBitmapCache()
+    private val renderGen = AtomicInteger(0)
+
+    private var currentDocUri: Uri? = null
+    private var currentDocKey: String? = null
     private var pageIndex = 0
     private var pageCount = 0
-    private var themeMode = 0 // 0=Light, 1=Sepia, 2=Night
+
+    // Reading preferences
+    private var readingMode = MODE_VERTICAL // 0=Vertical, 1=Flip LTR, 2=Manga RTL
+    private var themeMode = THEME_LIGHT     // 0=Light, 1=Sepia, 2=Night, 3=AMOLED
+    private var cropMargins = false
+    private var rotationDeg = 0
+    private var keepScreenOn = false
+    private var barsVisible = true
+    private var userScrubbing = false
+
+    private var verticalAdapter: VerticalPageAdapter? = null
+    private var verticalLayoutManager: LinearLayoutManager? = null
 
     private val openDocLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
-                openPdfUri(uri)
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {
+                }
+                openDocumentUri(uri)
+            } else if (document == null) {
+                finish()
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#111318"))
-            fitsSystemWindows = true
+        val prefs = readerPrefs()
+        readingMode = prefs.getInt("reading_mode", MODE_VERTICAL)
+        themeMode = prefs.getInt("theme_mode", THEME_LIGHT)
+        cropMargins = prefs.getBoolean("crop_margins", false)
+        keepScreenOn = prefs.getBoolean("keep_screen_on", false)
+        applyKeepScreenOn()
+
+        rootFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0E1117"))
         }
 
-        // Top toolbar
-        val topBar = LinearLayout(this).apply {
+        // 1. Continuous Vertical Scroll Surface
+        verticalLayoutManager = LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false)
+        verticalRecycler = RecyclerView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            layoutManager = verticalLayoutManager
+            setBackgroundColor(Color.parseColor("#0E1117"))
+            setHasFixedSize(false)
+            itemAnimator = null
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                    if (userScrubbing || pageCount <= 0) return
+                    val lm = verticalLayoutManager ?: return
+                    val first = lm.findFirstVisibleItemPosition()
+                    val last = lm.findLastVisibleItemPosition()
+                    if (first != RecyclerView.NO_POSITION) {
+                        val mid = ((first + max(first, last)) / 2).coerceIn(0, pageCount - 1)
+                        if (mid != pageIndex) {
+                            onPageChanged(mid, scrollVertical = false)
+                            prefetchAround(mid)
+                        }
+                    }
+                }
+            })
+        }
+
+        // 2. Single-Page / Manga Flip Zoom Surface
+        singlePageView = ZoomPdfImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.parseColor("#0E1117"))
+            onSwipePage = { delta ->
+                val step = if (readingMode == MODE_MANGA_RTL) -delta else delta
+                goToPage(pageIndex + step)
+            }
+            onCenterTap = { toggleBars() }
+            onZoomSettled = { scale ->
+                if (scale > 1.75f && pageCount > 0) {
+                    val hiW = min(3000, (resources.displayMetrics.widthPixels * scale).toInt())
+                    renderSinglePage(pageIndex, targetW = hiW)
+                }
+            }
+        }
+
+        // 3. Top Floating Translucent Header Bar
+        topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#181C22"))
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = pillBg("#E6161B22", 0f, strokeColor = "#262D3A")
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+        }
+        val backBtn = makeIconPill("←") { finish() }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(8), 0, dp(8), 0)
+            }
+        }
+        formatBadgeView = TextView(this).apply {
+            text = "PDF"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = pillBg("#EA4335", dp(6).toFloat())
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, dp(8), 0) }
         }
         titleView = TextView(this).apply {
-            text = "ZPDF Offline Reader"
-            setTextColor(Color.WHITE)
+            text = "ZPDF Reader"
+            setTextColor(Color.parseColor("#F3F4F6"))
             textSize = 15f
+            setTypeface(null, Typeface.BOLD)
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val openBtn = makeBarButton("Open") {
-            openDocLauncher.launch(arrayOf("application/pdf"))
-        }
-        starBtn = makeBarButton("☆") { toggleBookmark() }
+        titleCol.addView(formatBadgeView)
+        titleCol.addView(titleView)
+
+        val gridBtn = makeIconPill("▦") { showThumbnailGridSheet() }
+        starBtn = makeIconPill("☆") { toggleBookmark() }
         starBtn.setOnLongClickListener {
             showBookmarksDialog()
             true
         }
-        nightBtn = makeBarButton("Light") {
-            themeMode = (themeMode + 1) % 3
-            applyReadingTheme()
-        }
-        val lanBtn = makeBarButton("LAN") {
-            finish()
-        }
-        topBar.addView(titleView)
-        topBar.addView(openBtn)
+        val settingsBtn = makeIconPill("⚙") { showSettingsSheet() }
+
+        topBar.addView(backBtn)
+        topBar.addView(titleCol)
+        topBar.addView(gridBtn)
         topBar.addView(starBtn)
-        topBar.addView(nightBtn)
-        topBar.addView(lanBtn)
+        topBar.addView(settingsBtn)
 
-        // Main pinch-zoomable page surface with swipe left/right page turning
-        pageView = ZoomPdfImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-            setBackgroundColor(Color.parseColor("#0F1114"))
-            onSwipePage = { delta -> showPage(pageIndex + delta) }
+        // 4. Bottom Floating Scrubber & Theme Dock
+        bottomDock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillBg("#E6161B22", dp(18).toFloat(), strokeColor = "#2A3242")
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            ).apply {
+                setMargins(dp(12), 0, dp(12), dp(12))
+            }
         }
 
-        // Page scrubber bar
         pageSeek = SeekBar(this).apply {
             max = 0
-            setPadding(dp(16), dp(6), dp(16), dp(2))
-            setBackgroundColor(Color.parseColor("#181C22"))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser && pageCount > 0) {
                         pageLabel.text = "Page ${progress + 1} / $pageCount"
                     }
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    userScrubbing = true
+                }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
-                    if (sb != null && pageCount > 0) showPage(sb.progress)
+                    userScrubbing = false
+                    if (sb != null && pageCount > 0) goToPage(sb.progress)
                 }
             })
         }
 
-        // Bottom navigation bar
-        val bottomBar = LinearLayout(this).apply {
+        val dockRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#181C22"))
-            setPadding(dp(12), dp(6), dp(12), dp(8))
+            setPadding(0, dp(4), 0, 0)
         }
-        prevBtn = makeBarButton("‹ Prev") { showPage(pageIndex - 1) }
+        val prevBtn = makeMiniPill("‹") {
+            val step = if (readingMode == MODE_MANGA_RTL) 1 else -1
+            goToPage(pageIndex + step)
+        }
         pageLabel = TextView(this).apply {
-            text = "Tap Open to pick a PDF"
+            text = "Opening…"
             setTextColor(Color.parseColor("#E5E7EB"))
-            textSize = 14f
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { promptJumpPage() }
         }
-        nextBtn = makeBarButton("Next ›") { showPage(pageIndex + 1) }
-        bottomBar.addView(prevBtn)
-        bottomBar.addView(pageLabel)
-        bottomBar.addView(nextBtn)
+        themePill = makeMiniPill(themeName(themeMode)) {
+            themeMode = (themeMode + 1) % 4
+            readerPrefs().edit().putInt("theme_mode", themeMode).apply()
+            applyReadingTheme()
+        }
+        val nextBtn = makeMiniPill("›") {
+            val step = if (readingMode == MODE_MANGA_RTL) -1 else 1
+            goToPage(pageIndex + step)
+        }
 
-        root.addView(topBar)
-        root.addView(pageView)
-        root.addView(pageSeek)
-        root.addView(bottomBar)
-        setContentView(root)
+        dockRow.addView(prevBtn)
+        dockRow.addView(pageLabel)
+        dockRow.addView(themePill)
+        dockRow.addView(nextBtn)
+
+        bottomDock.addView(pageSeek)
+        bottomDock.addView(dockRow)
+
+        rootFrame.addView(verticalRecycler)
+        rootFrame.addView(singlePageView)
+        rootFrame.addView(topBar)
+        rootFrame.addView(bottomDock)
+        setContentView(rootFrame)
+
+        // Edge-to-edge system bar insets (Android 15 safe!)
+        ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            topBar.setPadding(dp(8) + bars.left, dp(10) + bars.top, dp(8) + bars.right, dp(10))
+            (bottomDock.layoutParams as FrameLayout.LayoutParams).setMargins(
+                dp(12) + bars.left, 0, dp(12) + bars.right, dp(12) + bars.bottom
+            )
+            bottomDock.requestLayout()
+            verticalRecycler.setPadding(0, dp(64) + bars.top, 0, dp(108) + bars.bottom)
+            verticalRecycler.clipToPadding = false
+            insets
+        }
+
+        applyReadingModeUi()
+        applyReadingTheme()
 
         val uriStr = intent?.getStringExtra(EXTRA_PDF_URI)
         if (!uriStr.isNullOrBlank()) {
-            openPdfUri(Uri.parse(uriStr))
+            openDocumentUri(Uri.parse(uriStr))
         } else if (intent?.data != null) {
-            openPdfUri(intent.data!!)
+            openDocumentUri(intent.data!!)
         } else {
-            openDocLauncher.launch(arrayOf("application/pdf"))
+            openDocLauncher.launch(SUPPORTED_MIMES)
         }
     }
 
-    private var currentDocKey: String? = null
-
+    private fun readerPrefs() = getSharedPreferences("zpdf_reader_prefs", MODE_PRIVATE)
     private fun posPrefs() = getSharedPreferences("zpdf_offline_pos", MODE_PRIVATE)
-
     private fun bookmarkPrefs() = getSharedPreferences("zpdf_offline_bookmarks", MODE_PRIVATE)
+
+    private fun openDocumentUri(uri: Uri) {
+        currentDocUri = uri
+        currentDocKey = uri.toString()
+        val displayName = DocumentOpener.queryDisplayName(this, uri)
+        titleView.text = displayName
+        pageLabel.text = "Opening…"
+
+        renderExecutor.execute {
+            try {
+                val opened = DocumentOpener.open(this, uri)
+                val savedPage = posPrefs().getInt(uri.toString(), 0)
+                val startIdx = savedPage.coerceIn(0, max(0, opened.pageCount - 1))
+
+                synchronized(docLock) {
+                    try { document?.close() } catch (_: Exception) {}
+                    document = opened
+                    pageCount = opened.pageCount
+                    pageIndex = startIdx
+                }
+                bitmapCache.clear()
+                renderGen.incrementAndGet()
+
+                RecentDocsStore.recordOpen(
+                    this,
+                    uri = uri.toString(),
+                    title = opened.title,
+                    format = opened.formatBadge,
+                    currentPage = startIdx,
+                    totalPages = opened.pageCount,
+                )
+
+                // Generate and cache cover thumbnail asynchronously for Home Bookshelf
+                if (opened.pageCount > 0) {
+                    val cover = opened.renderPage(0, 260, cropMargins = false, rotationDeg = 0)
+                    if (cover != null) {
+                        RecentDocsStore.saveThumbnail(this, uri.toString(), cover)
+                        cover.recycle()
+                    }
+                }
+
+                runOnUiThread {
+                    titleView.text = opened.title
+                    formatBadgeView.text = opened.formatBadge
+                    pageSeek.max = max(0, pageCount - 1)
+                    // Default CBZ to Manga RTL if user hasn't explicitly overridden? Keep user preference!
+                    verticalAdapter = VerticalPageAdapter()
+                    verticalRecycler.adapter = verticalAdapter
+                    applyReadingModeUi()
+                    goToPage(startIdx)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    pageLabel.text = "Could not open file"
+                    Toast.makeText(this, "Failed to open: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun goToPage(targetIndex: Int) {
+        if (pageCount <= 0) return
+        val clamped = targetIndex.coerceIn(0, pageCount - 1)
+        onPageChanged(clamped, scrollVertical = true)
+        if (readingMode != MODE_VERTICAL) {
+            renderSinglePage(clamped)
+        }
+        prefetchAround(clamped)
+    }
+
+    private fun onPageChanged(clamped: Int, scrollVertical: Boolean) {
+        pageIndex = clamped
+        currentDocKey?.let { key ->
+            posPrefs().edit().putInt(key, clamped).apply()
+            RecentDocsStore.updateProgress(this, key, clamped, pageCount)
+        }
+        if (!userScrubbing) pageSeek.progress = clamped
+        pageLabel.text = "Page ${clamped + 1} / $pageCount"
+        updateStarButton()
+        if (scrollVertical && readingMode == MODE_VERTICAL) {
+            verticalLayoutManager?.scrollToPositionWithOffset(clamped, dp(8))
+        }
+    }
+
+    private fun defaultPageWidthPx(): Int {
+        val dm = resources.displayMetrics
+        return max(1080, (dm.widthPixels * 1.35f).toInt()).coerceAtMost(2200)
+    }
+
+    private fun renderSinglePage(idx: Int, targetW: Int = defaultPageWidthPx()) {
+        val gen = renderGen.get()
+        val widthBucket = (targetW / 120) * 120
+        val cacheKey = bitmapCache.key(idx, widthBucket, cropMargins, rotationDeg)
+        bitmapCache.get(cacheKey)?.let { cached ->
+            singlePageView.setPageBitmap(cached, resetZoom = (targetW <= defaultPageWidthPx()))
+            applyReadingTheme()
+            return
+        }
+        renderExecutor.execute {
+            if (gen != renderGen.get()) return@execute
+            val bmp = synchronized(docLock) {
+                document?.renderPage(idx, targetW, cropMargins = cropMargins, rotationDeg = rotationDeg)
+            } ?: return@execute
+            bitmapCache.put(cacheKey, bmp)
+            runOnUiThread {
+                if (gen != renderGen.get() || idx != pageIndex) return@runOnUiThread
+                singlePageView.setPageBitmap(bmp, resetZoom = (targetW <= defaultPageWidthPx()))
+                applyReadingTheme()
+            }
+        }
+    }
+
+    private fun prefetchAround(centerIdx: Int) {
+        val gen = renderGen.get()
+        val targetW = defaultPageWidthPx()
+        val widthBucket = (targetW / 120) * 120
+        for (delta in intArrayOf(1, 2, -1)) {
+            val idx = centerIdx + delta
+            if (idx !in 0 until pageCount) continue
+            val k = bitmapCache.key(idx, widthBucket, cropMargins, rotationDeg)
+            if (bitmapCache.get(k) != null) continue
+            renderExecutor.execute {
+                if (gen != renderGen.get()) return@execute
+                if (bitmapCache.get(k) != null) return@execute
+                val bmp = synchronized(docLock) {
+                    document?.renderPage(idx, targetW, cropMargins = cropMargins, rotationDeg = rotationDeg)
+                }
+                if (bmp != null) bitmapCache.put(k, bmp)
+            }
+        }
+    }
+
+    private fun applyReadingModeUi() {
+        val isVert = (readingMode == MODE_VERTICAL)
+        verticalRecycler.visibility = if (isVert) View.VISIBLE else View.GONE
+        singlePageView.visibility = if (isVert) View.GONE else View.VISIBLE
+        if (pageCount > 0) {
+            if (isVert) {
+                verticalAdapter?.notifyDataSetChanged()
+                verticalLayoutManager?.scrollToPositionWithOffset(pageIndex, dp(8))
+            } else {
+                renderSinglePage(pageIndex)
+            }
+        }
+    }
+
+    private fun currentColorFilter(): ColorMatrixColorFilter? = when (themeMode) {
+        THEME_SEPIA -> ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    0.96f, 0f, 0f, 0f, 8f,
+                    0f, 0.91f, 0f, 0f, 4f,
+                    0f, 0f, 0.78f, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+        THEME_NIGHT, THEME_AMOLED -> ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    -1f, 0f, 0f, 0f, 255f,
+                    0f, -1f, 0f, 0f, 255f,
+                    0f, 0f, -1f, 0f, 255f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+        else -> null
+    }
+
+    private fun applyReadingTheme() {
+        val bg = when (themeMode) {
+            THEME_AMOLED -> Color.BLACK
+            THEME_NIGHT -> Color.parseColor("#0E1117")
+            THEME_SEPIA -> Color.parseColor("#1D1914")
+            else -> Color.parseColor("#14171F")
+        }
+        rootFrame.setBackgroundColor(bg)
+        verticalRecycler.setBackgroundColor(bg)
+        singlePageView.setBackgroundColor(bg)
+        singlePageView.colorFilter = currentColorFilter()
+        themePill.text = themeName(themeMode)
+        verticalAdapter?.notifyDataSetChanged()
+    }
+
+    private fun applyKeepScreenOn() {
+        if (keepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun toggleBars() {
+        barsVisible = !barsVisible
+        val targetAlpha = if (barsVisible) 1f else 0f
+        if (barsVisible) {
+            topBar.visibility = View.VISIBLE
+            bottomDock.visibility = View.VISIBLE
+        }
+        topBar.animate().alpha(targetAlpha).setDuration(180).withEndAction {
+            if (!barsVisible) topBar.visibility = View.GONE
+        }.start()
+        bottomDock.animate().alpha(targetAlpha).setDuration(180).withEndAction {
+            if (!barsVisible) bottomDock.visibility = View.GONE
+        }.start()
+    }
+
+    private fun showSettingsSheet() {
+        val sheet = BottomSheetDialog(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#161B22"))
+            setPadding(dp(20), dp(16), dp(20), dp(24))
+        }
+
+        // Drag handle
+        container.addView(View(this).apply {
+            background = pillBg("#374151", dp(3).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setMargins(0, 0, 0, dp(16))
+            }
+        })
+
+        container.addView(sectionTitle("Reading Mode"))
+        container.addView(
+            optionRow(
+                listOf("Vertical Scroll" to MODE_VERTICAL, "Page Flip" to MODE_FLIP_LTR, "Manga RTL" to MODE_MANGA_RTL),
+                selected = readingMode
+            ) { chosen ->
+                readingMode = chosen
+                readerPrefs().edit().putInt("reading_mode", chosen).apply()
+                applyReadingModeUi()
+                sheet.dismiss()
+            }
+        )
+
+        container.addView(sectionTitle("Reading Theme"))
+        container.addView(
+            optionRow(
+                listOf("Light" to THEME_LIGHT, "Sepia" to THEME_SEPIA, "Night" to THEME_NIGHT, "AMOLED" to THEME_AMOLED),
+                selected = themeMode
+            ) { chosen ->
+                themeMode = chosen
+                readerPrefs().edit().putInt("theme_mode", chosen).apply()
+                applyReadingTheme()
+                sheet.dismiss()
+            }
+        )
+
+        container.addView(sectionTitle("Display & Tools"))
+        val toolsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(4), 0, dp(12)) }
+        }
+        toolsRow.addView(toggleChip("Auto-Crop", cropMargins) {
+            cropMargins = !cropMargins
+            readerPrefs().edit().putBoolean("crop_margins", cropMargins).apply()
+            bitmapCache.clear()
+            renderGen.incrementAndGet()
+            applyReadingModeUi()
+            sheet.dismiss()
+        })
+        toolsRow.addView(toggleChip("Rotate 90°", rotationDeg != 0) {
+            rotationDeg = (rotationDeg + 90) % 360
+            bitmapCache.clear()
+            renderGen.incrementAndGet()
+            applyReadingModeUi()
+            sheet.dismiss()
+        })
+        toolsRow.addView(toggleChip("Stay Awake", keepScreenOn) {
+            keepScreenOn = !keepScreenOn
+            readerPrefs().edit().putBoolean("keep_screen_on", keepScreenOn).apply()
+            applyKeepScreenOn()
+            sheet.dismiss()
+        })
+        container.addView(toolsRow)
+
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        actionsRow.addView(toggleChip("▦ Pages", false) {
+            sheet.dismiss()
+            showThumbnailGridSheet()
+        })
+        actionsRow.addView(toggleChip("★ Bookmarks", false) {
+            sheet.dismiss()
+            showBookmarksDialog()
+        })
+        actionsRow.addView(toggleChip("↗ Share", false) {
+            sheet.dismiss()
+            shareCurrentDocument()
+        })
+        container.addView(actionsRow)
+
+        sheet.setContentView(container)
+        sheet.show()
+    }
+
+    private fun showThumbnailGridSheet() {
+        if (pageCount <= 0) return
+        val sheet = BottomSheetDialog(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#161B22"))
+            setPadding(dp(12), dp(14), dp(12), dp(16))
+        }
+        container.addView(TextView(this).apply {
+            text = "All Pages ($pageCount)"
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(6), 0, dp(6), dp(12))
+        })
+        val grid = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(this@OfflinePdfActivity, 3)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.62f).toInt()
+            )
+            adapter = ThumbnailGridAdapter { chosen ->
+                sheet.dismiss()
+                goToPage(chosen)
+            }
+            scrollToPosition(pageIndex)
+        }
+        container.addView(grid)
+        sheet.setContentView(container)
+        sheet.show()
+    }
+
+    private fun shareCurrentDocument() {
+        val uri = currentDocUri ?: return
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = contentResolver.getType(uri) ?: "application/pdf"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(send, "Share Document"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Cannot share file: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private fun getBookmarks(): MutableSet<String> {
         val key = currentDocKey ?: return mutableSetOf()
@@ -192,6 +687,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     private fun updateStarButton() {
         val marked = getBookmarks().contains(pageIndex.toString())
         starBtn.text = if (marked) "★" else "☆"
+        starBtn.setTextColor(if (marked) Color.parseColor("#FBBF24") else Color.WHITE)
     }
 
     private fun toggleBookmark() {
@@ -200,17 +696,15 @@ class OfflinePdfActivity : AppCompatActivity() {
         val set = getBookmarks()
         val pStr = pageIndex.toString()
         val added = if (set.contains(pStr)) {
-            set.remove(pStr)
-            false
+            set.remove(pStr); false
         } else {
-            set.add(pStr)
-            true
+            set.add(pStr); true
         }
         bookmarkPrefs().edit().putStringSet(key, set).apply()
         updateStarButton()
         Toast.makeText(
             this,
-            if (added) "Bookmarked page ${pageIndex + 1} (long-press ★ for list)" else "Removed bookmark",
+            if (added) "Bookmarked page ${pageIndex + 1}" else "Removed bookmark",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -218,160 +712,15 @@ class OfflinePdfActivity : AppCompatActivity() {
     private fun showBookmarksDialog() {
         val pages = getBookmarks().mapNotNull { it.toIntOrNull() }.sorted()
         if (pages.isEmpty()) {
-            Toast.makeText(this, "No bookmarks yet — tap ☆ to bookmark a page.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No bookmarks yet — tap ☆ to save a page.", Toast.LENGTH_SHORT).show()
             return
         }
         val labels = pages.map { "Page ${it + 1}" }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Bookmarks (${pages.size})")
-            .setItems(labels) { _, which -> showPage(pages[which]) }
+            .setItems(labels) { _, which -> goToPage(pages[which]) }
             .setNegativeButton("Close", null)
             .show()
-    }
-
-    private fun makeBarButton(label: String, onClick: () -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#2A303C"))
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(36)
-            ).apply {
-                setMargins(dp(4), 0, dp(4), 0)
-            }
-            layoutParams = lp
-            setPadding(dp(10), 0, dp(10), 0)
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun applyReadingTheme() {
-        when (themeMode) {
-            1 -> { // Sepia warm paper filter
-                val sepia = ColorMatrix(
-                    floatArrayOf(
-                        0.96f, 0f, 0f, 0f, 8f,
-                        0f, 0.91f, 0f, 0f, 4f,
-                        0f, 0f, 0.78f, 0f, 0f,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-                pageView.colorFilter = ColorMatrixColorFilter(sepia)
-                nightBtn.text = "Sepia"
-            }
-            2 -> { // Hardware Night Mode inversion
-                val inv = ColorMatrix(
-                    floatArrayOf(
-                        -1f, 0f, 0f, 0f, 255f,
-                        0f, -1f, 0f, 0f, 255f,
-                        0f, 0f, -1f, 0f, 255f,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-                pageView.colorFilter = ColorMatrixColorFilter(inv)
-                nightBtn.text = "Night"
-            }
-            else -> {
-                pageView.colorFilter = null
-                nightBtn.text = "Light"
-            }
-        }
-    }
-
-    private fun openPdfUri(uri: Uri) {
-        var displayName = "document.pdf"
-        try {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) displayName = c.getString(0) ?: displayName
-            }
-        } catch (_: Exception) {
-            // Keep default filename
-        }
-        currentDocKey = uri.toString()
-        titleView.text = displayName
-        pageLabel.text = "Opening…"
-
-        renderExecutor.execute {
-            try {
-                // Copy into app cache so ParcelFileDescriptor is always seekable (even for cloud/stream URIs)
-                val cacheFile = File(cacheDir, "offline_current.pdf")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(cacheFile).use { output ->
-                        input.copyTo(output, bufferSize = 65536)
-                    }
-                } ?: throw IllegalStateException("Cannot read selected PDF")
-
-                val newPfd = ParcelFileDescriptor.open(cacheFile, ParcelFileDescriptor.MODE_READ_ONLY)
-                val newRenderer = PdfRenderer(newPfd)
-                val savedPage = posPrefs().getInt(uri.toString(), 0)
-
-                synchronized(renderLock) {
-                    closeRendererLocked()
-                    tempCopy = cacheFile
-                    pfd = newPfd
-                    renderer = newRenderer
-                    pageCount = newRenderer.pageCount
-                    pageIndex = savedPage.coerceIn(0, max(0, newRenderer.pageCount - 1))
-                }
-                val startIdx = pageIndex
-                runOnUiThread {
-                    pageSeek.max = max(0, pageCount - 1)
-                    showPage(startIdx)
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    pageLabel.text = "Could not open PDF"
-                    Toast.makeText(this, "Failed to open PDF: ${e.message}", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
-
-    private fun showPage(targetIndex: Int) {
-        if (pageCount <= 0) return
-        val clamped = targetIndex.coerceIn(0, pageCount - 1)
-        pageIndex = clamped
-        currentDocKey?.let { key ->
-            posPrefs().edit().putInt(key, clamped).apply()
-        }
-        pageSeek.progress = clamped
-        prevBtn.isEnabled = clamped > 0
-        nextBtn.isEnabled = clamped < pageCount - 1
-        pageLabel.text = "Page ${clamped + 1} / $pageCount"
-        updateStarButton()
-
-        val dm = resources.displayMetrics
-        val targetW = max(1080, (dm.widthPixels * 1.5f).toInt()).coerceAtMost(2600)
-
-        renderExecutor.execute {
-            val bmp: Bitmap? = synchronized(renderLock) {
-                val r = renderer ?: return@synchronized null
-                if (clamped !in 0 until r.pageCount) return@synchronized null
-                val page = r.openPage(clamped)
-                try {
-                    val scale = targetW.toFloat() / max(1, page.width).toFloat()
-                    val bmpW = max(1, (page.width * scale).toInt())
-                    val bmpH = max(1, (page.height * scale).toInt())
-                    val out = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-                    out.eraseColor(Color.WHITE)
-                    page.render(out, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    out
-                } finally {
-                    page.close()
-                }
-            }
-            if (bmp != null) {
-                runOnUiThread {
-                    pageView.setPageBitmap(bmp)
-                    applyReadingTheme()
-                }
-            }
-        }
     }
 
     private fun promptJumpPage() {
@@ -385,40 +734,280 @@ class OfflinePdfActivity : AppCompatActivity() {
             .setView(input)
             .setPositiveButton("Go") { _, _ ->
                 val p = input.text.toString().trim().toIntOrNull()
-                if (p != null && p in 1..pageCount) showPage(p - 1)
+                if (p != null && p in 1..pageCount) goToPage(p - 1)
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun closeRendererLocked() {
-        try {
-            renderer?.close()
-        } catch (_: Exception) {
+    // --- UI helper builders ---
+    private fun sectionTitle(label: String): TextView = TextView(this).apply {
+        text = label
+        setTextColor(Color.parseColor("#9CA3AF"))
+        textSize = 12f
+        setTypeface(null, Typeface.BOLD)
+        setPadding(0, dp(6), 0, dp(8))
+    }
+
+    private fun optionRow(
+        items: List<Pair<String, Int>>,
+        selected: Int,
+        onPick: (Int) -> Unit
+    ): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(10)) }
+            for ((label, value) in items) {
+                addView(toggleChip(label, value == selected) { onPick(value) })
+            }
         }
-        renderer = null
-        try {
-            pfd?.close()
-        } catch (_: Exception) {
+    }
+
+    private fun toggleChip(label: String, active: Boolean, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(if (active) Color.WHITE else Color.parseColor("#CBD5E1"))
+            background = pillBg(if (active) "#EA4335" else "#232A36", dp(10).toFloat())
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(4), 0, dp(4), 0)
+            }
+            setOnClickListener { onClick() }
         }
-        pfd = null
-        try {
-            tempCopy?.delete()
-        } catch (_: Exception) {
+    }
+
+    private fun makeIconPill(symbol: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = symbol
+        textSize = 17f
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        background = pillBg("#232A36", dp(10).toFloat())
+        val lp = LinearLayout.LayoutParams(dp(38), dp(36)).apply { setMargins(dp(3), 0, dp(3), 0) }
+        layoutParams = lp
+        setOnClickListener { onClick() }
+    }
+
+    private fun makeMiniPill(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        textSize = 13f
+        setTypeface(null, Typeface.BOLD)
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        background = pillBg("#232A36", dp(10).toFloat())
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(dp(4), 0, dp(4), 0) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun pillBg(fillHex: String, radiusPx: Float, strokeColor: String? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx
+            setColor(Color.parseColor(fillHex))
+            if (strokeColor != null) setStroke(dp(1), Color.parseColor(strokeColor))
         }
-        tempCopy = null
+    }
+
+    private fun themeName(mode: Int): String = when (mode) {
+        THEME_SEPIA -> "Sepia"
+        THEME_NIGHT -> "Night"
+        THEME_AMOLED -> "AMOLED"
+        else -> "Light"
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    // --- Continuous Vertical Scroll Adapter ---
+    private inner class VerticalPageAdapter : RecyclerView.Adapter<VerticalPageAdapter.PageVH>() {
+        inner class PageVH(val frame: FrameLayout, val image: ImageView, val badge: TextView) :
+            RecyclerView.ViewHolder(frame) {
+            var boundPage = -1
+        }
+
+        override fun getItemCount(): Int = pageCount
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageVH {
+            val frame = FrameLayout(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(dp(6), dp(5), dp(6), dp(5)) }
+                setBackgroundColor(Color.parseColor("#1B202A"))
+            }
+            val img = ImageView(parent.context).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                minimumHeight = (resources.displayMetrics.widthPixels * 1.25f).toInt()
+                setOnClickListener { toggleBars() }
+            }
+            val badge = TextView(parent.context).apply {
+                textSize = 10.5f
+                setTextColor(Color.parseColor("#D1D5DB"))
+                background = pillBg("#B3111318", dp(6).toFloat())
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.END
+                ).apply { setMargins(0, 0, dp(8), dp(8)) }
+            }
+            frame.addView(img)
+            frame.addView(badge)
+            return PageVH(frame, img, badge)
+        }
+
+        override fun onBindViewHolder(holder: PageVH, position: Int) {
+            holder.boundPage = position
+            holder.badge.text = "${position + 1}"
+            holder.image.colorFilter = currentColorFilter()
+
+            val targetW = defaultPageWidthPx()
+            val widthBucket = (targetW / 120) * 120
+            val k = bitmapCache.key(position, widthBucket, cropMargins, rotationDeg)
+            val cached = bitmapCache.get(k)
+            if (cached != null) {
+                holder.image.setImageBitmap(cached)
+                return
+            }
+            holder.image.setImageDrawable(null)
+            val gen = renderGen.get()
+            renderExecutor.execute {
+                if (gen != renderGen.get()) return@execute
+                val bmp = synchronized(docLock) {
+                    document?.renderPage(position, targetW, cropMargins = cropMargins, rotationDeg = rotationDeg)
+                } ?: return@execute
+                bitmapCache.put(k, bmp)
+                runOnUiThread {
+                    if (gen == renderGen.get() && holder.boundPage == position) {
+                        holder.image.setImageBitmap(bmp)
+                        holder.image.colorFilter = currentColorFilter()
+                    }
+                }
+            }
+        }
+    }
+
+    // --- 3-Column Thumbnail Grid Adapter ---
+    private inner class ThumbnailGridAdapter(val onSelect: (Int) -> Unit) :
+        RecyclerView.Adapter<ThumbnailGridAdapter.ThumbVH>() {
+        inner class ThumbVH(val card: LinearLayout, val img: ImageView, val lbl: TextView) :
+            RecyclerView.ViewHolder(card) {
+            var boundPage = -1
+        }
+
+        override fun getItemCount(): Int = pageCount
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ThumbVH {
+            val card = LinearLayout(parent.context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(4), dp(4), dp(4), dp(6))
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+            }
+            val img = ImageView(parent.context).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(140)
+                )
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(Color.parseColor("#0E1117"))
+            }
+            val lbl = TextView(parent.context).apply {
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#D1D5DB"))
+                gravity = Gravity.CENTER
+                setPadding(0, dp(4), 0, 0)
+            }
+            card.addView(img)
+            card.addView(lbl)
+            return ThumbVH(card, img, lbl)
+        }
+
+        override fun onBindViewHolder(holder: ThumbVH, position: Int) {
+            holder.boundPage = position
+            val isCurrent = (position == pageIndex)
+            holder.card.background = pillBg(
+                "#1F2633",
+                dp(10).toFloat(),
+                strokeColor = if (isCurrent) "#EA4335" else "#2B3344"
+            )
+            holder.lbl.text = "Page ${position + 1}"
+            holder.lbl.setTextColor(if (isCurrent) Color.parseColor("#F87171") else Color.parseColor("#D1D5DB"))
+            holder.card.setOnClickListener { onSelect(position) }
+
+            val thumbKey = bitmapCache.key(position, 240, crop = false, rot = rotationDeg)
+            val cached = bitmapCache.get(thumbKey)
+            if (cached != null) {
+                holder.img.setImageBitmap(cached)
+                return
+            }
+            holder.img.setImageDrawable(null)
+            val gen = renderGen.get()
+            renderExecutor.execute {
+                if (gen != renderGen.get()) return@execute
+                val bmp = synchronized(docLock) {
+                    document?.renderPage(position, 240, cropMargins = false, rotationDeg = rotationDeg)
+                } ?: return@execute
+                bitmapCache.put(thumbKey, bmp)
+                runOnUiThread {
+                    if (gen == renderGen.get() && holder.boundPage == position) {
+                        holder.img.setImageBitmap(bmp)
+                    }
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        renderGen.incrementAndGet()
         renderExecutor.execute {
-            synchronized(renderLock) { closeRendererLocked() }
+            synchronized(docLock) {
+                try { document?.close() } catch (_: Exception) {}
+                document = null
+            }
+            bitmapCache.clear()
         }
         renderExecutor.shutdown()
     }
 
     companion object {
         const val EXTRA_PDF_URI = "zpdf_offline_pdf_uri"
+        const val MODE_VERTICAL = 0
+        const val MODE_FLIP_LTR = 1
+        const val MODE_MANGA_RTL = 2
+
+        const val THEME_LIGHT = 0
+        const val THEME_SEPIA = 1
+        const val THEME_NIGHT = 2
+        const val THEME_AMOLED = 3
+
+        val SUPPORTED_MIMES = arrayOf(
+            "application/pdf",
+            "application/vnd.comicbook+zip",
+            "application/x-cbz",
+            "application/zip",
+            "image/*",
+            "text/plain",
+            "text/markdown",
+            "application/json",
+        )
 
         fun launch(context: Context, uri: Uri? = null) {
             val i = Intent(context, OfflinePdfActivity::class.java)
@@ -429,11 +1018,17 @@ class OfflinePdfActivity : AppCompatActivity() {
 }
 
 /**
- * Lightweight pinch-to-zoom, pan, and double-tap-reset ImageView for crisp offline PDF viewing.
+ * Pro pinch-to-zoom, clamped pan, smart double-tap (1x <-> 2.5x at tap point),
+ * high-DPI zoom callback, center-tap fullscreen toggle, and swipe-to-turn ImageView.
  */
 private class ZoomPdfImageView(context: Context) : ImageView(context) {
     var onSwipePage: ((Int) -> Unit)? = null
+    var onCenterTap: (() -> Unit)? = null
+    var onZoomSettled: ((Float) -> Unit)? = null
+
     private val imgMatrix = Matrix()
+    private val matVals = FloatArray(9)
+    private var baseScale = 1f
     private var currentScale = 1f
     private var lastX = 0f
     private var lastY = 0f
@@ -444,13 +1039,17 @@ private class ZoomPdfImageView(context: Context) : ImageView(context) {
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val factor = detector.scaleFactor
-                val next = (currentScale * factor).coerceIn(1f, 5f)
+                val next = (currentScale * detector.scaleFactor).coerceIn(1f, 5f)
                 val applied = next / currentScale
                 currentScale = next
                 imgMatrix.postScale(applied, applied, detector.focusX, detector.focusY)
+                clampTranslation()
                 imageMatrix = imgMatrix
                 return true
+            }
+
+            override fun onScaleEnd(detector: ScaleGestureDetector) {
+                onZoomSettled?.invoke(currentScale)
             }
         }
     )
@@ -458,8 +1057,23 @@ private class ZoomPdfImageView(context: Context) : ImageView(context) {
     private val gestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                onCenterTap?.invoke()
+                return true
+            }
+
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                fitToView()
+                if (currentScale > 1.15f) {
+                    fitToView()
+                } else {
+                    val target = 2.5f
+                    val applied = target / currentScale
+                    currentScale = target
+                    imgMatrix.postScale(applied, applied, e.x, e.y)
+                    clampTranslation()
+                    imageMatrix = imgMatrix
+                    onZoomSettled?.invoke(currentScale)
+                }
                 return true
             }
 
@@ -472,7 +1086,7 @@ private class ZoomPdfImageView(context: Context) : ImageView(context) {
                 if (e1 == null || currentScale > 1.05f) return false
                 val dx = e2.x - e1.x
                 val dy = e2.y - e1.y
-                if (kotlin.math.abs(dx) > 100f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f && kotlin.math.abs(velocityX) > 250f) {
+                if (abs(dx) > 90f && abs(dx) > abs(dy) * 1.4f && abs(velocityX) > 220f) {
                     onSwipePage?.invoke(if (dx < 0f) 1 else -1)
                     return true
                 }
@@ -485,13 +1099,20 @@ private class ZoomPdfImageView(context: Context) : ImageView(context) {
         scaleType = ScaleType.MATRIX
     }
 
-    fun setPageBitmap(bmp: Bitmap) {
-        val old = currentBitmap
+    fun setPageBitmap(bmp: Bitmap, resetZoom: Boolean = true) {
+        val prevScale = currentScale
         currentBitmap = bmp
         setImageBitmap(bmp)
-        fitToView()
-        if (old != null && old != bmp && !old.isRecycled) {
-            old.recycle()
+        if (resetZoom || prevScale <= 1.05f) {
+            fitToView()
+        } else {
+            // Preserve current zoom ratio when swapping in a higher-DPI bitmap
+            fitToView()
+            val applied = prevScale.coerceIn(1f, 5f)
+            currentScale = applied
+            imgMatrix.postScale(applied, applied, width / 2f, height / 2f)
+            clampTranslation()
+            imageMatrix = imgMatrix
         }
     }
 
@@ -503,14 +1124,37 @@ private class ZoomPdfImageView(context: Context) : ImageView(context) {
     private fun fitToView() {
         val bmp = currentBitmap ?: return
         if (width <= 0 || height <= 0 || bmp.width <= 0 || bmp.height <= 0) return
-        val scale = min(width.toFloat() / bmp.width.toFloat(), height.toFloat() / bmp.height.toFloat())
-        val dx = (width - bmp.width * scale) / 2f
-        val dy = (height - bmp.height * scale) / 2f
+        baseScale = min(width.toFloat() / bmp.width.toFloat(), height.toFloat() / bmp.height.toFloat())
+        val dx = (width - bmp.width * baseScale) / 2f
+        val dy = (height - bmp.height * baseScale) / 2f
         imgMatrix.reset()
-        imgMatrix.postScale(scale, scale)
+        imgMatrix.postScale(baseScale, baseScale)
         imgMatrix.postTranslate(dx, dy)
         currentScale = 1f
         imageMatrix = imgMatrix
+    }
+
+    private fun clampTranslation() {
+        val bmp = currentBitmap ?: return
+        if (width <= 0 || height <= 0) return
+        imgMatrix.getValues(matVals)
+        val sx = matVals[Matrix.MSCALE_X]
+        val tx = matVals[Matrix.MTRANS_X]
+        val ty = matVals[Matrix.MTRANS_Y]
+        val contentW = bmp.width * sx
+        val contentH = bmp.height * sx
+
+        val newTx = if (contentW <= width) {
+            (width - contentW) / 2f
+        } else {
+            tx.coerceIn(width - contentW, 0f)
+        }
+        val newTy = if (contentH <= height) {
+            (height - contentH) / 2f
+        } else {
+            ty.coerceIn(height - contentH, 0f)
+        }
+        imgMatrix.postTranslate(newTx - tx, newTy - ty)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -525,6 +1169,7 @@ private class ZoomPdfImageView(context: Context) : ImageView(context) {
             MotionEvent.ACTION_MOVE -> {
                 if (dragging && !scaleDetector.isInProgress && currentScale > 1.01f) {
                     imgMatrix.postTranslate(event.x - lastX, event.y - lastY)
+                    clampTranslation()
                     imageMatrix = imgMatrix
                 }
                 lastX = event.x

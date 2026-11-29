@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ZPDF" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#F45640</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#3B1715</item>
+        <item name="colorSecondary">#3B82F6</item>
+        <item name="android:windowBackground">#0E1117</item>
+        <item name="android:statusBarColor">#0E1117</item>
+        <item name="android:navigationBarColor">#0E1117</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
