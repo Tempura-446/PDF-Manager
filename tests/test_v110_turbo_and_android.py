@@ -310,4 +310,50 @@ def test_v110_frontend_and_android_wiring():
             p = res_dir / f"mipmap-{bucket}" / fname
             assert p.is_file() and p.stat().st_size > 100, f"Missing/empty Android icon: {p}"
 
+    # v1.9.0 Acrobat-Killer Companion Suite assertions
+    companion_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "CompanionSync.kt").read_text(encoding="utf-8")
+    assert "discoverDesktops" in companion_kt
+    assert "fetchDesktopFiles" in companion_kt
+    assert "pullDesktopFile" in companion_kt
+    assert "sendFileToDesktop" in companion_kt
+    assert "showDesktopHubSheet" in main_kt
+    assert "sendUriToDesktop" in main_kt
+    assert "TextStamp" in tools_kt
+    assert "organizePages" in tools_kt
+    assert "PDType1Font.HELVETICA_BOLD" in tools_kt
+    assert "textStampMode" in ink_kt
+    assert "promptTextStamp" in offline_kt
+    assert "TextToSpeech" in offline_kt
+    assert "toggleReadAloud" in offline_kt
+    assert "saveOrganizedLauncher" in offline_kt
+    assert "sendCurrentDocToDesktop" in offline_kt
+
+
+def test_v190_lan_discovery_beacon_udp():
+    """Verify LanDiscoveryBeacon responds to UDP discovery probes without leaking any auth token."""
+    import socket
+    from pdfmanager.lan_beacon import LanDiscoveryBeacon, PROBE_MAGIC
+
+    beacon = LanDiscoveryBeacon(http_port=8765, lan_ip="192.168.1.42", port=0)
+    assert beacon.start() is True
+    try:
+        bound_port = beacon._sock.getsockname()[1]
+        assert bound_port > 0
+        cli = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        cli.settimeout(2.0)
+        try:
+            cli.sendto(PROBE_MAGIC, ("127.0.0.1", bound_port))
+            data, _ = cli.recvfrom(1024)
+            payload = json.loads(data.decode("utf-8"))
+            assert payload["service"] == "zpdf"
+            assert payload["ip"] == "192.168.1.42"
+            assert payload["port"] == 8765
+            assert payload["version"]
+            assert "token" not in payload
+        finally:
+            cli.close()
+    finally:
+        beacon.stop()
+
+
 

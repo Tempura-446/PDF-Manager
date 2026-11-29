@@ -4,6 +4,20 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.9.0
+
+ZPDF Acrobat-Killer Companion Suite — Zero-Typing Desktop ↔ Android LAN Sync, Offline Fill & Sign Text/Date Stamps, Read Out Loud (TTS) & Offline Page Organizer:
+
+- **Zero-Typing Desktop ↔ Android LAN Companion Hub (`pdfmanager/lan_beacon.py`, `pdfmanager/gui.py`, `CompanionSync.kt`, `MainActivity.kt`, `OfflinePdfActivity.kt`).**
+  - Added a privacy-safe UDP LAN auto-discovery beacon (port `48765`, never broadcasts auth tokens) so ZPDF Android finds running ZPDF Desktop PCs on Wi-Fi automatically in `<750ms`.
+  - Added the **Desktop Companion Hub** sheet on Android: tap any discovered PC to pair, **Pull Open Desktop Tabs** directly onto your phone for 100% offline reading, or **Send to Desktop** from Home, Bookshelf long-press, or the Reader Settings sheet to beam any local PDF/scan straight into a live Desktop tab.
+- **100% Offline Fill & Sign — Typed Text / Date / Initials Stamps + Vector Ink (`InkOverlayView.kt`, `MobilePdfTools.kt`, `OfflinePdfActivity.kt`).**
+  - Added **Text / Date** stamp mode alongside Pen and Highlighter: tap anywhere on a PDF page to place custom text, initials, or one-tap Today's Date, burned permanently as crisp PDF vector text (`PDType1Font.HELVETICA_BOLD`) with unified Undo.
+- **100% Offline Read Out Loud (`OfflinePdfActivity.kt`).**
+  - Added native Android `TextToSpeech` voice playback with floating mini-player, speed control (`1.0x`–`1.75x`), and automatic page-turning — zero cloud TTS or subscriptions.
+- **100% Offline Page Organizer (`MobilePdfTools.kt`, `OfflinePdfActivity.kt`).**
+  - Added **Organize** mode inside the 3-column Thumbnail Grid sheet to **Rotate 90°**, **Move Left/Right**, and **Delete** pages on-device and save a brand-new organized PDF.
+
 ## 1.8.0
 
 ZPDF Android Complete GUI — In-App Software Update Checker, App Settings & Cache Management:
