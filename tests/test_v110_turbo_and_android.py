@@ -239,4 +239,19 @@ def test_v110_frontend_and_android_wiring():
     assert "SeekBar" in offline_kt
     assert "Sepia" in offline_kt
     assert "openOfflineReader" in main_kt
+    assert "showHomeScreen(" in main_kt
+    assert "probeAndConnect(" in main_kt
+    assert "CONNECT_PROBE_TIMEOUT_MS" in main_kt
     assert "OfflinePdfActivity" in manifest
+    assert 'android:icon="@mipmap/ic_launcher"' in manifest
+    assert 'android:roundIcon="@mipmap/ic_launcher_round"' in manifest
+
+    res_dir = android_dir / "res"
+    assert (res_dir / "drawable" / "ic_launcher_background.xml").is_file()
+    assert (res_dir / "mipmap-anydpi-v26" / "ic_launcher.xml").is_file()
+    assert (res_dir / "mipmap-anydpi-v26" / "ic_launcher_round.xml").is_file()
+    for bucket in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
+        for fname in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+            p = res_dir / f"mipmap-{bucket}" / fname
+            assert p.is_file() and p.stat().st_size > 100, f"Missing/empty Android icon: {p}"
+

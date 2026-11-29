@@ -5,9 +5,11 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.text.TextUtils
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -20,22 +22,26 @@ import android.widget.EditText
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
- * ZPDF Android Companion App (Phase 2).
+ * ZPDF Android App.
  *
- * Wraps ZPDF's touch-first PWA / Reader shell in a native Android WebView with:
- * - Native file-picker integration (PDF & CBZ)
- * - Incoming ACTION_VIEW application/pdf intent handoff to the Reader
- * - Clean offline reconnect screen with ZpdfAndroid.openSettings() JS bridge
- * - Saved local / LAN companion server URL preference
+ * Opens instantaneously to the ZPDF Mobile Home screen (zero black-screen TCP hang)
+ * with one-tap 100% offline native PDF reading via [OfflinePdfActivity], plus fast
+ * non-blocking LAN companion server pairing with a 2.5s reachability probe.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPdfUri: Uri? = null
+    @Volatile
+    private var connectAttemptId: Int = 0
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -53,8 +59,12 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun retryConnection() {
             runOnUiThread {
-                val url = getPreferences(Context.MODE_PRIVATE).getString(KEY_SERVER_URL, DEFAULT_URL) ?: DEFAULT_URL
-                webView.loadUrl(url)
+                val url = savedServerUrl()
+                if (url.isNullOrBlank()) {
+                    promptServerUrl()
+                } else {
+                    probeAndConnect(url, userInitiated = true)
+                }
             }
         }
 
@@ -71,8 +81,15 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        webView = WebView(this)
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#111318"))
+        }
         setContentView(webView)
+        ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
 
         with(webView.settings) {
             javaScriptEnabled = true
@@ -140,24 +157,7 @@ class MainActivity : AppCompatActivity() {
                         OfflinePdfActivity.launch(this@MainActivity, uri)
                         return
                     }
-                    val savedUrl = getPreferences(Context.MODE_PRIVATE).getString(KEY_SERVER_URL, DEFAULT_URL) ?: DEFAULT_URL
-                    val escapedUrl = android.text.TextUtils.htmlEncode(savedUrl)
-                    val html = """
-                        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-                        <style>body{font-family:system-ui,sans-serif;background:#111318;color:#f3f4f6;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center}
-                        .card{max-width:360px;background:#1b1f27;border:1px solid #2e3440;border-radius:14px;padding:24px}
-                        button{margin:6px 4px;padding:12px 16px;border-radius:10px;border:0;font-size:14px;font-weight:600;cursor:pointer}
-                        .offline{display:block;width:100%;background:#2563eb;color:#fff;margin:12px 0 6px}
-                        .pri{background:#d93829;color:#fff}.sec{background:#2e3440;color:#f3f4f6}code{color:#93c5fd}</style></head>
-                        <body><div class="card"><h2>ZPDF Mobile</h2>
-                        <p>Open any local PDF on this phone 100% offline, or connect to ZPDF Desktop over local Wi-Fi.</p>
-                        <button class="offline" onclick="ZpdfAndroid.openOfflineReader()">Open Local PDF (Offline)</button>
-                        <p style="font-size:12px;opacity:.75;margin-top:14px">Desktop LAN: <code>$escapedUrl</code></p>
-                        <button class="pri" onclick="ZpdfAndroid.retryConnection()">Connect Desktop</button>
-                        <button class="sec" onclick="ZpdfAndroid.openSettings()">Change URL</button>
-                        </div></body></html>
-                    """.trimIndent()
-                    view?.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                    showHomeScreen("Desktop server unreachable — you can still open any local PDF offline.")
                 }
             }
         }
@@ -191,19 +191,128 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        // Always paint the Home screen immediately so the app NEVER hangs on a black screen.
+        val configuredUrl = savedServerUrl()
+        showHomeScreen(
+            if (configuredUrl != null) "Checking desktop server…" else null
+        )
+
+        // If launched by tapping a PDF file, open it immediately in the 100% offline native reader.
         if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
-            pendingPdfUri = intent.data
+            OfflinePdfActivity.launch(this, intent.data)
+            return
         }
 
-        val savedUrl = getPreferences(Context.MODE_PRIVATE).getString(KEY_SERVER_URL, DEFAULT_URL) ?: DEFAULT_URL
-        webView.loadUrl(savedUrl)
+        // Only probe a desktop LAN server if the user has explicitly configured one.
+        if (configuredUrl != null) {
+            probeAndConnect(configuredUrl, userInitiated = false)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
-            deliverPdfIntentToWebView(intent.data!!)
+            val currentUrl = webView.url ?: ""
+            val isDesktopConnected = (currentUrl.startsWith("http://") || currentUrl.startsWith("https://")) &&
+                !currentUrl.startsWith(HOME_BASE_URL)
+            if (isDesktopConnected) {
+                deliverPdfIntentToWebView(intent.data!!)
+            } else {
+                OfflinePdfActivity.launch(this, intent.data)
+            }
         }
+    }
+
+    private fun savedServerUrl(): String? {
+        val raw = getPreferences(Context.MODE_PRIVATE).getString(KEY_SERVER_URL, null)?.trim()
+        if (raw.isNullOrBlank() || raw == LEGACY_EMULATOR_URL) return null
+        return raw
+    }
+
+    private fun showHomeScreen(statusText: String? = null) {
+        val savedUrl = savedServerUrl()
+        val urlLabel = if (savedUrl != null) TextUtils.htmlEncode(savedUrl) else "Not configured"
+        val statusHtml = if (!statusText.isNullOrBlank()) {
+            """<div class="status">${TextUtils.htmlEncode(statusText)}</div>"""
+        } else {
+            ""
+        }
+        val connectLabel = if (savedUrl != null) "Connect Desktop" else "Set Desktop URL"
+        val html = """
+            <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>
+            *{box-sizing:border-box}
+            body{font-family:system-ui,-apple-system,sans-serif;background:#111318;color:#f3f4f6;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}
+            .card{width:100%;max-width:360px;background:#1b1f27;border:1px solid #2e3440;border-radius:18px;padding:26px 22px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
+            .badge{width:64px;height:64px;margin:0 auto 14px;border-radius:16px;background:linear-gradient(135deg,#f45640,#ba1e2a);display:flex;align-items:center;justify-content:center;font-size:34px;font-weight:800;color:#fff;box-shadow:0 6px 18px rgba(217,56,41,.38)}
+            h2{margin:0 0 8px;font-size:22px;letter-spacing:-.2px}
+            p{margin:0 0 14px;font-size:14px;line-height:1.45;color:#cbd5e1}
+            button{margin:6px 4px;padding:13px 16px;border-radius:12px;border:0;font-size:15px;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent}
+            .offline{display:block;width:100%;background:#2563eb;color:#fff;margin:14px 0 10px}
+            .offline:active{background:#1d4ed8}
+            .row{display:flex;gap:8px;margin-top:8px}
+            .row button{flex:1;margin:0;font-size:13px;padding:11px 10px}
+            .pri{background:#d93829;color:#fff}
+            .sec{background:#2e3440;color:#f3f4f6}
+            .lan{margin-top:16px;padding-top:14px;border-top:1px solid #2e3440;font-size:12px;color:#94a3b8}
+            code{color:#93c5fd;word-break:break-all}
+            .status{margin:10px 0 0;padding:8px 10px;border-radius:8px;background:#111318;color:#fcd34d;font-size:12px}
+            </style></head>
+            <body><div class="card">
+            <div class="badge">Z</div>
+            <h2>ZPDF Mobile</h2>
+            <p>Read any PDF on your phone 100% offline, or pair with ZPDF Desktop over local Wi-Fi.</p>
+            <button class="offline" onclick="ZpdfAndroid.openOfflineReader()">Open Local PDF (Offline)</button>
+            <div class="lan">
+              <div>Desktop LAN: <code>$urlLabel</code></div>
+              $statusHtml
+              <div class="row">
+                <button class="pri" onclick="ZpdfAndroid.retryConnection()">$connectLabel</button>
+                <button class="sec" onclick="ZpdfAndroid.openSettings()">Change URL</button>
+              </div>
+            </div>
+            </div></body></html>
+        """.trimIndent()
+        webView.loadDataWithBaseURL(HOME_BASE_URL, html, "text/html", "utf-8", null)
+    }
+
+    private fun probeAndConnect(url: String, userInitiated: Boolean) {
+        val attempt = ++connectAttemptId
+        if (userInitiated) {
+            showHomeScreen("Connecting to desktop server…")
+        }
+        Thread {
+            val reachable = try {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = CONNECT_PROBE_TIMEOUT_MS
+                    readTimeout = CONNECT_PROBE_TIMEOUT_MS
+                    requestMethod = "HEAD"
+                    instanceFollowRedirects = true
+                }
+                try {
+                    val code = conn.responseCode
+                    code in 100..599
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                false
+            }
+            runOnUiThread {
+                if (attempt != connectAttemptId || isFinishing || isDestroyed) return@runOnUiThread
+                if (reachable) {
+                    webView.loadUrl(url)
+                } else {
+                    showHomeScreen(
+                        if (userInitiated) {
+                            "Could not reach desktop server (timed out). Check Wi-Fi & URL, or open a local PDF offline."
+                        } else {
+                            "Desktop server offline — tap Open Local PDF to read offline."
+                        }
+                    )
+                }
+            }
+        }.start()
     }
 
     private fun deliverPdfIntentToWebView(uri: Uri) {
@@ -239,7 +348,8 @@ class MainActivity : AppCompatActivity() {
     fun promptServerUrl() {
         val prefs = getPreferences(Context.MODE_PRIVATE)
         val input = EditText(this).apply {
-            setText(prefs.getString(KEY_SERVER_URL, DEFAULT_URL))
+            hint = "http://192.168.1.20:8765/"
+            setText(savedServerUrl() ?: "")
         }
         AlertDialog.Builder(this)
             .setTitle("ZPDF Companion Server URL")
@@ -249,8 +359,12 @@ class MainActivity : AppCompatActivity() {
                 val url = input.text.toString().trim()
                 if (url.startsWith("http://") || url.startsWith("https://")) {
                     prefs.edit().putString(KEY_SERVER_URL, url).apply()
-                    webView.loadUrl(url)
+                    probeAndConnect(url, userInitiated = true)
                 }
+            }
+            .setNeutralButton("Clear") { _, _ ->
+                prefs.edit().remove(KEY_SERVER_URL).apply()
+                showHomeScreen("Desktop URL cleared.")
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -258,7 +372,9 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_SERVER_URL = "zpdf_server_url"
-        private const val DEFAULT_URL = "http://10.0.2.2:8765/"
+        private const val LEGACY_EMULATOR_URL = "http://10.0.2.2:8765/"
+        private const val HOME_BASE_URL = "https://zpdf.local/"
+        private const val CONNECT_PROBE_TIMEOUT_MS = 2500
         private const val MAX_INTENT_PDF_BYTES = 32 * 1024 * 1024
     }
 }
