@@ -34,25 +34,21 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import kotlin.math.max
 
 /**
- * ZPDF Android 2.0 — Native Material 3 Home & Bookshelf + Seamless Desktop LAN Companion.
- *
- * - Instant zero-lag cold start to a native dark-first Bookshelf with cover thumbnails,
- *   reading progress bars, live search, filter chips (All / Favorites / PDF / CBZ & Docs),
- *   and ergonomic bottom-right "+ Open" action button.
- * - Opens PDF, CBZ comics/manga, Images, and Text/Markdown 100% offline via [OfflinePdfActivity].
- * - One-tap Desktop LAN Companion mode with 2.5s non-blocking reachability probe and clean
- *   return to Mobile Home.
+ * ZPDF Android — Native Material 3 Home & Bookshelf + Offline PDF Tools + Seamless Desktop LAN Companion.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -74,6 +70,11 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var connectAttemptId: Int = 0
 
+    // Offline Mobile Power Tools state
+    private val scannedPhotoUris = mutableListOf<Uri>()
+    private var activeCameraPhotoUri: Uri? = null
+    private var pendingToolAction: ((Uri) -> Unit)? = null
+
     private var allDocs: List<RecentDoc> = emptyList()
     private var activeFilter: String = FILTER_ALL
     private var searchQuery: String = ""
@@ -88,6 +89,109 @@ class MainActivity : AppCompatActivity() {
                 }
                 OfflinePdfActivity.launch(this, uri)
             }
+        }
+
+    private val createToolOutputLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { destUri ->
+            val action = pendingToolAction
+            pendingToolAction = null
+            if (destUri != null && action != null) {
+                action(destUri)
+            }
+        }
+
+    private val takePhotoLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+            val uri = activeCameraPhotoUri
+            activeCameraPhotoUri = null
+            if (ok && uri != null) {
+                scannedPhotoUris.add(uri)
+                AlertDialog.Builder(this)
+                    .setTitle("Captured ${scannedPhotoUris.size} page(s)")
+                    .setMessage("Scan another page with the camera, or finish and save as a multi-page PDF?")
+                    .setPositiveButton("Scan Next Page") { _, _ -> launchCameraScanPage() }
+                    .setNeutralButton("Finish & Save PDF") { _, _ ->
+                        val pages = scannedPhotoUris.toList()
+                        scannedPhotoUris.clear()
+                        pendingToolAction = { destUri -> runImagesToPdf(pages, destUri, enhance = true) }
+                        createToolOutputLauncher.launch("ZPDF_Scan_${System.currentTimeMillis() / 1000}.pdf")
+                    }
+                    .setNegativeButton("Discard") { _, _ -> scannedPhotoUris.clear() }
+                    .show()
+            } else if (scannedPhotoUris.isNotEmpty()) {
+                val pages = scannedPhotoUris.toList()
+                scannedPhotoUris.clear()
+                pendingToolAction = { destUri -> runImagesToPdf(pages, destUri, enhance = true) }
+                createToolOutputLauncher.launch("ZPDF_Scan_${System.currentTimeMillis() / 1000}.pdf")
+            }
+        }
+
+    private val pickImagesLauncher =
+        registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+            if (uris.isNotEmpty()) {
+                pendingToolAction = { destUri -> runImagesToPdf(uris, destUri, enhance = false) }
+                createToolOutputLauncher.launch("ZPDF_Photos_${System.currentTimeMillis() / 1000}.pdf")
+            }
+        }
+
+    private val pickMergePdfsLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.size < 2) {
+                if (uris.isNotEmpty()) Toast.makeText(this, "Select at least 2 PDF files to merge.", Toast.LENGTH_SHORT).show()
+                return@registerForActivityResult
+            }
+            pendingToolAction = { destUri ->
+                Toast.makeText(this, "Merging ${uris.size} PDFs…", Toast.LENGTH_SHORT).show()
+                bgExecutor.execute {
+                    try {
+                        val n = MobilePdfTools.mergePdfs(this, uris, destUri)
+                        runOnUiThread {
+                            Toast.makeText(this, "Merged $n PDFs!", Toast.LENGTH_SHORT).show()
+                            OfflinePdfActivity.launch(this, destUri)
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "Merge failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            createToolOutputLauncher.launch("ZPDF_Merged_${System.currentTimeMillis() / 1000}.pdf")
+        }
+
+    private val pickSplitPdfLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { srcUri ->
+            if (srcUri == null) return@registerForActivityResult
+            val input = EditText(this).apply {
+                hint = "e.g. 1-3, 5"
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Extract / Split Pages")
+                .setMessage("Enter page numbers or ranges to extract into a new PDF (e.g. 1-3, 5):")
+                .setView(input)
+                .setPositiveButton("Extract") { _, _ ->
+                    val spec = input.text.toString().trim()
+                    if (spec.isEmpty()) return@setPositiveButton
+                    pendingToolAction = { destUri ->
+                        Toast.makeText(this, "Extracting pages $spec…", Toast.LENGTH_SHORT).show()
+                        bgExecutor.execute {
+                            try {
+                                val count = MobilePdfTools.extractPages(this, srcUri, spec, destUri)
+                                runOnUiThread {
+                                    Toast.makeText(this, "Extracted $count page(s)!", Toast.LENGTH_SHORT).show()
+                                    OfflinePdfActivity.launch(this, destUri)
+                                }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    Toast.makeText(this, "Extract failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                    createToolOutputLauncher.launch("ZPDF_Extract_${System.currentTimeMillis() / 1000}.pdf")
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
         }
 
     private val fileChooserLauncher =
@@ -171,6 +275,20 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#8B949E"))
         })
 
+        val toolsPill = TextView(this).apply {
+            text = "Tools"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = pillBg("#232A36", dp(18).toFloat(), strokeColor = "#333C4D")
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, dp(8), 0) }
+            setOnClickListener { showOfflineToolsSheet() }
+        }
+
         lanStatusPill = TextView(this).apply {
             text = "Desktop LAN"
             textSize = 12.5f
@@ -189,6 +307,7 @@ class MainActivity : AppCompatActivity() {
         }
         header.addView(logoBadge)
         header.addView(headerTitles)
+        header.addView(toolsPill)
         header.addView(lanStatusPill)
 
         // Subtle status banner (hidden unless connecting or error)
@@ -591,6 +710,125 @@ class MainActivity : AppCompatActivity() {
                     webView.loadUrl(url)
                 } else {
                     showHomeScreen("Could not reach desktop server (timed out). Long-press Desktop LAN to edit URL.")
+                }
+            }
+        }
+    }
+
+    private fun showOfflineToolsSheet() {
+        val sheet = BottomSheetDialog(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#161B22"))
+            setPadding(dp(20), dp(16), dp(20), dp(24))
+        }
+        container.addView(View(this).apply {
+            background = pillBg("#374151", dp(3).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setMargins(0, 0, 0, dp(14))
+            }
+        })
+        container.addView(TextView(this).apply {
+            text = "Offline PDF Tools"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, dp(4))
+        })
+        container.addView(TextView(this).apply {
+            text = "100% on-device — zero uploads, works in Airplane Mode."
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setPadding(0, 0, 0, dp(14))
+        })
+
+        fun addToolCard(title: String, subtitle: String, accentHex: String, onClick: () -> Unit) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = pillBg("#1E2532", dp(14).toFloat(), strokeColor = "#2B3344")
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, dp(5), 0, dp(5)) }
+                setOnClickListener {
+                    sheet.dismiss()
+                    onClick()
+                }
+            }
+            card.addView(TextView(this).apply {
+                text = title
+                textSize = 15f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(accentHex))
+            })
+            card.addView(TextView(this).apply {
+                text = subtitle
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                setPadding(0, dp(3), 0, 0)
+            })
+            container.addView(card)
+        }
+
+        addToolCard(
+            "Camera Scan to PDF",
+            "Snap multi-page documents with auto-contrast boost",
+            "#F87171"
+        ) {
+            scannedPhotoUris.clear()
+            launchCameraScanPage()
+        }
+        addToolCard(
+            "Photos to PDF",
+            "Combine multiple gallery images into a single PDF",
+            "#60A5FA"
+        ) {
+            pickImagesLauncher.launch("image/*")
+        }
+        addToolCard(
+            "Merge PDFs",
+            "Combine 2 or more PDF files into one document",
+            "#34D399"
+        ) {
+            pickMergePdfsLauncher.launch(arrayOf("application/pdf"))
+        }
+        addToolCard(
+            "Split / Extract Pages",
+            "Extract specific pages (e.g. 1-3, 5) into a new PDF",
+            "#FBBF24"
+        ) {
+            pickSplitPdfLauncher.launch(arrayOf("application/pdf"))
+        }
+
+        sheet.setContentView(container)
+        sheet.show()
+    }
+
+    private fun launchCameraScanPage() {
+        try {
+            val photoFile = File(cacheDir, "scan_page_${System.nanoTime()}.jpg")
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
+            activeCameraPhotoUri = uri
+            takePhotoLauncher.launch(uri)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Camera unavailable: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun runImagesToPdf(uris: List<Uri>, destUri: Uri, enhance: Boolean) {
+        Toast.makeText(this, "Building PDF from ${uris.size} image(s)…", Toast.LENGTH_SHORT).show()
+        bgExecutor.execute {
+            try {
+                val pages = MobilePdfTools.imagesToPdf(this, uris, destUri, enhanceScan = enhance)
+                runOnUiThread {
+                    Toast.makeText(this, "Created $pages-page PDF!", Toast.LENGTH_SHORT).show()
+                    OfflinePdfActivity.launch(this, destUri)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Scan to PDF failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }

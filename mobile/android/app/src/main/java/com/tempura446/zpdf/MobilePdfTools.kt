@@ -1,0 +1,299 @@
+// Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
+package com.tempura446.zpdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.net.Uri
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Normalized [0..1] freehand stroke (pen, signature, or translucent highlighter)
+ * anchored to a specific PDF page.
+ */
+data class InkStroke(
+    val points: List<Pair<Float, Float>>, // (xNorm 0..1, yNorm 0..1 from top-left)
+    val colorInt: Int,
+    val widthNorm: Float, // stroke width as fraction of page width
+    val isHighlighter: Boolean = false,
+)
+
+/**
+ * 100% Offline Mobile PDF Power Tools powered by PDFBox-Android:
+ * - Permanent vector Ink / Highlighter / Signature burning into PDF pages
+ * - Multi-PDF Merge
+ * - Page Split / Extraction (e.g. "1-3, 5, 7-9")
+ * - Camera / Gallery Photos -> Multi-Page Scanned PDF with optional document contrast boost
+ */
+object MobilePdfTools {
+
+    /**
+     * Permanently burn freehand ink / highlighter / signature strokes into a PDF copy.
+     */
+    fun burnInkAnnotations(
+        context: Context,
+        srcUri: Uri,
+        destUri: Uri,
+        strokesByPage: Map<Int, List<InkStroke>>,
+        password: String? = null,
+    ): Int {
+        DocumentOpener.ensurePdfBox(context)
+        val tmpIn = copyToTemp(context, srcUri, "ann_in", ".pdf")
+        val tmpOut = File(context.cacheDir, "ann_out_${System.nanoTime()}.pdf")
+        var totalDrawn = 0
+        try {
+            val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
+            doc.use { pd ->
+                if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
+                for ((pageIdx, strokes) in strokesByPage) {
+                    if (pageIdx !in 0 until pd.numberOfPages || strokes.isEmpty()) continue
+                    val page = pd.getPage(pageIdx)
+                    val box = page.cropBox ?: page.mediaBox
+                    val pw = box.width
+                    val ph = box.height
+                    val ox = box.lowerLeftX
+                    val oy = box.lowerLeftY
+
+                    PDPageContentStream(
+                        pd,
+                        page,
+                        PDPageContentStream.AppendMode.APPEND,
+                        true,
+                        true
+                    ).use { cs ->
+                        for (stroke in strokes) {
+                            if (stroke.points.size < 2) continue
+                            cs.saveGraphicsState()
+                            if (stroke.isHighlighter) {
+                                val gs = PDExtendedGraphicsState().apply {
+                                    nonStrokingAlphaConstant = 0.36f
+                                    strokingAlphaConstant = 0.36f
+                                }
+                                cs.setGraphicsStateParameters(gs)
+                            }
+                            val r = Color.red(stroke.colorInt)
+                            val g = Color.green(stroke.colorInt)
+                            val b = Color.blue(stroke.colorInt)
+                            cs.setStrokingColor(r, g, b)
+                            cs.setLineCapStyle(1)  // Round cap
+                            cs.setLineJoinStyle(1) // Round join
+                            cs.setLineWidth((stroke.widthNorm * pw).coerceIn(0.8f, 36f))
+
+                            val first = stroke.points[0]
+                            cs.moveTo(ox + first.first * pw, oy + (1f - first.second) * ph)
+                            for (i in 1 until stroke.points.size) {
+                                val pt = stroke.points[i]
+                                cs.lineTo(ox + pt.first * pw, oy + (1f - pt.second) * ph)
+                            }
+                            cs.stroke()
+                            cs.restoreGraphicsState()
+                            totalDrawn++
+                        }
+                    }
+                }
+                pd.save(tmpOut)
+            }
+            copyFileToUri(context, tmpOut, destUri)
+        } finally {
+            try { tmpIn.delete() } catch (_: Exception) {}
+            try { tmpOut.delete() } catch (_: Exception) {}
+        }
+        return totalDrawn
+    }
+
+    /**
+     * Merge 2 or more PDFs 100% offline.
+     */
+    fun mergePdfs(context: Context, srcUris: List<Uri>, destUri: Uri): Int {
+        require(srcUris.size >= 2) { "Select at least 2 PDF files to merge" }
+        DocumentOpener.ensurePdfBox(context)
+        val tempInputs = ArrayList<File>()
+        val tmpOut = File(context.cacheDir, "merged_${System.nanoTime()}.pdf")
+        try {
+            val merger = PDFMergerUtility().apply {
+                destinationFileName = tmpOut.absolutePath
+            }
+            for ((idx, uri) in srcUris.withIndex()) {
+                val f = copyToTemp(context, uri, "merge_$idx", ".pdf")
+                tempInputs.add(f)
+                merger.addSource(f)
+            }
+            merger.mergeDocuments(MemoryUsageSetting.setupMixed(32L * 1024L * 1024L))
+            copyFileToUri(context, tmpOut, destUri)
+            return srcUris.size
+        } finally {
+            for (f in tempInputs) {
+                try { f.delete() } catch (_: Exception) {}
+            }
+            try { tmpOut.delete() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Parse a 1-indexed page specification like "1-3, 5, 7-9" into sorted 0-indexed page numbers.
+     */
+    fun parsePageSpec(spec: String, totalPages: Int): List<Int> {
+        val out = LinkedHashSet<Int>()
+        for (rawPart in spec.split(",", ";")) {
+            val part = rawPart.trim()
+            if (part.isEmpty()) continue
+            if (part.contains("-")) {
+                val pieces = part.split("-", limit = 2)
+                val a = pieces[0].trim().toIntOrNull() ?: continue
+                val b = pieces[1].trim().toIntOrNull() ?: continue
+                val lo = min(a, b).coerceIn(1, totalPages)
+                val hi = max(a, b).coerceIn(1, totalPages)
+                for (p in lo..hi) out.add(p - 1)
+            } else {
+                val p = part.toIntOrNull() ?: continue
+                if (p in 1..totalPages) out.add(p - 1)
+            }
+        }
+        return out.toList()
+    }
+
+    /**
+     * Extract selected pages (e.g. "1-3, 5") from a PDF 100% offline into a new PDF.
+     */
+    fun extractPages(context: Context, srcUri: Uri, pageSpec: String, destUri: Uri): Int {
+        DocumentOpener.ensurePdfBox(context)
+        val tmpIn = copyToTemp(context, srcUri, "split_in", ".pdf")
+        val tmpOut = File(context.cacheDir, "split_out_${System.nanoTime()}.pdf")
+        try {
+            PDDocument.load(tmpIn).use { src ->
+                val indices = parsePageSpec(pageSpec, src.numberOfPages)
+                require(indices.isNotEmpty()) { "No valid pages in \"$pageSpec\" (1–${src.numberOfPages})" }
+                PDDocument().use { dst ->
+                    for (idx in indices) {
+                        dst.importPage(src.getPage(idx))
+                    }
+                    dst.save(tmpOut)
+                }
+                copyFileToUri(context, tmpOut, destUri)
+                return indices.size
+            }
+        } finally {
+            try { tmpIn.delete() } catch (_: Exception) {}
+            try { tmpOut.delete() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Convert one or more camera/gallery images into a crisp multi-page PDF 100% offline.
+     */
+    fun imagesToPdf(
+        context: Context,
+        imageUris: List<Uri>,
+        destUri: Uri,
+        enhanceScan: Boolean = true,
+    ): Int {
+        require(imageUris.isNotEmpty()) { "No images selected" }
+        DocumentOpener.ensurePdfBox(context)
+        val tmpOut = File(context.cacheDir, "scan_${System.nanoTime()}.pdf")
+        var pagesAdded = 0
+        try {
+            PDDocument().use { doc ->
+                for (uri in imageUris) {
+                    val rawBmp = decodeDownsampled(context, uri, maxDim = 2000) ?: continue
+                    val finalBmp = if (enhanceScan) enhanceDocumentScan(rawBmp) else rawBmp
+                    if (finalBmp !== rawBmp) rawBmp.recycle()
+
+                    val isLandscape = finalBmp.width > finalBmp.height
+                    val pageRect = if (isLandscape) {
+                        PDRectangle(PDRectangle.LETTER.height, PDRectangle.LETTER.width)
+                    } else {
+                        PDRectangle.LETTER
+                    }
+                    val page = PDPage(pageRect)
+                    doc.addPage(page)
+
+                    val pdImg = JPEGFactory.createFromImage(doc, finalBmp, 0.86f)
+                    val margin = 18f
+                    val availW = pageRect.width - margin * 2f
+                    val availH = pageRect.height - margin * 2f
+                    val scale = min(availW / finalBmp.width.toFloat(), availH / finalBmp.height.toFloat())
+                    val drawW = finalBmp.width * scale
+                    val drawH = finalBmp.height * scale
+                    val dx = (pageRect.width - drawW) / 2f
+                    val dy = (pageRect.height - drawH) / 2f
+
+                    PDPageContentStream(doc, page).use { cs ->
+                        cs.drawImage(pdImg, dx, dy, drawW, drawH)
+                    }
+                    finalBmp.recycle()
+                    pagesAdded++
+                }
+                require(pagesAdded > 0) { "Could not decode any selected images" }
+                doc.save(tmpOut)
+            }
+            copyFileToUri(context, tmpOut, destUri)
+            return pagesAdded
+        } finally {
+            try { tmpOut.delete() } catch (_: Exception) {}
+        }
+    }
+
+    private fun decodeDownsampled(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        } ?: return null
+        var sample = 1
+        while (max(opts.outWidth, opts.outHeight) / (sample * 2) >= maxDim) sample *= 2
+        val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, decOpts)
+        }
+    }
+
+    /**
+     * Gentle document scan contrast & brightness boost so paper looks crisp and clean.
+     */
+    private fun enhanceDocumentScan(src: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val contrast = 1.22f
+        val shift = (-0.5f * contrast + 0.5f) * 255f + 12f
+        val cm = ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, shift,
+                0f, contrast, 0f, 0f, shift,
+                0f, 0f, contrast, 0f, shift,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { colorFilter = ColorMatrixColorFilter(cm) }
+        canvas.drawBitmap(src, 0f, 0f, paint)
+        return out
+    }
+
+    private fun copyToTemp(context: Context, uri: Uri, prefix: String, ext: String): File {
+        val f = File(context.cacheDir, "${prefix}_${System.nanoTime()}$ext")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(f).use { output -> input.copyTo(output, bufferSize = 65536) }
+        } ?: throw IllegalStateException("Cannot read selected file")
+        return f
+    }
+
+    private fun copyFileToUri(context: Context, srcFile: File, destUri: Uri) {
+        context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+            srcFile.inputStream().use { input -> input.copyTo(out, bufferSize = 65536) }
+        } ?: throw IllegalStateException("Cannot write output PDF")
+    }
+}

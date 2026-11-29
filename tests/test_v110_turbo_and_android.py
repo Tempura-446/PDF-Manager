@@ -231,6 +231,8 @@ def test_v110_frontend_and_android_wiring():
     main_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "MainActivity.kt").read_text(encoding="utf-8")
     engine_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "DocumentEngine.kt").read_text(encoding="utf-8")
     store_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "RecentDocsStore.kt").read_text(encoding="utf-8")
+    tools_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "MobilePdfTools.kt").read_text(encoding="utf-8")
+    ink_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "InkOverlayView.kt").read_text(encoding="utf-8")
     manifest = (android_dir / "AndroidManifest.xml").read_text(encoding="utf-8")
 
     assert "PdfRenderer" in engine_kt
@@ -238,6 +240,13 @@ def test_v110_frontend_and_android_wiring():
     assert "PdfPasswordRequiredException" in engine_kt
     assert "getTableOfContents" in engine_kt
     assert "searchText" in engine_kt
+    assert "burnInkAnnotations" in tools_kt
+    assert "mergePdfs" in tools_kt
+    assert "extractPages" in tools_kt
+    assert "imagesToPdf" in tools_kt
+    assert "InkOverlayView" in ink_kt
+    assert "FileProvider" in manifest
+    assert (android_dir / "res" / "xml" / "file_paths.xml").is_file()
     assert "CbzOfflineDocument" in engine_kt
     assert "TextOfflineDocument" in engine_kt
     assert "PageBitmapCache" in engine_kt
