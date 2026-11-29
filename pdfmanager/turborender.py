@@ -501,3 +501,106 @@ def find_next_page(
             finally:
                 page.close()
     return {"found": False, "page": None, "total_pages": total_pages, "query": q}
+
+
+_LAST_USED = time.monotonic()
+
+
+def touch_activity() -> None:
+    """Record recent Turbo Render activity for idle-memory trimming."""
+    global _LAST_USED
+    _LAST_USED = time.monotonic()
+
+
+def trim_idle(max_age_s: float = 180.0, *, force: bool = False) -> dict:
+    """Release pooled C++ PdfDocument handles and trim half of the bitmap cache
+    after ``max_age_s`` seconds of inactivity to keep idle RAM low."""
+    global _CACHE_BYTES
+    idle_s = time.monotonic() - _LAST_USED
+    if not force and idle_s < max_age_s:
+        return {"trimmed": False, "idle_s": round(idle_s, 1), **cache_stats()}
+    close_doc_pool()
+    with _CACHE_LOCK:
+        target = len(_CACHE) // 2
+        while len(_CACHE) > target:
+            _, evicted = _CACHE.popitem(last=False)
+            _CACHE_BYTES -= len(evicted["bytes"])
+    return {"trimmed": True, "idle_s": round(idle_s, 1), **cache_stats()}
+
+
+def ocr_region(
+    pdf_path,
+    page_num: int = 1,
+    rect_pdf: tuple[float, float, float, float] | list[float] | None = None,
+    *,
+    dpi: int = 240,
+    password: str | None = None,
+) -> dict:
+    """Rasterize a single broken-encoding paragraph region at high DPI in C++ PDFium
+    and run offline OCR (RapidOCR or Tesseract) to recover clean Unicode text."""
+    p = Path(pdf_path)
+    st = p.stat()
+    req_page = max(1, int(page_num or 1))
+    clamped_dpi = max(144, min(300, int(dpi or 240)))
+
+    with _acquire_doc(p, st.st_mtime_ns, password=password) as (doc, total_pages):
+        if total_pages <= 0:
+            raise ValueError("PDF has no pages")
+        idx = min(req_page, total_pages) - 1
+        page = doc[idx]
+        try:
+            pw, ph = page.get_size()
+            scale = clamped_dpi / 72.0
+            bitmap = page.render(scale=scale)
+            try:
+                img = bitmap.to_pil()
+            finally:
+                bitmap.close()
+        finally:
+            page.close()
+
+    if rect_pdf and len(rect_pdf) == 4 and pw > 0 and ph > 0:
+        x0, y0, x1, y1 = (float(v) for v in rect_pdf)
+        rx0, rx1 = min(x0, x1), max(x0, x1)
+        ry0, ry1 = min(y0, y1), max(y0, y1)
+        pad = 6.0
+        px0 = max(0, int((rx0 - pad) / pw * img.width))
+        px1 = min(img.width, int((rx1 + pad) / pw * img.width))
+        py0 = max(0, int((1.0 - (ry1 + pad) / ph) * img.height))
+        py1 = min(img.height, int((1.0 - (ry0 - pad) / ph) * img.height))
+        if px1 > px0 + 4 and py1 > py0 + 4:
+            img = img.crop((px0, py0, px1, py1))
+
+    # Try offline OCR backends in fastest-first order (RapidOCR -> pytesseract)
+    text = ""
+    engine = "none"
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+        import numpy as np
+
+        ocr = RapidOCR()
+        result, _ = ocr(np.array(img))
+        if result:
+            text = " ".join(str(item[1]).strip() for item in result if len(item) >= 2 and str(item[1]).strip())
+            engine = "rapidocr"
+    except Exception as exc:
+        _LOG.debug("ocr_region rapidocr unavailable: %s", exc)
+
+    if not text:
+        try:
+            import pytesseract
+
+            text = (pytesseract.image_to_string(img) or "").strip()
+            text = " ".join(text.split())
+            if text:
+                engine = "tesseract"
+        except Exception as exc:
+            _LOG.debug("ocr_region tesseract unavailable: %s", exc)
+
+    return {
+        "page": idx + 1,
+        "text": text,
+        "engine": engine,
+        "width": img.width,
+        "height": img.height,
+    }

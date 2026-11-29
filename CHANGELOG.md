@@ -4,6 +4,21 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.3.0
+
+Real-World Hardening Pass — Asymmetric Column Guard, Live In-Canvas Reflow Preview, Auto-OCR Broken-Encoding Rescue, Idle Memory Trimmer & Android Offline Reader 2.0:
+
+- **Asymmetric Wide-to-Narrow Column Cascade Guard (`textedit/rewrite.py`).**
+  - Added target-column width verification inside `_cascade_chain()` so overflowing lines from a wide main column never bleed into a narrower sidebar or past the page margin.
+- **Live In-Canvas Paragraph Reflow Auto-Height & Line-Delta Preview (`static/textedit-ui.js`).**
+  - The inline paragraph editor now auto-expands in place on every keystroke and displays a live reflow line-delta pill (`+N lines · will reflow` / `−N lines · pulls up` / `Exact fit`).
+- **One-Click Auto-OCR Broken-Encoding Rescue (`turborender.py`, `server/reader_routes.py`, `gui.py`, `static/textedit-ui.js`).**
+  - Added `POST /api/text/rescue-ocr` (`turborender.ocr_region()`) to rasterize a single broken-encoding paragraph crop at 240 DPI in C++ PDFium and recover clean Unicode via offline RapidOCR/Tesseract, surfaced automatically as a `🔧 OCR Rescue` button whenever broken `/ToUnicode` (`U+FFFD` / PUA) glyphs are detected.
+- **Idle Memory Trimmer (`turborender.py`).**
+  - Added `turborender.trim_idle()` to release pooled C++ `PdfDocument` handles and shrink the bitmap cache after inactivity.
+- **Android Offline Reader 2.0 (`mobile/android/.../OfflinePdfActivity.kt`).**
+  - Added persistent per-document offline Bookmarks (`★` toggle + long-press jump list), an interactive `SeekBar` page scrubber for large PDFs, and 3-way `Light → Sepia → Night` hardware reading themes.
+
 ## 1.2.1
 
 Chained N-Column Cascade, Fallback Metric Calibration, Turbo Cross-Page Find & Android Swipe/Resume Polish:

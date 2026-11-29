@@ -1168,6 +1168,39 @@ class ReaderRoutesMixin:
             "application/json; charset=utf-8",
         )
 
+    def _text_rescue_ocr(self, body):
+        """OCR a single broken-encoding paragraph region at 240 DPI to recover clean Unicode."""
+        from pdfmanager import turborender
+
+        data = self._json(body)
+        if data is None:
+            return
+        fid = str(data.get("id") or data.get("file_id") or "").strip()
+        opened_path = self.opened.get(fid) if (fid and self.opened is not None) else None
+        if opened_path is None or not opened_path.is_file():
+            return self._error(HTTPStatus.NOT_FOUND, "opened PDF not found")
+        try:
+            page_num = max(1, int(data.get("page") or 1))
+        except (TypeError, ValueError):
+            page_num = 1
+        rect = data.get("rect")
+        if not (isinstance(rect, list) and len(rect) == 4):
+            rect = None
+        password = data.get("password") or None
+
+        is_book = opened_path.suffix.lower() in _BOOK_OPEN_EXTS
+        if is_book:
+            with tempfile.TemporaryDirectory(prefix="pdfm-ocr-rescue-") as tmp:
+                src = _resolve_opened_pdf(opened_path, tmp)
+                payload = turborender.ocr_region(src, page_num, rect, password=password)
+        else:
+            payload = turborender.ocr_region(opened_path, page_num, rect, password=password)
+        return self._send(
+            HTTPStatus.OK,
+            json.dumps(payload).encode("utf-8"),
+            "application/json; charset=utf-8",
+        )
+
     def _library_neighbors(self, body):
         from pdfmanager import bookshelf
 

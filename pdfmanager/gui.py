@@ -534,6 +534,8 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 return self._ai_extract(body)
             if path == "/api/ai/vlm-ocr":
                 return self._ai_vlm_ocr(body)
+            if path == "/api/text/rescue-ocr":
+                return self._text_rescue_ocr(body)
             if path == "/api/models/download":
                 from pdfmanager import models_manager
 

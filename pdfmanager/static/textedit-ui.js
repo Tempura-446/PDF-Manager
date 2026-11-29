@@ -577,18 +577,75 @@ export const TextEditing = (Base) => class extends Base {
       paragraph ? "One line" : "¶ Whole paragraph");
     toggle.disabled = sideways;
     const lead = paragraph ? paragraph.lead : null;
+    const reflowBadge = paragraph ? el("span", { class: "rd-tts-status" }, "Exact fit") : null;
+    const hasBrokenEnc = /[\uFFFD\uE000-\uF8FF]/.test(original || "");
+    const ocrBtn = (hasBrokenEnc && this.activeTab?.fileId)
+      ? el("button", { type: "button", class: "rd-textedit-mode", title: "Recover broken-encoding glyphs via offline OCR" }, "🔧 OCR Rescue")
+      : null;
+    const hintParts = [el("span", {}, paragraph ? "Ctrl+Enter to change · Esc to cancel" : "Enter to change · Esc to cancel")];
+    if (reflowBadge) hintParts.push(reflowBadge);
+    if (ocrBtn) hintParts.push(ocrBtn);
+    hintParts.push(toggle);
     const [box, field] = this.#editorBox(pageEl, {
       left: area.left, top: area.top, multiline: !!paragraph, rich: !!paragraph, value: original, look, lineHeight: lead,
       width: look ? (paragraph ? lineW + look.size * 0.6 : Math.max(lineW + look.size, 80)) : Math.max(lineW + (paragraph ? 16 : 40), 80),
       height: paragraph ? (look ? lead * (paragraph.lines + 1) : area.bottom - area.top + lineH * 1.5) : lineH + 4,
       fontSize: Math.max(8, lineH * 0.8), fontFamily: getComputedStyle(span).fontFamily,
       label: paragraph ? "New paragraph (Ctrl+Enter to change, Esc to cancel)" : "New text (Enter to change, Esc to cancel)",
-      hint: [el("span", {}, paragraph ? "Ctrl+Enter to change · Esc to cancel" : "Enter to change · Esc to cancel"), toggle],
+      hint: hintParts,
     });
     // The words' box in PDF points (measured from the page as drawn).
     const [ax, ay] = viewport.convertToPdfPoint(area.left - layer.left, area.top - layer.top);
     const [bx, by] = viewport.convertToPdfPoint(area.right - layer.left, area.bottom - layer.top);
     const rect = [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
+    if (paragraph && reflowBadge) {
+      const origLines = Math.max(1, paragraph.lines || 1);
+      const lineStep = Math.max(10, lead || lineH || 14);
+      const updateLiveReflow = () => {
+        field.style.height = "auto";
+        const nextH = Math.max(lineStep * origLines, field.scrollHeight);
+        field.style.height = `${Math.ceil(nextH)}px`;
+        const estLines = Math.max(1, Math.round(field.scrollHeight / lineStep));
+        const delta = estLines - origLines;
+        reflowBadge.textContent = delta > 0
+          ? `+${delta} line${delta === 1 ? "" : "s"} · will reflow`
+          : delta < 0
+            ? `${delta} line${delta === -1 ? "" : "s"} · pulls up`
+            : "Exact fit";
+      };
+      field.addEventListener("input", updateLiveReflow);
+    }
+    if (ocrBtn) {
+      ocrBtn.addEventListener("pointerdown", (e) => e.preventDefault());
+      ocrBtn.addEventListener("click", async () => {
+        const fid = this.activeTab?.fileId;
+        if (!fid) return;
+        ocrBtn.disabled = true;
+        ocrBtn.textContent = "OCR…";
+        try {
+          const headers = { "Content-Type": "application/json", ...(this.token ? { "X-Pdfm-Token": this.token } : {}) };
+          const res = await fetch("/api/text/rescue-ocr", {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ id: fid, page: pageNumber, rect }),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (data.text) {
+            field.value = data.text;
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+            this.toast(`Recovered text via offline ${data.engine || "OCR"}.`);
+          } else {
+            this.toast("No readable text detected in that region.");
+          }
+        } catch (err) {
+          this.toast(`OCR rescue failed: ${err?.message || err}`);
+        } finally {
+          ocrBtn.disabled = false;
+          ocrBtn.textContent = "🔧 OCR Rescue";
+        }
+      });
+    }
     toggle.addEventListener("pointerdown", (e) => e.preventDefault());  // keeps the field's focus
     toggle.addEventListener("click", () => {
       this.#closeTextEditor(false);
