@@ -251,6 +251,16 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 page=qs.get("page", ["1"])[0],
                 dpi=qs.get("dpi", ["144"])[0],
                 fmt=qs.get("fmt", ["webp"])[0],
+                rotation=qs.get("rotation", ["0"])[0],
+                prefetch=qs.get("prefetch", ["1"])[0],
+            )
+        if path == "/api/render/text":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            return self._turbo_render_text(
+                file_id=qs.get("id", [""])[0],
+                page=qs.get("page", ["1"])[0],
+                q=qs.get("q", [""])[0],
+                rotation=qs.get("rotation", ["0"])[0],
             )
         if path.startswith("/api/library/thumb/"):
             return self._library_thumb(path.split("/api/library/thumb/", 1)[1])

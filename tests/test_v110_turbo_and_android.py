@@ -1,8 +1,11 @@
 # Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
-"""Tests for v1.1.0 Turbo Native C++ PDFium Render & Android Standalone Offline Reader."""
+"""Tests for v1.1.0–v1.1.1 Turbo Native C++ PDFium Render Engine 2.0 & Android Offline Reader."""
 from __future__ import annotations
 
+import json
 import threading
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -18,7 +21,9 @@ def _make_pdf(path: Path) -> Path:
     c = canvas.Canvas(str(path))
     c.drawString(72, 750, "Page 1 — CAD Blueprint Sheet A-101")
     c.showPage()
-    c.drawString(72, 750, "Page 2 — Electrical Schedule")
+    c.drawString(72, 750, "Page 2 — Electrical Schedule Panel B")
+    c.showPage()
+    c.drawString(72, 750, "Page 3 — Plumbing Riser Diagram")
     c.showPage()
     c.save()
     return path
@@ -31,50 +36,139 @@ def _start_server():
     return server, f"http://127.0.0.1:{server.server_address[1]}", server.token
 
 
-def test_turborender_webp_png_and_lru_cache(tmp_path):
+def test_turborender_webp_png_doc_pool_and_rotation(tmp_path):
     turborender.clear_cache()
     pdf = _make_pdf(tmp_path / "sheet.pdf")
 
-    raw_w, mime_w, w, h, total = turborender.render_page(pdf, 1, dpi=100, fmt="webp")
-    assert mime_w == "image/webp"
-    assert raw_w[:4] == b"RIFF"
-    assert w > 0 and h > 0 and total == 2
+    info1 = turborender.render_page_info(pdf, 1, dpi=100, fmt="webp")
+    assert info1["mime"] == "image/webp"
+    assert info1["bytes"][:4] == b"RIFF"
+    assert info1["width"] > 0 and info1["height"] > 0 and info1["total_pages"] == 3
+    assert info1["cache_hit"] is False
+    assert info1["etag"].startswith('"')
 
     st = turborender.cache_stats()
     assert st["entries"] == 1
-    assert st["bytes"] == len(raw_w)
+    assert st["bytes"] == len(info1["bytes"])
+    assert st["open_docs"] == 1
 
-    # Cache hit returns identical bytes
-    raw_w2, *_ = turborender.render_page(pdf, 1, dpi=100, fmt="webp")
-    assert raw_w2 is raw_w
+    # Cache hit returns identical bytes with cache_hit=True
+    info2 = turborender.render_page_info(pdf, 1, dpi=100, fmt="webp")
+    assert info2["cache_hit"] is True
+    assert info2["bytes"] is info1["bytes"]
+
+    # Rotation 90 swaps portrait width & height natively in C++
+    rot_raw, _, rw, rh, _ = turborender.render_page(pdf, 1, dpi=100, fmt="webp", rotation=90)
+    assert rot_raw[:4] == b"RIFF"
+    assert rw == info1["height"] and rh == info1["width"]
 
     # PNG format also works
     raw_p, mime_p, *_ = turborender.render_page(pdf, 2, dpi=100, fmt="png")
     assert mime_p == "image/png"
     assert raw_p[:8] == b"\x89PNG\r\n\x1a\n"
+
     turborender.clear_cache()
-    assert turborender.cache_stats()["entries"] == 0
+    st_after = turborender.cache_stats()
+    assert st_after["entries"] == 0
+    assert st_after["open_docs"] == 0
 
 
-def test_turborender_http_endpoint(tmp_path):
+def test_turborender_background_prefetch_and_cpp_text_search(tmp_path):
+    turborender.clear_cache()
+    pdf = _make_pdf(tmp_path / "prefetch.pdf")
+
+    queued = turborender.prefetch_neighbors(pdf, 1, total_pages=3, dpi=100, fmt="webp")
+    assert queued >= 1
+    # Wait briefly for daemon worker to warm page 2
+    deadline = time.monotonic() + 5.0
+    hit = False
+    while time.monotonic() < deadline:
+        st = turborender.cache_stats()
+        if st["entries"] >= 2:
+            hit = True
+            break
+        time.sleep(0.03)
+    assert hit, "background prefetch worker did not warm neighbor pages"
+    info_p2 = turborender.render_page_info(pdf, 2, dpi=100, fmt="webp")
+    assert info_p2["cache_hit"] is True
+
+    # Native C++ text extraction & Find-in-Page highlight boxes
+    txt = turborender.extract_page_text(pdf, 1)
+    assert txt["page"] == 1 and txt["total_pages"] == 3
+    assert "CAD Blueprint" in txt["text"]
+
+    found = turborender.search_page_text(pdf, 1, "Blueprint", rotation=0)
+    assert found["count"] >= 1
+    box = found["matches"][0]
+    assert 0.0 <= box["x"] < 1.0 and 0.0 <= box["y"] < 1.0
+    assert box["w"] > 0 and box["h"] > 0
+
+    found_rot = turborender.search_page_text(pdf, 1, "Blueprint", rotation=90)
+    assert found_rot["count"] >= 1
+    rbox = found_rot["matches"][0]
+    assert 0.0 <= rbox["x"] < 1.0 and 0.0 <= rbox["y"] < 1.0
+
+    turborender.clear_cache()
+
+
+def test_turborender_http_endpoints_etag_and_text(tmp_path):
+    turborender.clear_cache()
     pdf = _make_pdf(tmp_path / "drawing.pdf")
     server, base, tok = _start_server()
     try:
         fid = server.RequestHandlerClass.opened.add(pdf)
         req = urllib.request.Request(
-            f"{base}/api/render/page?id={fid}&page=2&dpi=120&fmt=webp",
+            f"{base}/api/render/page?id={fid}&page=2&dpi=120&fmt=webp&rotation=0",
             headers={"X-Pdfm-Token": tok},
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
             raw = resp.read()
             ctype = resp.headers.get("Content-Type", "")
             pcount = resp.headers.get("X-Pdfm-Page-Count", "")
+            etag = resp.headers.get("ETag", "")
+            render_ms = resp.headers.get("X-Pdfm-Render-Ms", "")
+            cache_hdr = resp.headers.get("X-Pdfm-Cache", "")
         assert ctype == "image/webp"
         assert raw[:4] == b"RIFF"
-        assert pcount == "2"
+        assert pcount == "3"
+        assert etag.startswith('"')
+        assert float(render_ms) >= 0.0
+        assert cache_hdr in ("HIT", "MISS")
+
+        # Conditional GET with matching ETag returns 304 Not Modified
+        req_304 = urllib.request.Request(
+            f"{base}/api/render/page?id={fid}&page=2&dpi=120&fmt=webp&rotation=0",
+            headers={"X-Pdfm-Token": tok, "If-None-Match": etag},
+        )
+        got_304 = False
+        try:
+            urllib.request.urlopen(req_304, timeout=10)
+        except urllib.error.HTTPError as exc:
+            got_304 = exc.code == 304
+        assert got_304
+
+        # /api/render/text (plain extraction)
+        req_txt = urllib.request.Request(
+            f"{base}/api/render/text?id={fid}&page=2",
+            headers={"X-Pdfm-Token": tok},
+        )
+        with urllib.request.urlopen(req_txt, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        assert "Electrical Schedule" in payload["text"]
+
+        # /api/render/text?q=... (C++ Find-in-Page highlight boxes)
+        req_find = urllib.request.Request(
+            f"{base}/api/render/text?id={fid}&page=2&q=Electrical",
+            headers={"X-Pdfm-Token": tok},
+        )
+        with urllib.request.urlopen(req_find, timeout=10) as resp:
+            fpayload = json.loads(resp.read().decode("utf-8"))
+        assert fpayload["count"] >= 1
+        assert fpayload["matches"][0]["w"] > 0
     finally:
         server.shutdown()
         server.server_close()
+        turborender.clear_cache()
 
 
 def test_v110_frontend_and_android_wiring():
@@ -82,8 +176,18 @@ def test_v110_frontend_and_android_wiring():
     render_js = (STATIC / "reader-render.js").read_text(encoding="utf-8")
     pdfjs_js = (STATIC / "pdfjs.js").read_text(encoding="utf-8")
 
-    assert "toggleTurboMode" in reader_js
-    assert "/api/render/page" in reader_js
+    for sym in (
+        "toggleTurboMode",
+        "/api/render/page",
+        "/api/render/text",
+        "_searchTurboPage",
+        "_copyTurboPageText",
+        "_setTurboZoom",
+        "_rotateTurbo",
+        "_toggleTurboNight",
+        "_effectiveTurboDpi",
+    ):
+        assert sym in reader_js, f"Missing {sym} in reader.js"
     assert "closeTurboMode" in render_js
     assert "enableHWA: true" in pdfjs_js
 

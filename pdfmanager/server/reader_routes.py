@@ -1024,8 +1024,16 @@ class ReaderRoutesMixin:
             },
         )
 
-    def _turbo_render_page(self, file_id="", page="1", dpi="144", fmt="webp"):
-        """Render a single PDF page natively in C++ via PDFium for huge/CAD PDFs."""
+    def _turbo_render_page(
+        self,
+        file_id="",
+        page="1",
+        dpi="144",
+        fmt="webp",
+        rotation="0",
+        prefetch="1",
+    ):
+        """Render a single PDF page natively in C++ via PDFium with handle pool & prefetch."""
         from pdfmanager import turborender
 
         fid = str(file_id or "").strip()
@@ -1040,21 +1048,93 @@ class ReaderRoutesMixin:
             dpi_val = max(72, min(300, int(dpi or 144)))
         except (TypeError, ValueError):
             dpi_val = 144
-        with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
-            src = _resolve_opened_pdf(opened_path, tmp)
-            raw, mime, w, h, total = turborender.render_page(
-                src, page_num, dpi=dpi_val, fmt=fmt,
+        try:
+            rot_val = int(rotation or 0) % 360
+        except (TypeError, ValueError):
+            rot_val = 0
+        if rot_val not in (0, 90, 180, 270):
+            rot_val = 0
+
+        is_book = opened_path.suffix.lower() in _BOOK_OPEN_EXTS
+        if is_book:
+            with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
+                src = _resolve_opened_pdf(opened_path, tmp)
+                info = turborender.render_page_info(
+                    src, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val,
+                )
+        else:
+            info = turborender.render_page_info(
+                opened_path, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val,
+            )
+            if str(prefetch or "1").strip() not in ("0", "false", "no"):
+                turborender.prefetch_neighbors(
+                    opened_path,
+                    page_num,
+                    total_pages=info["total_pages"],
+                    dpi=dpi_val,
+                    fmt=fmt,
+                    rotation=rot_val,
+                )
+
+        headers = {
+            "Cache-Control": "private, max-age=120",
+            "ETag": info["etag"],
+            "X-Pdfm-Page-Count": str(info["total_pages"]),
+            "X-Pdfm-Width": str(info["width"]),
+            "X-Pdfm-Height": str(info["height"]),
+            "X-Pdfm-Render-Ms": str(info["render_ms"]),
+            "X-Pdfm-Cache": "HIT" if info["cache_hit"] else "MISS",
+        }
+        if_none_match = (self.headers.get("If-None-Match") or "").strip()
+        if if_none_match and if_none_match == info["etag"]:
+            return self._send(HTTPStatus.NOT_MODIFIED, b"", info["mime"], headers)
+
+        return self._send(
+            HTTPStatus.OK,
+            info["bytes"],
+            info["mime"],
+            headers,
+        )
+
+    def _turbo_render_text(self, file_id="", page="1", q="", rotation="0"):
+        """Extract page text or find search match boxes natively in C++ via PDFium."""
+        from pdfmanager import turborender
+
+        fid = str(file_id or "").strip()
+        opened_path = self.opened.get(fid) if (fid and self.opened is not None) else None
+        if opened_path is None or not opened_path.is_file():
+            return self._error(HTTPStatus.NOT_FOUND, "opened PDF not found")
+        try:
+            page_num = max(1, int(page or 1))
+        except (TypeError, ValueError):
+            page_num = 1
+        try:
+            rot_val = int(rotation or 0) % 360
+        except (TypeError, ValueError):
+            rot_val = 0
+        if rot_val not in (0, 90, 180, 270):
+            rot_val = 0
+        query = str(q or "").strip()
+
+        is_book = opened_path.suffix.lower() in _BOOK_OPEN_EXTS
+        if is_book:
+            with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
+                src = _resolve_opened_pdf(opened_path, tmp)
+                payload = (
+                    turborender.search_page_text(src, page_num, query, rotation=rot_val)
+                    if query
+                    else turborender.extract_page_text(src, page_num)
+                )
+        else:
+            payload = (
+                turborender.search_page_text(opened_path, page_num, query, rotation=rot_val)
+                if query
+                else turborender.extract_page_text(opened_path, page_num)
             )
         return self._send(
             HTTPStatus.OK,
-            raw,
-            mime,
-            {
-                "Cache-Control": "private, max-age=120",
-                "X-Pdfm-Page-Count": str(total),
-                "X-Pdfm-Width": str(w),
-                "X-Pdfm-Height": str(h),
-            },
+            json.dumps(payload).encode("utf-8"),
+            "application/json; charset=utf-8",
         )
 
     def _library_neighbors(self, body):

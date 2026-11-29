@@ -1,89 +1,287 @@
 # Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
-"""Turbo Native Render Engine — C++ PDFium server-side rasterization with bounded LRU cache.
+"""Turbo Native Render Engine 2.0 — C++ PDFium rasterizer, doc handle pool & text search.
 
 Designed for massive CAD drawings, vector-heavy architectural sheets, and 500+ page PDFs
-where browser-based PDF.js slows down. Renders pages natively in C++ via pypdfium2 and
-serves WebP/PNG images with millisecond cache hits.
+where browser-based PDF.js slows down:
+- Persistent thread-safe C++ ``PdfDocument`` handle pool avoids re-parsing xref tables.
+- Bounded 64-entry / 96 MB bitmap LRU cache delivers sub-2 ms RAM hits.
+- Background prefetch worker silently warms adjacent pages (+1, +2, -1) in C++.
+- Native C++ ``PdfTextPage`` powers instant text extraction and Find-in-Page highlight boxes.
 """
 from __future__ import annotations
 
+import atexit
+import hashlib
 import io
+import logging
+import queue
 import threading
+import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from pathlib import Path
 
+_LOG = logging.getLogger("zpdf")
+
 _CACHE_LOCK = threading.Lock()
-_CACHE: OrderedDict[tuple, tuple[bytes, str, int, int, int]] = OrderedDict()
+_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _CACHE_BYTES = 0
-_MAX_ENTRIES = 32
-_MAX_BYTES = 48 * 1024 * 1024  # 48 MB cap
+_MAX_ENTRIES = 64
+_MAX_BYTES = 96 * 1024 * 1024  # 96 MB cap
+
+_DOC_POOL_LOCK = threading.Lock()
+# Maps (resolved_path_str, mtime_ns) -> {"doc": PdfDocument, "lock": threading.Lock}
+_DOC_POOL: OrderedDict[tuple[str, int], dict] = OrderedDict()
+_MAX_OPEN_DOCS = 4
+
+_PREFETCH_LOCK = threading.Lock()
+_PREFETCH_QUEUE: queue.Queue[tuple[str, int, int, str, int]] = queue.Queue(maxsize=24)
+_PREFETCH_PENDING: set[tuple[str, int, int, str, int]] = set()
+_PREFETCH_STARTED = False
+
+_VALID_ROTATIONS = {0, 90, 180, 270}
+
+
+def _normalize_rotation(rotation: int) -> int:
+    try:
+        r = int(rotation or 0) % 360
+    except (TypeError, ValueError):
+        return 0
+    return r if r in _VALID_ROTATIONS else 0
+
+
+def _close_doc_entry(entry: dict) -> None:
+    doc = entry.get("doc")
+    lock = entry.get("lock")
+    if doc is None:
+        return
+    if lock is not None:
+        with lock:
+            try:
+                doc.close()
+            except Exception as exc:
+                _LOG.debug("turborender doc.close failed: %s", exc)
+            entry["doc"] = None
+    else:
+        try:
+            doc.close()
+        except Exception as exc:
+            _LOG.debug("turborender doc.close failed: %s", exc)
+        entry["doc"] = None
+
+
+def close_doc_pool() -> None:
+    """Close all pooled C++ PDFium document handles."""
+    with _DOC_POOL_LOCK:
+        entries = list(_DOC_POOL.values())
+        _DOC_POOL.clear()
+    for entry in entries:
+        _close_doc_entry(entry)
+
+
+atexit.register(close_doc_pool)
 
 
 def clear_cache() -> None:
-    """Drop all cached rendered page bitmaps."""
+    """Drop all cached rendered page bitmaps and close pooled document handles."""
     global _CACHE_BYTES
     with _CACHE_LOCK:
         _CACHE.clear()
         _CACHE_BYTES = 0
+    close_doc_pool()
 
 
 def cache_stats() -> dict:
-    """Return current Turbo Render LRU cache statistics."""
+    """Return current Turbo Render LRU cache and document pool statistics."""
     with _CACHE_LOCK:
-        return {
-            "entries": len(_CACHE),
-            "bytes": _CACHE_BYTES,
-            "max_entries": _MAX_ENTRIES,
-            "max_bytes": _MAX_BYTES,
-        }
+        entries = len(_CACHE)
+        nbytes = _CACHE_BYTES
+    with _DOC_POOL_LOCK:
+        open_docs = len(_DOC_POOL)
+    return {
+        "entries": entries,
+        "bytes": nbytes,
+        "max_entries": _MAX_ENTRIES,
+        "max_bytes": _MAX_BYTES,
+        "open_docs": open_docs,
+        "max_open_docs": _MAX_OPEN_DOCS,
+    }
 
 
-def render_page(
+@contextmanager
+def _acquire_doc(p: Path, mtime_ns: int, password: str | None = None):
+    """Yield ``(PdfDocument, total_pages)`` with serialized per-document access.
+
+    Password-protected documents are never kept in the handle pool.
+    """
+    import pypdfium2 as pdfium
+
+    if password:
+        doc = pdfium.PdfDocument(str(p), password=password)
+        try:
+            yield doc, len(doc)
+        finally:
+            doc.close()
+        return
+
+    pool_key = (str(p.resolve()), mtime_ns)
+    evicted = None
+    with _DOC_POOL_LOCK:
+        entry = _DOC_POOL.get(pool_key)
+        if entry is not None and entry.get("doc") is not None:
+            _DOC_POOL.move_to_end(pool_key)
+        else:
+            doc = pdfium.PdfDocument(str(p))
+            entry = {"doc": doc, "lock": threading.Lock(), "total": len(doc)}
+            _DOC_POOL[pool_key] = entry
+            while len(_DOC_POOL) > _MAX_OPEN_DOCS:
+                _, evicted = _DOC_POOL.popitem(last=False)
+                break
+    if evicted is not None:
+        _close_doc_entry(evicted)
+
+    with entry["lock"]:
+        doc = entry.get("doc")
+        if doc is None:
+            # Handle was evicted/closed while waiting; open one-shot fallback.
+            doc = pdfium.PdfDocument(str(p))
+            try:
+                yield doc, len(doc)
+            finally:
+                doc.close()
+            return
+        yield doc, entry["total"]
+
+
+def _ensure_prefetch_worker() -> None:
+    global _PREFETCH_STARTED
+    if _PREFETCH_STARTED:
+        return
+    with _PREFETCH_LOCK:
+        if _PREFETCH_STARTED:
+            return
+
+        def _worker() -> None:
+            while True:
+                item = _PREFETCH_QUEUE.get()
+                try:
+                    path_str, pg, dpi, fmt, rot = item
+                    try:
+                        p = Path(path_str)
+                        if p.is_file():
+                            render_page_info(p, pg, dpi=dpi, fmt=fmt, rotation=rot)
+                    except Exception as exc:
+                        _LOG.debug("turborender prefetch failed: %s", exc)
+                finally:
+                    with _PREFETCH_LOCK:
+                        _PREFETCH_PENDING.discard(item)
+                    _PREFETCH_QUEUE.task_done()
+
+        t = threading.Thread(target=_worker, name="pdfm-turbo-prefetch", daemon=True)
+        t.start()
+        _PREFETCH_STARTED = True
+
+
+def prefetch_neighbors(
+    pdf_path,
+    page_num: int,
+    *,
+    total_pages: int | None = None,
+    dpi: int = 144,
+    fmt: str = "webp",
+    rotation: int = 0,
+    offsets: tuple[int, ...] = (1, 2, -1),
+) -> int:
+    """Silently warm adjacent pages in the background C++ PDFium LRU cache.
+
+    Returns the number of newly enqueued neighbor pages.
+    """
+    p = Path(pdf_path)
+    if not p.is_file():
+        return 0
+    try:
+        st = p.stat()
+    except OSError:
+        return 0
+    resolved = str(p.resolve())
+    clamped_dpi = max(72, min(300, int(dpi or 144)))
+    out_fmt = "png" if str(fmt or "webp").strip().lower() == "png" else "webp"
+    rot = _normalize_rotation(rotation)
+    base = max(1, int(page_num or 1))
+
+    _ensure_prefetch_worker()
+    queued = 0
+    for delta in offsets:
+        target = base + delta
+        if target < 1:
+            continue
+        if total_pages is not None and target > total_pages:
+            continue
+        cache_key = (resolved, st.st_mtime_ns, target, clamped_dpi, out_fmt, rot)
+        with _CACHE_LOCK:
+            if cache_key in _CACHE:
+                continue
+        work_item = (resolved, target, clamped_dpi, out_fmt, rot)
+        with _PREFETCH_LOCK:
+            if work_item in _PREFETCH_PENDING:
+                continue
+            try:
+                _PREFETCH_QUEUE.put_nowait(work_item)
+                _PREFETCH_PENDING.add(work_item)
+                queued += 1
+            except queue.Full:
+                break
+    return queued
+
+
+def render_page_info(
     pdf_path,
     page_num: int = 1,
     *,
     dpi: int = 144,
     fmt: str = "webp",
+    rotation: int = 0,
     password: str | None = None,
-) -> tuple[bytes, str, int, int, int]:
-    """Render a 1-indexed PDF page using native C++ PDFium.
+) -> dict:
+    """Render a 1-indexed PDF page using native C++ PDFium with telemetry & ETag.
 
-    Returns ``(image_bytes, mime_type, width_px, height_px, total_pages)``.
+    Returns a dict with ``bytes``, ``mime``, ``width``, ``height``, ``total_pages``,
+    ``cache_hit``, ``render_ms``, and ``etag``.
     """
     global _CACHE_BYTES
-    import pypdfium2 as pdfium
 
+    t0 = time.perf_counter()
     p = Path(pdf_path)
     st = p.stat()
     clamped_dpi = max(72, min(300, int(dpi or 144)))
     out_fmt = "png" if str(fmt or "webp").strip().lower() == "png" else "webp"
+    rot = _normalize_rotation(rotation)
     req_page = max(1, int(page_num or 1))
-    cache_key = (str(p.resolve()), st.st_mtime_ns, req_page, clamped_dpi, out_fmt)
+    resolved = str(p.resolve())
+    cache_key = (resolved, st.st_mtime_ns, req_page, clamped_dpi, out_fmt, rot)
 
-    with _CACHE_LOCK:
-        hit = _CACHE.get(cache_key)
-        if hit is not None:
-            _CACHE.move_to_end(cache_key)
-            return hit
+    if not password:
+        with _CACHE_LOCK:
+            hit = _CACHE.get(cache_key)
+            if hit is not None:
+                _CACHE.move_to_end(cache_key)
+                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                return {**hit, "cache_hit": True, "render_ms": elapsed_ms}
 
-    doc = pdfium.PdfDocument(str(p), password=password or None)
-    try:
-        total_pages = len(doc)
+    with _acquire_doc(p, st.st_mtime_ns, password=password) as (doc, total_pages):
         if total_pages <= 0:
             raise ValueError("PDF has no pages")
         idx = min(req_page, total_pages) - 1
         page = doc[idx]
         try:
             scale = clamped_dpi / 72.0
-            bitmap = page.render(scale=scale)
+            bitmap = page.render(scale=scale, rotation=rot)
             try:
                 pil_img = bitmap.to_pil()
             finally:
                 bitmap.close()
         finally:
             page.close()
-    finally:
-        doc.close()
 
     w, h = pil_img.size
     buf = io.BytesIO()
@@ -94,16 +292,169 @@ def render_page(
         pil_img.save(buf, format="WEBP", quality=86, method=2)
         mime = "image/webp"
     raw = buf.getvalue()
-    result = (raw, mime, w, h, total_pages)
+    etag = f'"{hashlib.blake2b(raw, digest_size=12).hexdigest()}"'
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    entry = {
+        "bytes": raw,
+        "mime": mime,
+        "width": w,
+        "height": h,
+        "total_pages": total_pages,
+        "etag": etag,
+    }
 
-    with _CACHE_LOCK:
-        if cache_key in _CACHE:
-            _CACHE_BYTES -= len(_CACHE[cache_key][0])
-            del _CACHE[cache_key]
-        _CACHE[cache_key] = result
-        _CACHE_BYTES += len(raw)
-        while len(_CACHE) > _MAX_ENTRIES or _CACHE_BYTES > _MAX_BYTES:
-            _, evicted = _CACHE.popitem(last=False)
-            _CACHE_BYTES -= len(evicted[0])
+    if not password:
+        with _CACHE_LOCK:
+            if cache_key in _CACHE:
+                _CACHE_BYTES -= len(_CACHE[cache_key]["bytes"])
+                del _CACHE[cache_key]
+            _CACHE[cache_key] = entry
+            _CACHE_BYTES += len(raw)
+            while len(_CACHE) > _MAX_ENTRIES or _CACHE_BYTES > _MAX_BYTES:
+                _, evicted = _CACHE.popitem(last=False)
+                _CACHE_BYTES -= len(evicted["bytes"])
 
-    return result
+    return {**entry, "cache_hit": False, "render_ms": elapsed_ms}
+
+
+def render_page(
+    pdf_path,
+    page_num: int = 1,
+    *,
+    dpi: int = 144,
+    fmt: str = "webp",
+    rotation: int = 0,
+    password: str | None = None,
+) -> tuple[bytes, str, int, int, int]:
+    """Render a 1-indexed PDF page using native C++ PDFium.
+
+    Returns ``(image_bytes, mime_type, width_px, height_px, total_pages)``.
+    """
+    info = render_page_info(
+        pdf_path,
+        page_num,
+        dpi=dpi,
+        fmt=fmt,
+        rotation=rotation,
+        password=password,
+    )
+    return (
+        info["bytes"],
+        info["mime"],
+        info["width"],
+        info["height"],
+        info["total_pages"],
+    )
+
+
+def extract_page_text(pdf_path, page_num: int = 1, *, password: str | None = None) -> dict:
+    """Extract plain text from a single page via native C++ PDFium."""
+    p = Path(pdf_path)
+    st = p.stat()
+    req_page = max(1, int(page_num or 1))
+    with _acquire_doc(p, st.st_mtime_ns, password=password) as (doc, total_pages):
+        if total_pages <= 0:
+            raise ValueError("PDF has no pages")
+        idx = min(req_page, total_pages) - 1
+        page = doc[idx]
+        try:
+            tp = page.get_textpage()
+            try:
+                text = tp.get_text_range() or ""
+            finally:
+                tp.close()
+        finally:
+            page.close()
+    return {"page": idx + 1, "total_pages": total_pages, "text": text}
+
+
+def _transform_rect_norm(
+    left: float,
+    bottom: float,
+    right: float,
+    top: float,
+    pw: float,
+    ph: float,
+    rot: int,
+) -> dict | None:
+    if pw <= 0 or ph <= 0:
+        return None
+    u0 = max(0.0, min(1.0, left / pw))
+    u1 = max(0.0, min(1.0, right / pw))
+    v0 = max(0.0, min(1.0, 1.0 - (top / ph)))
+    v1 = max(0.0, min(1.0, 1.0 - (bottom / ph)))
+    if u1 <= u0 or v1 <= v0:
+        return None
+    if rot == 90:
+        x, y, w, h = 1.0 - v1, u0, v1 - v0, u1 - u0
+    elif rot == 180:
+        x, y, w, h = 1.0 - u1, 1.0 - v1, u1 - u0, v1 - v0
+    elif rot == 270:
+        x, y, w, h = v0, 1.0 - u1, v1 - v0, u1 - u0
+    else:
+        x, y, w, h = u0, v0, u1 - u0, v1 - v0
+    return {
+        "x": round(max(0.0, min(1.0, x)), 4),
+        "y": round(max(0.0, min(1.0, y)), 4),
+        "w": round(max(0.0, min(1.0, w)), 4),
+        "h": round(max(0.0, min(1.0, h)), 4),
+    }
+
+
+def search_page_text(
+    pdf_path,
+    page_num: int = 1,
+    query: str = "",
+    *,
+    rotation: int = 0,
+    max_matches: int = 120,
+    password: str | None = None,
+) -> dict:
+    """Find text occurrences on a page via native C++ PDFium and return normalized [0..1] boxes."""
+    p = Path(pdf_path)
+    st = p.stat()
+    req_page = max(1, int(page_num or 1))
+    rot = _normalize_rotation(rotation)
+    q = str(query or "").strip()
+    matches: list[dict] = []
+
+    with _acquire_doc(p, st.st_mtime_ns, password=password) as (doc, total_pages):
+        if total_pages <= 0:
+            raise ValueError("PDF has no pages")
+        idx = min(req_page, total_pages) - 1
+        if not q:
+            return {"page": idx + 1, "total_pages": total_pages, "query": "", "matches": [], "count": 0}
+        page = doc[idx]
+        try:
+            pw, ph = page.get_size()
+            tp = page.get_textpage()
+            try:
+                searcher = tp.search(q, match_case=False, match_whole_word=False)
+                try:
+                    while len(matches) < max_matches:
+                        hit = searcher.get_next()
+                        if hit is None:
+                            break
+                        char_idx, char_cnt = hit
+                        nrects = tp.count_rects(char_idx, char_cnt)
+                        for ri in range(nrects):
+                            left, bottom, right, top = tp.get_rect(ri)
+                            box = _transform_rect_norm(left, bottom, right, top, pw, ph, rot)
+                            if box is not None:
+                                matches.append(box)
+                                if len(matches) >= max_matches:
+                                    break
+                finally:
+                    searcher.close()
+            finally:
+                tp.close()
+        finally:
+            page.close()
+
+    return {
+        "page": idx + 1,
+        "total_pages": total_pages,
+        "query": q,
+        "matches": matches,
+        "count": len(matches),
+    }
