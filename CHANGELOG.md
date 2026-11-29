@@ -4,6 +4,17 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.8.0
+
+ZPDF Android Complete GUI — In-App Software Update Checker, App Settings & Cache Management:
+
+- **In-App Software Update Checker & Home Update Banner (`UpdateChecker.kt`, `MainActivity.kt`).**
+  - Added privacy-respecting GitHub Releases update checker (`ZPDF-releases/releases/latest`, 24h auto-check cooldown with user toggle, zero telemetry, graceful offline fallback).
+  - Surfaces a dismissible **Update Available** banner on the Home screen with one-tap **Download APK** and release notes access.
+- **Complete App Settings & About Bottom Sheet (`MainActivity.kt`, `RecentDocsStore.kt`, `OfflinePdfActivity.kt`).**
+  - Added a dedicated **App Settings & Updates** sheet accessible from the Home header (`ic_zpdf_settings`) covering: Version & Check for Updates, Daily Auto-Check toggle, Default Reading Mode & Theme, Desktop LAN Companion URL, Storage Cache size + **Clear Cache** + **Clear Recents** (with confirmation), and Privacy/About info.
+  - Completed `UiTokens` + `RippleDrawable` + vector icon migration across the Offline PDF Tools sheet, Companion Back chip, and all remaining Reader dialogs (zero structural emojis anywhere in the app).
+
 ## 1.7.0
 
 ZPDF Android 4.0 (Phase 3) — Offline Freehand Ink / Highlighter / Signature, Camera Scan to PDF & Offline Merge/Split Quick Tools:

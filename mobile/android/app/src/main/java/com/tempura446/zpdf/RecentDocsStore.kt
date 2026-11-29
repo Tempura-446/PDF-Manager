@@ -141,6 +141,12 @@ object RecentDocsStore {
         }
     }
 
+    @Synchronized
+    fun clearAll(context: Context) {
+        save(context, emptyList())
+        UpdateChecker.clearAppCache(context)
+    }
+
     fun thumbFile(context: Context, uri: String): File {
         val dir = File(context.applicationContext.filesDir, "zpdf_thumbs")
         if (!dir.exists()) dir.mkdirs()
