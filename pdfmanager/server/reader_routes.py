@@ -1053,7 +1053,7 @@ class ReaderRoutesMixin:
             with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
                 src = _resolve_opened_pdf(opened_path, tmp)
                 info = turborender.render_page_info(
-                    src, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val,
+                    src, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, pool=False,
                 )
         else:
             info = turborender.render_page_info(
@@ -1114,9 +1114,9 @@ class ReaderRoutesMixin:
             with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
                 src = _resolve_opened_pdf(opened_path, tmp)
                 payload = (
-                    turborender.search_page_text(src, page_num, query, rotation=rot_val)
+                    turborender.search_page_text(src, page_num, query, rotation=rot_val, pool=False)
                     if query
-                    else turborender.extract_page_text(src, page_num)
+                    else turborender.extract_page_text(src, page_num, pool=False)
                 )
         else:
             payload = (
@@ -1152,7 +1152,7 @@ class ReaderRoutesMixin:
         if is_book:
             with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
                 src = _resolve_opened_pdf(opened_path, tmp)
-                payload = turborender.find_next_page(src, page_num, query, direction=dir_val)
+                payload = turborender.find_next_page(src, page_num, query, direction=dir_val, pool=False)
         else:
             payload = turborender.find_next_page(opened_path, page_num, query, direction=dir_val)
         return self._send(
@@ -1185,7 +1185,7 @@ class ReaderRoutesMixin:
         if is_book:
             with tempfile.TemporaryDirectory(prefix="pdfm-ocr-rescue-") as tmp:
                 src = _resolve_opened_pdf(opened_path, tmp)
-                payload = turborender.ocr_region(src, page_num, rect, password=password)
+                payload = turborender.ocr_region(src, page_num, rect, password=password, pool=False)
         else:
             payload = turborender.ocr_region(opened_path, page_num, rect, password=password)
         return self._send(

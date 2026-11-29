@@ -109,15 +109,17 @@ def cache_stats() -> dict:
 
 
 @contextmanager
-def _acquire_doc(p: Path, mtime_ns: int, password: str | None = None):
+def _acquire_doc(p: Path, mtime_ns: int, password: str | None = None, pool: bool = True):
     """Yield ``(PdfDocument, total_pages)`` with serialized per-document access.
 
-    Password-protected documents are never kept in the handle pool.
+    Password-protected documents and ``pool=False`` ephemeral temp files are
+    never kept in the handle pool (avoiding credential retention and Windows
+    WinError 32 file-lock errors when ``TemporaryDirectory`` cleans up).
     """
     import pypdfium2 as pdfium
 
-    if password:
-        doc = pdfium.PdfDocument(str(p), password=password)
+    if password or not pool:
+        doc = pdfium.PdfDocument(str(p), password=password or None)
         try:
             yield doc, len(doc)
         finally:
@@ -242,6 +244,7 @@ def render_page_info(
     fmt: str = "webp",
     rotation: int = 0,
     password: str | None = None,
+    pool: bool = True,
 ) -> dict:
     """Render a 1-indexed PDF page using native C++ PDFium with telemetry & ETag.
 
@@ -260,7 +263,7 @@ def render_page_info(
     resolved = str(p.resolve())
     cache_key = (resolved, st.st_mtime_ns, req_page, clamped_dpi, out_fmt, rot)
 
-    if not password:
+    if not password and pool:
         with _CACHE_LOCK:
             hit = _CACHE.get(cache_key)
             if hit is not None:
@@ -268,7 +271,7 @@ def render_page_info(
                 elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 return {**hit, "cache_hit": True, "render_ms": elapsed_ms}
 
-    with _acquire_doc(p, st.st_mtime_ns, password=password) as (doc, total_pages):
+    with _acquire_doc(p, st.st_mtime_ns, password=password, pool=pool) as (doc, total_pages):
         if total_pages <= 0:
             raise ValueError("PDF has no pages")
         idx = min(req_page, total_pages) - 1
@@ -303,7 +306,7 @@ def render_page_info(
         "etag": etag,
     }
 
-    if not password:
+    if not password and pool:
         with _CACHE_LOCK:
             if cache_key in _CACHE:
                 _CACHE_BYTES -= len(_CACHE[cache_key]["bytes"])
@@ -347,12 +350,18 @@ def render_page(
     )
 
 
-def extract_page_text(pdf_path, page_num: int = 1, *, password: str | None = None) -> dict:
+def extract_page_text(
+    pdf_path,
+    page_num: int = 1,
+    *,
+    password: str | None = None,
+    pool: bool = True,
+) -> dict:
     """Extract plain text from a single page via native C++ PDFium."""
     p = Path(pdf_path)
     st = p.stat()
     req_page = max(1, int(page_num or 1))
-    with _acquire_doc(p, st.st_mtime_ns, password=password) as (doc, total_pages):
+    with _acquire_doc(p, st.st_mtime_ns, password=password, pool=pool) as (doc, total_pages):
         if total_pages <= 0:
             raise ValueError("PDF has no pages")
         idx = min(req_page, total_pages) - 1
@@ -409,6 +418,7 @@ def search_page_text(
     rotation: int = 0,
     max_matches: int = 120,
     password: str | None = None,
+    pool: bool = True,
 ) -> dict:
     """Find text occurrences on a page via native C++ PDFium and return normalized [0..1] boxes."""
     p = Path(pdf_path)
@@ -418,7 +428,7 @@ def search_page_text(
     q = str(query or "").strip()
     matches: list[dict] = []
 
-    with _acquire_doc(p, st.st_mtime_ns, password=password) as (doc, total_pages):
+    with _acquire_doc(p, st.st_mtime_ns, password=password, pool=pool) as (doc, total_pages):
         if total_pages <= 0:
             raise ValueError("PDF has no pages")
         idx = min(req_page, total_pages) - 1
@@ -467,6 +477,7 @@ def find_next_page(
     *,
     direction: int = 1,
     password: str | None = None,
+    pool: bool = True,
 ) -> dict:
     """Scan pages in native C++ PDFium to find the next (or previous) page
     containing ``query``, wrapping around once. Returns ``{found, page, total_pages}``."""
@@ -475,7 +486,7 @@ def find_next_page(
     q = str(query or "").strip()
     step = -1 if int(direction or 1) < 0 else 1
 
-    with _acquire_doc(p, st.st_mtime_ns, password=password) as (doc, total_pages):
+    with _acquire_doc(p, st.st_mtime_ns, password=password, pool=pool) as (doc, total_pages):
         if total_pages <= 0 or not q:
             return {"found": False, "page": None, "total_pages": max(0, total_pages), "query": q}
         cur = max(1, min(total_pages, int(start_page or 1)))
@@ -535,6 +546,7 @@ def ocr_region(
     *,
     dpi: int = 240,
     password: str | None = None,
+    pool: bool = True,
 ) -> dict:
     """Rasterize a single broken-encoding paragraph region at high DPI in C++ PDFium
     and run offline OCR (RapidOCR or Tesseract) to recover clean Unicode text."""
@@ -543,7 +555,7 @@ def ocr_region(
     req_page = max(1, int(page_num or 1))
     clamped_dpi = max(144, min(300, int(dpi or 240)))
 
-    with _acquire_doc(p, st.st_mtime_ns, password=password) as (doc, total_pages):
+    with _acquire_doc(p, st.st_mtime_ns, password=password, pool=pool) as (doc, total_pages):
         if total_pages <= 0:
             raise ValueError("PDF has no pages")
         idx = min(req_page, total_pages) - 1
