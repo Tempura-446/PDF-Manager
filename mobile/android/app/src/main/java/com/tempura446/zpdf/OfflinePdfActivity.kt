@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -66,6 +67,8 @@ class OfflinePdfActivity : AppCompatActivity() {
     private lateinit var rootFrame: FrameLayout
     private lateinit var verticalRecycler: RecyclerView
     private lateinit var singlePageView: ZoomPdfImageView
+    private lateinit var inkOverlay: InkOverlayView
+    private lateinit var annotateBar: LinearLayout
     private lateinit var topBar: LinearLayout
     private lateinit var bottomDock: LinearLayout
     private lateinit var titleView: TextView
@@ -83,6 +86,7 @@ class OfflinePdfActivity : AppCompatActivity() {
 
     private var currentDocUri: Uri? = null
     private var currentDocKey: String? = null
+    private var currentPassword: String? = null
     private var pageIndex = 0
     private var pageCount = 0
 
@@ -93,6 +97,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     private var rotationDeg = 0
     private var keepScreenOn = false
     private var barsVisible = true
+    private var annotateMode = false
     private var userScrubbing = false
 
     private var verticalAdapter: VerticalPageAdapter? = null
@@ -108,6 +113,31 @@ class OfflinePdfActivity : AppCompatActivity() {
                 openDocumentUri(uri)
             } else if (document == null) {
                 finish()
+            }
+        }
+
+    private val saveAnnotatedLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { destUri ->
+            val srcUri = currentDocUri ?: return@registerForActivityResult
+            if (destUri == null) return@registerForActivityResult
+            val strokes = inkOverlay.getAllStrokes()
+            if (strokes.isEmpty()) return@registerForActivityResult
+            val pw = currentPassword
+            Toast.makeText(this, "Saving annotated PDF…", Toast.LENGTH_SHORT).show()
+            renderExecutor.execute {
+                try {
+                    val count = MobilePdfTools.burnInkAnnotations(this, srcUri, destUri, strokes, pw)
+                    runOnUiThread {
+                        inkOverlay.clearAll()
+                        setAnnotateMode(false)
+                        Toast.makeText(this, "Saved $count stroke(s) into PDF!", Toast.LENGTH_LONG).show()
+                        openDocumentUri(destUri)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         }
 
@@ -305,10 +335,23 @@ class OfflinePdfActivity : AppCompatActivity() {
         bottomDock.addView(pageSeek)
         bottomDock.addView(dockRow)
 
+        // 5. Interactive Freehand Ink / Highlighter / Signature Overlay & Toolbar
+        inkOverlay = InkOverlayView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            visibility = View.GONE
+            pageRectProvider = { singlePageView.getDisplayedPageRect() }
+        }
+        annotateBar = buildAnnotateBar()
+
         rootFrame.addView(verticalRecycler)
         rootFrame.addView(singlePageView)
+        rootFrame.addView(inkOverlay)
         rootFrame.addView(topBar)
         rootFrame.addView(bottomDock)
+        rootFrame.addView(annotateBar)
         setContentView(rootFrame)
 
         // Edge-to-edge system bar insets (Android 15 safe!)
@@ -319,6 +362,10 @@ class OfflinePdfActivity : AppCompatActivity() {
                 dp(12) + bars.left, 0, dp(12) + bars.right, dp(12) + bars.bottom
             )
             bottomDock.requestLayout()
+            (annotateBar.layoutParams as FrameLayout.LayoutParams).setMargins(
+                dp(10) + bars.left, 0, dp(10) + bars.right, dp(12) + bars.bottom
+            )
+            annotateBar.requestLayout()
             verticalRecycler.setPadding(0, dp(64) + bars.top, 0, dp(108) + bars.bottom)
             verticalRecycler.clipToPadding = false
             insets
@@ -344,6 +391,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     private fun openDocumentUri(uri: Uri, password: String? = null) {
         currentDocUri = uri
         currentDocKey = uri.toString()
+        currentPassword = password
         val displayName = DocumentOpener.queryDisplayName(this, uri)
         titleView.text = displayName
         pageLabel.text = if (password != null) "Unlocking…" else "Opening…"
@@ -443,6 +491,7 @@ class OfflinePdfActivity : AppCompatActivity() {
 
     private fun onPageChanged(clamped: Int, scrollVertical: Boolean) {
         pageIndex = clamped
+        if (::inkOverlay.isInitialized) inkOverlay.setCurrentPage(clamped)
         currentDocKey?.let { key ->
             posPrefs().edit().putInt(key, clamped).apply()
             RecentDocsStore.updateProgress(this, key, clamped, pageCount)
@@ -679,7 +728,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { setMargins(0, 0, 0, dp(8)) }
         }
         actionsRow2.addView(toggleChip("▦ Pages", false) {
             sheet.dismiss()
@@ -695,8 +744,135 @@ class OfflinePdfActivity : AppCompatActivity() {
         })
         container.addView(actionsRow2)
 
+        val actionsRow3 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        actionsRow3.addView(toggleChip("✎ Draw / Highlight / Sign PDF", annotateMode) {
+            sheet.dismiss()
+            val fmt = synchronized(docLock) { document?.formatBadge }
+            if (fmt != "PDF") {
+                Toast.makeText(this, "Ink & signature saving is available for PDF files.", Toast.LENGTH_SHORT).show()
+            } else {
+                setAnnotateMode(!annotateMode)
+            }
+        })
+        container.addView(actionsRow3)
+
         sheet.setContentView(container)
         sheet.show()
+    }
+
+    private fun buildAnnotateBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = pillBg("#F2161B22", dp(18).toFloat(), strokeColor = "#EA4335")
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            ).apply { setMargins(dp(10), 0, dp(10), dp(12)) }
+        }
+
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        lateinit var penBtn: TextView
+        lateinit var hiBtn: TextView
+        fun refreshModePills() {
+            val isHi = inkOverlay.activeHighlighter
+            penBtn.background = pillBg(if (!isHi) "#EA4335" else "#232A36", dp(10).toFloat())
+            hiBtn.background = pillBg(if (isHi) "#D97706" else "#232A36", dp(10).toFloat())
+        }
+        penBtn = makeMiniPill("Pen / Sign") {
+            inkOverlay.activeHighlighter = false
+            inkOverlay.activeColor = Color.parseColor("#EF4444")
+            refreshModePills()
+        }
+        hiBtn = makeMiniPill("Highlight") {
+            inkOverlay.activeHighlighter = true
+            inkOverlay.activeColor = Color.parseColor("#FACC15")
+            refreshModePills()
+        }
+        row1.addView(penBtn)
+        row1.addView(hiBtn)
+
+        val colors = listOf(
+            "#EF4444" to "Red",
+            "#2563EB" to "Blue",
+            "#111827" to "Black",
+            "#FACC15" to "Yellow",
+            "#22C55E" to "Green",
+        )
+        for ((hex, _) in colors) {
+            val dot = View(this).apply {
+                background = pillBg(hex, dp(12).toFloat(), strokeColor = "#FFFFFF")
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { setMargins(dp(5), 0, dp(5), 0) }
+                setOnClickListener {
+                    inkOverlay.activeColor = Color.parseColor(hex)
+                }
+            }
+            row1.addView(dot)
+        }
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row2.addView(makeMiniPill("Undo") { inkOverlay.undoLastStroke() })
+        row2.addView(makeMiniPill("Clear") { inkOverlay.clearCurrentPage() })
+        row2.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        row2.addView(TextView(this).apply {
+            text = "Save PDF"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = pillBg("#EA4335", dp(10).toFloat())
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(4), 0, dp(4), 0) }
+            setOnClickListener {
+                if (!inkOverlay.hasAnyStrokes()) {
+                    Toast.makeText(this@OfflinePdfActivity, "Draw a highlight or signature first.", Toast.LENGTH_SHORT).show()
+                } else {
+                    val base = titleView.text.toString().removeSuffix(".pdf").ifBlank { "document" }
+                    saveAnnotatedLauncher.launch("${base}_annotated.pdf")
+                }
+            }
+        })
+        row2.addView(makeMiniPill("Done") { setAnnotateMode(false) })
+
+        bar.addView(row1)
+        bar.addView(row2)
+        return bar
+    }
+
+    private fun setAnnotateMode(enabled: Boolean) {
+        annotateMode = enabled
+        if (enabled) {
+            verticalRecycler.visibility = View.GONE
+            singlePageView.visibility = View.VISIBLE
+            renderSinglePage(pageIndex)
+            inkOverlay.setCurrentPage(pageIndex)
+            inkOverlay.visibility = View.VISIBLE
+            bottomDock.visibility = View.GONE
+            annotateBar.visibility = View.VISIBLE
+            Toast.makeText(this, "Draw or sign directly on the page, then tap Save PDF.", Toast.LENGTH_SHORT).show()
+        } else {
+            inkOverlay.visibility = View.GONE
+            annotateBar.visibility = View.GONE
+            bottomDock.visibility = if (barsVisible) View.VISIBLE else View.GONE
+            applyReadingModeUi()
+        }
     }
 
     private fun showSearchSheet() {
@@ -1499,6 +1675,14 @@ private class ZoomPdfImageView(context: Context) : ImageView(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         fitToView()
+    }
+
+    fun getDisplayedPageRect(): RectF? {
+        val bmp = currentBitmap ?: return null
+        if (bmp.width <= 0 || bmp.height <= 0) return null
+        val r = RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat())
+        imgMatrix.mapRect(r)
+        return r
     }
 
     private fun fitToView() {

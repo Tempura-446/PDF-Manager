@@ -4,6 +4,15 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.7.0
+
+ZPDF Android 4.0 (Phase 3) — Offline Freehand Ink / Highlighter / Signature, Camera Scan to PDF & Offline Merge/Split Quick Tools:
+
+- **Offline Vector Ink, Highlighter & Signature Saving (`InkOverlayView.kt`, `MobilePdfTools.kt`, `OfflinePdfActivity.kt`).**
+  - Added interactive freehand **Draw / Highlight / Sign PDF** mode directly over the rendered PDF page with normalized `[0..1]` coordinate mapping, color swatches, translucent highlighter (`PDExtendedGraphicsState` alpha), Undo/Clear, and permanent vector burning into a saved PDF copy (`Save PDF`).
+- **On-Device Camera Document Scanner & Offline PDF Power Tools (`MobilePdfTools.kt`, `MainActivity.kt`, `res/xml/file_paths.xml`).**
+  - Added **Tools** bottom sheet on Home with 100% offline **Camera Scan to PDF** (multi-page camera capture via `FileProvider` + document contrast boost), **Photos to PDF** (multi-image gallery picker), **Merge PDFs** (`PDFMergerUtility`), and **Split / Extract Pages** (`1-3, 5`).
+
 ## 1.6.0
 
 ZPDF Android 3.0 — 100% Offline Full-Text Search, Table of Contents Drawer, Password-Protected PDF Unlock & Copyable Page Text:
