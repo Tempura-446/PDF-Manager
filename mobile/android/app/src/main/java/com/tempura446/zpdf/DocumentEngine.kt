@@ -16,26 +16,50 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.LruCache
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlin.math.max
 import kotlin.math.min
 
+data class TocEntry(
+    val title: String,
+    val pageIndex: Int,
+    val level: Int,
+)
+
+data class SearchHit(
+    val pageIndex: Int,
+    val snippet: String,
+    val matchCount: Int,
+)
+
+class PdfPasswordRequiredException(val wrongPassword: Boolean = false) :
+    Exception(if (wrongPassword) "Incorrect password" else "Password required to open this PDF")
+
 /**
  * Unified 100% offline Android document engine supporting:
- * - PDF (native C++ PdfRenderer)
+ * - PDF (native C++ PdfRenderer + PDFBox-Android for search, TOC/outline, text copy & password unlock)
  * - CBZ comic/manga archives (natural page sort + safe streaming)
  * - Images (PNG/JPG/WEBP/BMP)
- * - Text & Markdown (.txt/.md/.csv/.json/.log) paginated onto crisp pages
+ * - Text & Markdown (.txt/.md/.csv/.json/.log) paginated onto crisp pages with Markdown TOC & search
  */
 interface OfflineDocument : Closeable {
     val title: String
     val formatBadge: String
     val pageCount: Int
     fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean = false, rotationDeg: Int = 0): Bitmap?
+    fun extractPageText(index: Int): String = ""
+    fun getTableOfContents(): List<TocEntry> = emptyList()
+    fun searchText(query: String, maxHits: Int = 80): List<SearchHit> = emptyList()
 }
 
 /**
@@ -68,6 +92,18 @@ class PageBitmapCache(maxBytes: Int = defaultBudgetBytes()) {
 }
 
 object DocumentOpener {
+    private val pdfBoxReady = AtomicBoolean(false)
+
+    internal fun ensurePdfBox(context: Context) {
+        if (pdfBoxReady.compareAndSet(false, true)) {
+            try {
+                PDFBoxResourceLoader.init(context.applicationContext)
+            } catch (_: Exception) {
+                pdfBoxReady.set(false)
+            }
+        }
+    }
+
     fun queryDisplayName(context: Context, uri: Uri): String {
         try {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -98,16 +134,39 @@ object DocumentOpener {
         }
     }
 
-    fun open(context: Context, uri: Uri): OfflineDocument {
+    fun open(context: Context, uri: Uri, password: String? = null): OfflineDocument {
         val name = queryDisplayName(context, uri)
         val fmt = detectFormat(context, uri, name)
         return when (fmt) {
             "CBZ" -> CbzOfflineDocument.open(context, uri, name)
             "IMG" -> ImageOfflineDocument.open(context, uri, name)
             "TXT" -> TextOfflineDocument.open(context, uri, name)
-            else -> PdfOfflineDocument.open(context, uri, name)
+            else -> PdfOfflineDocument.open(context, uri, name, password)
         }
     }
+}
+
+internal fun buildSnippet(fullText: String, query: String): Pair<String, Int>? {
+    val q = query.trim()
+    if (q.isEmpty()) return null
+    val lower = fullText.lowercase()
+    val qLower = q.lowercase()
+    val firstIdx = lower.indexOf(qLower)
+    if (firstIdx < 0) return null
+
+    var count = 0
+    var pos = firstIdx
+    while (pos >= 0) {
+        count++
+        pos = lower.indexOf(qLower, pos + qLower.length)
+    }
+
+    val start = max(0, firstIdx - 48)
+    val end = min(fullText.length, firstIdx + q.length + 72)
+    val raw = fullText.substring(start, end).replace(Regex("\\s+"), " ").trim()
+    val prefix = if (start > 0) "…" else ""
+    val suffix = if (end < fullText.length) "…" else ""
+    return Pair("$prefix$raw$suffix", count)
 }
 
 internal fun applyTransformations(src: Bitmap, cropMargins: Boolean, rotationDeg: Int): Bitmap {
@@ -167,23 +226,28 @@ private fun autoCropWhiteMargins(src: Bitmap): Bitmap {
     val y1 = (bottom + padY).coerceAtMost(h)
     val cw = x1 - x0
     val ch = y1 - y0
-    // Only crop if we actually remove meaningful whitespace (>6%)
     if (cw <= 32 || ch <= 32 || (cw >= w * 0.94f && ch >= h * 0.94f)) return src
     return Bitmap.createBitmap(src, x0, y0, cw, ch)
 }
 
 class PdfOfflineDocument private constructor(
+    private val appContext: Context,
     override val title: String,
     private val cacheFile: File,
     private val pfd: ParcelFileDescriptor,
     private val renderer: PdfRenderer,
 ) : OfflineDocument {
-    private val lock = Any()
+    private val renderLock = Any()
+    private val textLock = Any()
+    private var pdDoc: PDDocument? = null
+    private val pageTextCache = HashMap<Int, String>()
+    private var tocCache: List<TocEntry>? = null
+
     override val formatBadge: String = "PDF"
-    override val pageCount: Int get() = synchronized(lock) { renderer.pageCount }
+    override val pageCount: Int get() = synchronized(renderLock) { renderer.pageCount }
 
     override fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean, rotationDeg: Int): Bitmap? {
-        val raw = synchronized(lock) {
+        val raw = synchronized(renderLock) {
             if (index !in 0 until renderer.pageCount) return null
             val page = renderer.openPage(index)
             try {
@@ -204,8 +268,97 @@ class PdfOfflineDocument private constructor(
         return transformed
     }
 
+    private fun ensurePdDocLocked(): PDDocument? {
+        if (pdDoc != null) return pdDoc
+        return try {
+            DocumentOpener.ensurePdfBox(appContext)
+            pdDoc = PDDocument.load(cacheFile)
+            pdDoc
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun extractPageText(index: Int): String {
+        if (index !in 0 until pageCount) return ""
+        synchronized(textLock) {
+            pageTextCache[index]?.let { return it }
+            val doc = ensurePdDocLocked() ?: return ""
+            val txt = try {
+                val stripper = PDFTextStripper().apply {
+                    startPage = index + 1
+                    endPage = index + 1
+                    sortByPosition = true
+                }
+                (stripper.getText(doc) ?: "").trim()
+            } catch (_: Exception) {
+                ""
+            }
+            pageTextCache[index] = txt
+            return txt
+        }
+    }
+
+    override fun getTableOfContents(): List<TocEntry> {
+        synchronized(textLock) {
+            tocCache?.let { return it }
+            val doc = ensurePdDocLocked() ?: return emptyList()
+            val outline = doc.documentCatalog?.documentOutline
+            val out = ArrayList<TocEntry>()
+            if (outline != null) {
+                fun walk(item: PDOutlineItem?, level: Int) {
+                    var cur = item
+                    while (cur != null && out.size < 400) {
+                        val label = (cur.title ?: "").trim()
+                        if (label.isNotEmpty()) {
+                            val pageIdx = try {
+                                val destPage = cur.findDestinationPage(doc)
+                                if (destPage != null) doc.pages.indexOf(destPage) else -1
+                            } catch (_: Exception) {
+                                -1
+                            }
+                            if (pageIdx in 0 until pageCount) {
+                                out.add(TocEntry(label, pageIdx, level))
+                            }
+                        }
+                        if (cur.hasChildren()) {
+                            walk(cur.firstChild, min(level + 1, 4))
+                        }
+                        cur = cur.nextSibling
+                    }
+                }
+                walk(outline.firstChild, 0)
+            }
+            tocCache = out
+            return out
+        }
+    }
+
+    override fun searchText(query: String, maxHits: Int): List<SearchHit> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val hits = ArrayList<SearchHit>()
+        val total = pageCount
+        for (i in 0 until total) {
+            if (hits.size >= maxHits) break
+            val txt = extractPageText(i)
+            if (txt.isEmpty()) continue
+            val pair = buildSnippet(txt, q)
+            if (pair != null) {
+                hits.add(SearchHit(i, pair.first, pair.second))
+            }
+        }
+        return hits
+    }
+
     override fun close() {
-        synchronized(lock) {
+        synchronized(textLock) {
+            try { pdDoc?.close() } catch (_: Exception) {}
+            pdDoc = null
+            pageTextCache.clear()
+            tocCache = null
+        }
+        synchronized(renderLock) {
             try { renderer.close() } catch (_: Exception) {}
             try { pfd.close() } catch (_: Exception) {}
             try { cacheFile.delete() } catch (_: Exception) {}
@@ -213,20 +366,48 @@ class PdfOfflineDocument private constructor(
     }
 
     companion object {
-        fun open(context: Context, uri: Uri, title: String): PdfOfflineDocument {
-            val cacheFile = File(context.cacheDir, "offline_doc_${System.nanoTime()}.pdf")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(cacheFile).use { output -> input.copyTo(output, bufferSize = 65536) }
+        fun open(context: Context, uri: Uri, title: String, password: String? = null): PdfOfflineDocument {
+            val appCtx = context.applicationContext
+            val rawFile = File(appCtx.cacheDir, "offline_doc_${System.nanoTime()}.pdf")
+            appCtx.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(rawFile).use { output -> input.copyTo(output, bufferSize = 65536) }
             } ?: throw IllegalStateException("Cannot read selected PDF")
-            val pfd = ParcelFileDescriptor.open(cacheFile, ParcelFileDescriptor.MODE_READ_ONLY)
+
+            var activeFile = rawFile
+            if (!password.isNullOrEmpty()) {
+                DocumentOpener.ensurePdfBox(appCtx)
+                val unlockedFile = File(appCtx.cacheDir, "offline_unlocked_${System.nanoTime()}.pdf")
+                try {
+                    PDDocument.load(rawFile, password).use { pd ->
+                        pd.isAllSecurityToBeRemoved = true
+                        pd.save(unlockedFile)
+                    }
+                } catch (_: InvalidPasswordException) {
+                    try { rawFile.delete() } catch (_: Exception) {}
+                    try { unlockedFile.delete() } catch (_: Exception) {}
+                    throw PdfPasswordRequiredException(wrongPassword = true)
+                } catch (e: Exception) {
+                    try { rawFile.delete() } catch (_: Exception) {}
+                    try { unlockedFile.delete() } catch (_: Exception) {}
+                    throw e
+                }
+                try { rawFile.delete() } catch (_: Exception) {}
+                activeFile = unlockedFile
+            }
+
+            val pfd = ParcelFileDescriptor.open(activeFile, ParcelFileDescriptor.MODE_READ_ONLY)
             val renderer = try {
                 PdfRenderer(pfd)
+            } catch (_: SecurityException) {
+                try { pfd.close() } catch (_: Exception) {}
+                try { activeFile.delete() } catch (_: Exception) {}
+                throw PdfPasswordRequiredException(wrongPassword = !password.isNullOrEmpty())
             } catch (e: Exception) {
                 try { pfd.close() } catch (_: Exception) {}
-                try { cacheFile.delete() } catch (_: Exception) {}
+                try { activeFile.delete() } catch (_: Exception) {}
                 throw e
             }
-            return PdfOfflineDocument(title, cacheFile, pfd, renderer)
+            return PdfOfflineDocument(appCtx, title, activeFile, pfd, renderer)
         }
     }
 }
@@ -250,11 +431,11 @@ class CbzOfflineDocument private constructor(
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         var sample = 1
         val target = targetWidthPx.coerceIn(180, 3200)
-        while (opts.outWidth / (sample * 2) >= target) {
-            sample *= 2
-        }
-        val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decOpts) ?: return null
+        while (opts.outWidth / (sample * 2) >= target) sample *= 2
+        val raw = BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        ) ?: return null
         val transformed = applyTransformations(raw, cropMargins, rotationDeg)
         if (transformed !== raw) raw.recycle()
         return transformed
@@ -374,6 +555,35 @@ class TextOfflineDocument private constructor(
         val transformed = applyTransformations(bmp, cropMargins, rotationDeg)
         if (transformed !== bmp) bmp.recycle()
         return transformed
+    }
+
+    override fun extractPageText(index: Int): String = pages.getOrNull(index) ?: ""
+
+    override fun getTableOfContents(): List<TocEntry> {
+        val out = ArrayList<TocEntry>()
+        val headingRe = Regex("^(#{1,4})\\s+(.+)$")
+        for ((idx, content) in pages.withIndex()) {
+            for (line in content.split("\n")) {
+                val m = headingRe.matchEntire(line.trim())
+                if (m != null) {
+                    val level = (m.groupValues[1].length - 1).coerceIn(0, 3)
+                    out.add(TocEntry(m.groupValues[2].trim(), idx, level))
+                }
+            }
+        }
+        return out
+    }
+
+    override fun searchText(query: String, maxHits: Int): List<SearchHit> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val hits = ArrayList<SearchHit>()
+        for ((idx, content) in pages.withIndex()) {
+            if (hits.size >= maxHits) break
+            val pair = buildSnippet(content, q)
+            if (pair != null) hits.add(SearchHit(idx, pair.first, pair.second))
+        }
+        return hits
     }
 
     override fun close() {}

@@ -2,6 +2,8 @@
 package com.tempura446.zpdf
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -14,7 +16,11 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
@@ -22,10 +28,12 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -209,7 +217,12 @@ class OfflinePdfActivity : AppCompatActivity() {
         titleCol.addView(formatBadgeView)
         titleCol.addView(titleView)
 
+        val searchBtn = makeIconPill("🔍") { showSearchSheet() }
         val gridBtn = makeIconPill("▦") { showThumbnailGridSheet() }
+        gridBtn.setOnLongClickListener {
+            showTocSheet()
+            true
+        }
         starBtn = makeIconPill("☆") { toggleBookmark() }
         starBtn.setOnLongClickListener {
             showBookmarksDialog()
@@ -219,6 +232,7 @@ class OfflinePdfActivity : AppCompatActivity() {
 
         topBar.addView(backBtn)
         topBar.addView(titleCol)
+        topBar.addView(searchBtn)
         topBar.addView(gridBtn)
         topBar.addView(starBtn)
         topBar.addView(settingsBtn)
@@ -327,16 +341,16 @@ class OfflinePdfActivity : AppCompatActivity() {
     private fun posPrefs() = getSharedPreferences("zpdf_offline_pos", MODE_PRIVATE)
     private fun bookmarkPrefs() = getSharedPreferences("zpdf_offline_bookmarks", MODE_PRIVATE)
 
-    private fun openDocumentUri(uri: Uri) {
+    private fun openDocumentUri(uri: Uri, password: String? = null) {
         currentDocUri = uri
         currentDocKey = uri.toString()
         val displayName = DocumentOpener.queryDisplayName(this, uri)
         titleView.text = displayName
-        pageLabel.text = "Opening…"
+        pageLabel.text = if (password != null) "Unlocking…" else "Opening…"
 
         renderExecutor.execute {
             try {
-                val opened = DocumentOpener.open(this, uri)
+                val opened = DocumentOpener.open(this, uri, password)
                 val savedPage = posPrefs().getInt(uri.toString(), 0)
                 val startIdx = savedPage.coerceIn(0, max(0, opened.pageCount - 1))
 
@@ -371,11 +385,15 @@ class OfflinePdfActivity : AppCompatActivity() {
                     titleView.text = opened.title
                     formatBadgeView.text = opened.formatBadge
                     pageSeek.max = max(0, pageCount - 1)
-                    // Default CBZ to Manga RTL if user hasn't explicitly overridden? Keep user preference!
                     verticalAdapter = VerticalPageAdapter()
                     verticalRecycler.adapter = verticalAdapter
                     applyReadingModeUi()
                     goToPage(startIdx)
+                }
+            } catch (pw: PdfPasswordRequiredException) {
+                runOnUiThread {
+                    pageLabel.text = "Password required"
+                    promptPdfPassword(uri, pw.wrongPassword)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -384,6 +402,33 @@ class OfflinePdfActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun promptPdfPassword(uri: Uri, wrongPassword: Boolean) {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            hint = "Enter PDF password"
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (wrongPassword) "Incorrect Password" else "Password-Protected PDF")
+            .setMessage(
+                if (wrongPassword) "That password didn't unlock this PDF. Please try again:"
+                else "Enter the password to unlock and read this PDF 100% offline:"
+            )
+            .setView(input)
+            .setCancelable(false)
+            .setPositiveButton("Unlock") { _, _ ->
+                val entered = input.text.toString()
+                if (entered.isNotEmpty()) {
+                    openDocumentUri(uri, entered)
+                } else {
+                    promptPdfPassword(uri, wrongPassword = true)
+                }
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                if (document == null) finish()
+            }
+            .show()
     }
 
     private fun goToPage(targetIndex: Int) {
@@ -613,24 +658,359 @@ class OfflinePdfActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { setMargins(0, 0, 0, dp(8)) }
         }
-        actionsRow.addView(toggleChip("▦ Pages", false) {
+        actionsRow.addView(toggleChip("🔍 Search", false) {
             sheet.dismiss()
-            showThumbnailGridSheet()
+            showSearchSheet()
         })
-        actionsRow.addView(toggleChip("★ Bookmarks", false) {
+        actionsRow.addView(toggleChip("☰ Contents", false) {
             sheet.dismiss()
-            showBookmarksDialog()
+            showTocSheet()
         })
-        actionsRow.addView(toggleChip("↗ Share", false) {
+        actionsRow.addView(toggleChip("T Copy Text", false) {
             sheet.dismiss()
-            shareCurrentDocument()
+            showPageTextSheet()
         })
         container.addView(actionsRow)
 
+        val actionsRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        actionsRow2.addView(toggleChip("▦ Pages", false) {
+            sheet.dismiss()
+            showThumbnailGridSheet()
+        })
+        actionsRow2.addView(toggleChip("★ Bookmarks", false) {
+            sheet.dismiss()
+            showBookmarksDialog()
+        })
+        actionsRow2.addView(toggleChip("↗ Share", false) {
+            sheet.dismiss()
+            shareCurrentDocument()
+        })
+        container.addView(actionsRow2)
+
         sheet.setContentView(container)
         sheet.show()
+    }
+
+    private fun showSearchSheet() {
+        val doc = synchronized(docLock) { document } ?: return
+        val sheet = BottomSheetDialog(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#161B22"))
+            setPadding(dp(16), dp(14), dp(16), dp(18))
+        }
+        container.addView(TextView(this).apply {
+            text = "Search Document"
+            setTextColor(Color.WHITE)
+            textSize = 16.5f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(10)) }
+        }
+        val input = EditText(this).apply {
+            hint = "Find words or phrases…"
+            setHintTextColor(Color.parseColor("#6B7280"))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            background = pillBg("#0E1117", dp(10).toFloat(), strokeColor = "#2E3646")
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, dp(8), 0)
+            }
+        }
+        val goBtn = TextView(this).apply {
+            text = "Search"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = pillBg("#EA4335", dp(10).toFloat())
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+        }
+        bar.addView(input)
+        bar.addView(goBtn)
+        container.addView(bar)
+
+        val statusView = TextView(this).apply {
+            text = "100% offline full-text search"
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setPadding(0, 0, 0, dp(8))
+        }
+        container.addView(statusView)
+
+        val resultsList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.45f).toInt()
+            )
+            addView(resultsList)
+        }
+        container.addView(scroll)
+
+        fun runSearch() {
+            val q = input.text.toString().trim()
+            if (q.isEmpty()) return
+            statusView.text = "Searching $pageCount pages…"
+            resultsList.removeAllViews()
+            renderExecutor.execute {
+                val hits = try {
+                    doc.searchText(q, maxHits = 80)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                runOnUiThread {
+                    if (!sheet.isShowing) return@runOnUiThread
+                    val totalMatches = hits.sumOf { it.matchCount }
+                    statusView.text = if (hits.isEmpty()) {
+                        "No matches found for \"$q\"."
+                    } else {
+                        "$totalMatches match(es) across ${hits.size} page(s)"
+                    }
+                    resultsList.removeAllViews()
+                    for (hit in hits) {
+                        val card = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            background = pillBg("#1E2532", dp(10).toFloat(), strokeColor = "#2B3344")
+                            setPadding(dp(12), dp(10), dp(12), dp(10))
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { setMargins(0, dp(4), 0, dp(4)) }
+                            setOnClickListener {
+                                sheet.dismiss()
+                                goToPage(hit.pageIndex)
+                            }
+                        }
+                        card.addView(TextView(this).apply {
+                            text = "Page ${hit.pageIndex + 1}  ·  ${hit.matchCount} match${if (hit.matchCount == 1) "" else "es"}"
+                            textSize = 12f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(Color.parseColor("#F87171"))
+                        })
+                        val span = SpannableString(hit.snippet)
+                        val lower = hit.snippet.lowercase()
+                        val ql = q.lowercase()
+                        var p = lower.indexOf(ql)
+                        while (p >= 0) {
+                            span.setSpan(
+                                BackgroundColorSpan(Color.parseColor("#854D0E")),
+                                p, p + ql.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                            span.setSpan(
+                                ForegroundColorSpan(Color.WHITE),
+                                p, p + ql.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                            p = lower.indexOf(ql, p + ql.length)
+                        }
+                        card.addView(TextView(this).apply {
+                            text = span
+                            textSize = 13f
+                            setTextColor(Color.parseColor("#E5E7EB"))
+                            setPadding(0, dp(4), 0, 0)
+                        })
+                        resultsList.addView(card)
+                    }
+                }
+            }
+        }
+
+        goBtn.setOnClickListener { runSearch() }
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                runSearch()
+                true
+            } else false
+        }
+
+        sheet.setContentView(container)
+        sheet.show()
+    }
+
+    private fun showTocSheet() {
+        val doc = synchronized(docLock) { document } ?: return
+        val sheet = BottomSheetDialog(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#161B22"))
+            setPadding(dp(16), dp(14), dp(16), dp(18))
+        }
+        container.addView(TextView(this).apply {
+            text = "Table of Contents"
+            setTextColor(Color.WHITE)
+            textSize = 16.5f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(10))
+        })
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val loading = TextView(this).apply {
+            text = "Loading outline…"
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        listBox.addView(loading)
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.52f).toInt()
+            )
+            addView(listBox)
+        }
+        container.addView(scroll)
+        sheet.setContentView(container)
+        sheet.show()
+
+        renderExecutor.execute {
+            val entries = try {
+                doc.getTableOfContents()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (!sheet.isShowing) return@runOnUiThread
+                listBox.removeAllViews()
+                if (entries.isEmpty()) {
+                    listBox.addView(TextView(this).apply {
+                        text = "This document has no embedded Table of Contents. Use ▦ Pages or 🔍 Search to navigate."
+                        textSize = 13.5f
+                        setTextColor(Color.parseColor("#9CA3AF"))
+                        setPadding(0, dp(10), 0, dp(10))
+                    })
+                    return@runOnUiThread
+                }
+                for (entry in entries) {
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = pillBg("#1E2532", dp(10).toFloat())
+                        setPadding(dp(12 + entry.level * 14), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { setMargins(0, dp(3), 0, dp(3)) }
+                        setOnClickListener {
+                            sheet.dismiss()
+                            goToPage(entry.pageIndex)
+                        }
+                    }
+                    row.addView(TextView(this).apply {
+                        text = entry.title
+                        textSize = if (entry.level == 0) 14f else 13f
+                        setTypeface(null, if (entry.level == 0) Typeface.BOLD else Typeface.NORMAL)
+                        setTextColor(if (entry.level == 0) Color.WHITE else Color.parseColor("#CBD5E1"))
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    row.addView(TextView(this).apply {
+                        text = "p.${entry.pageIndex + 1}"
+                        textSize = 12f
+                        setTextColor(Color.parseColor("#F87171"))
+                        setPadding(dp(8), 0, 0, 0)
+                    })
+                    listBox.addView(row)
+                }
+            }
+        }
+    }
+
+    private fun showPageTextSheet() {
+        val doc = synchronized(docLock) { document } ?: return
+        val curPage = pageIndex
+        val sheet = BottomSheetDialog(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#161B22"))
+            setPadding(dp(16), dp(14), dp(16), dp(18))
+        }
+        val hdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        hdr.addView(TextView(this).apply {
+            text = "Page ${curPage + 1} Text"
+            setTextColor(Color.WHITE)
+            textSize = 16.5f
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        var extracted = ""
+        val copyBtn = makeMiniPill("Copy All") {
+            if (extracted.isNotBlank()) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("ZPDF Page ${curPage + 1}", extracted))
+                Toast.makeText(this, "Copied page ${curPage + 1} text", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val shareBtn = makeMiniPill("Share") {
+            if (extracted.isNotBlank()) {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, extracted)
+                }
+                startActivity(Intent.createChooser(send, "Share Page Text"))
+            }
+        }
+        hdr.addView(copyBtn)
+        hdr.addView(shareBtn)
+        container.addView(hdr)
+
+        val textView = TextView(this).apply {
+            text = "Extracting text…"
+            textSize = 14f
+            setTextColor(Color.parseColor("#E5E7EB"))
+            setTextIsSelectable(true)
+            setLineSpacing(4f, 1.25f)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = pillBg("#0E1117", dp(12).toFloat(), strokeColor = "#262D3A")
+        }
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.52f).toInt()
+            )
+            addView(textView)
+        }
+        container.addView(scroll)
+        sheet.setContentView(container)
+        sheet.show()
+
+        renderExecutor.execute {
+            val txt = try {
+                doc.extractPageText(curPage)
+            } catch (_: Exception) {
+                ""
+            }
+            runOnUiThread {
+                if (!sheet.isShowing) return@runOnUiThread
+                extracted = txt
+                textView.text = txt.ifBlank {
+                    "(No embedded text found on this page — it may be a scanned image.)"
+                }
+            }
+        }
     }
 
     private fun showThumbnailGridSheet() {
