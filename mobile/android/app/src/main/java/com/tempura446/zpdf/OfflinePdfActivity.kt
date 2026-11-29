@@ -154,7 +154,7 @@ class OfflinePdfActivity : AppCompatActivity() {
         applyKeepScreenOn()
 
         rootFrame = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0E1117"))
+            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
         }
 
         // 1. Continuous Vertical Scroll Surface
@@ -165,7 +165,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             layoutManager = verticalLayoutManager
-            setBackgroundColor(Color.parseColor("#0E1117"))
+            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
             setHasFixedSize(false)
             itemAnimator = null
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -191,7 +191,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.parseColor("#0E1117"))
+            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
             onSwipePage = { delta ->
                 val step = if (readingMode == MODE_MANGA_RTL) -delta else delta
                 goToPage(pageIndex + step)
@@ -1107,9 +1107,9 @@ class OfflinePdfActivity : AppCompatActivity() {
                 listBox.removeAllViews()
                 if (entries.isEmpty()) {
                     listBox.addView(TextView(this).apply {
-                        text = "This document has no embedded Table of Contents. Use ▦ Pages or 🔍 Search to navigate."
+                        text = "This document has no embedded Table of Contents. Use Pages or Search to navigate."
                         textSize = 13.5f
-                        setTextColor(Color.parseColor("#9CA3AF"))
+                        setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
                         setPadding(0, dp(10), 0, dp(10))
                     })
                     return@runOnUiThread
@@ -1312,7 +1312,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     private fun showBookmarksDialog() {
         val pages = getBookmarks().mapNotNull { it.toIntOrNull() }.sorted()
         if (pages.isEmpty()) {
-            Toast.makeText(this, "No bookmarks yet — tap ☆ to save a page.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No bookmarks yet — tap the star icon to save a page.", Toast.LENGTH_SHORT).show()
             return
         }
         val labels = pages.map { "Page ${it + 1}" }.toTypedArray()

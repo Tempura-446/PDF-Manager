@@ -31,6 +31,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -50,7 +51,7 @@ import java.util.concurrent.Executors
 import kotlin.math.max
 
 /**
- * ZPDF Android — Native Material 3 Home & Bookshelf + Offline PDF Tools + Seamless Desktop LAN Companion.
+ * ZPDF Android — Native Material 3 Home & Bookshelf + Offline PDF Tools + In-App Updater + Desktop LAN Companion.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -60,11 +61,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var lanStatusPill: TextView
     private lateinit var lanBanner: TextView
+    private lateinit var updateBanner: LinearLayout
     private lateinit var searchInput: EditText
     private lateinit var chipsRow: LinearLayout
     private lateinit var recentsRecycler: RecyclerView
     private lateinit var emptyStateCard: LinearLayout
     private lateinit var openFab: TextView
+    private var latestUpdateInfo: UpdateInfo? = null
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -308,10 +311,33 @@ class MainActivity : AppCompatActivity() {
                 true
             }
         }
+        val settingsBtn = UiTokens.iconButton(
+            this,
+            iconRes = R.drawable.ic_zpdf_settings,
+            contentDesc = "App Settings, Updates and About",
+            fillHex = UiTokens.SURFACE_CARD,
+            sizeDp = 44,
+            iconPaddingDp = 10,
+        ) { showAppSettingsSheet() }
+
         header.addView(logoBadge)
         header.addView(headerTitles)
         header.addView(toolsPill)
         header.addView(lanStatusPill)
+        header.addView(settingsBtn)
+
+        // Update Available Banner (hidden unless newer APK found on ZPDF-releases)
+        updateBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_CARD, 12, UiTokens.ACCENT_GREEN)
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(16), 0, dp(16), dp(8)) }
+        }
 
         // Subtle status banner (hidden unless connecting or error)
         lanBanner = TextView(this).apply {
@@ -431,13 +457,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         homeContainer.addView(header)
+        homeContainer.addView(updateBanner)
         homeContainer.addView(lanBanner)
         homeContainer.addView(searchInput)
         homeContainer.addView(chipsRow)
         homeContainer.addView(emptyStateCard)
         homeContainer.addView(recentsRecycler)
 
-        // Extended FAB ("Open File") — 56dp height, tactile RippleDrawable
+        // Extended FAB ("Open File") — 52dp height, tactile RippleDrawable
         openFab = TextView(this).apply {
             text = "+  Open File"
             textSize = 15f
@@ -464,29 +491,30 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             visibility = View.GONE
-            setBackgroundColor(Color.parseColor("#0E1117"))
+            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
         }
         webView = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.parseColor("#0E1117"))
+            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
         }
         setupWebView()
-        val backHomeChip = TextView(this).apply {
-            text = "← Library"
-            textSize = 12.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = pillBg("#CC161B22", dp(16).toFloat(), strokeColor = "#374151")
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+        val backHomeChip = UiTokens.iconTextPill(
+            this,
+            iconRes = R.drawable.ic_zpdf_back,
+            label = "Library",
+            fillHex = UiTokens.SURFACE_FLOATING,
+            textHex = UiTokens.TEXT_PRIMARY,
+            strokeHex = UiTokens.BORDER_STRONG,
+            minHeightDp = 44,
+        ) { showHomeScreen(null) }.apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.START
             ).apply { setMargins(dp(12), 0, 0, dp(16)) }
-            setOnClickListener { showHomeScreen(null) }
         }
         companionContainer.addView(webView)
         companionContainer.addView(backHomeChip)
@@ -519,6 +547,11 @@ class MainActivity : AppCompatActivity() {
         if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
             OfflinePdfActivity.launch(this, intent.data)
             return
+        }
+
+        // Quiet background update check (24h cooldown, non-blocking, zero telemetry)
+        if (UpdateChecker.shouldAutoCheckNow(this)) {
+            checkUpdatesAsync(showToastIfUpToDate = false)
         }
     }
 
@@ -733,11 +766,11 @@ class MainActivity : AppCompatActivity() {
         val sheet = BottomSheetDialog(this)
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#161B22"))
+            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
             setPadding(dp(20), dp(16), dp(20), dp(24))
         }
         container.addView(View(this).apply {
-            background = pillBg("#374151", dp(3).toFloat())
+            background = UiTokens.shapeBg(this@MainActivity, UiTokens.BORDER_STRONG, 3)
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setMargins(0, 0, 0, dp(14))
@@ -747,21 +780,22 @@ class MainActivity : AppCompatActivity() {
             text = "Offline PDF Tools"
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
             setPadding(0, 0, 0, dp(4))
         })
         container.addView(TextView(this).apply {
             text = "100% on-device — zero uploads, works in Airplane Mode."
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#9CA3AF"))
+            textSize = 13f
+            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
             setPadding(0, 0, 0, dp(14))
         })
 
-        fun addToolCard(title: String, subtitle: String, accentHex: String, onClick: () -> Unit) {
+        fun addToolCard(iconRes: Int, title: String, subtitle: String, accentHex: String, onClick: () -> Unit) {
             val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = pillBg("#1E2532", dp(14).toFloat(), strokeColor = "#2B3344")
-                setPadding(dp(16), dp(13), dp(16), dp(13))
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 14, UiTokens.BORDER_SUBTLE)
+                setPadding(dp(14), dp(14), dp(14), dp(14))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -771,52 +805,445 @@ class MainActivity : AppCompatActivity() {
                     onClick()
                 }
             }
-            card.addView(TextView(this).apply {
+            card.addView(ImageView(this).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(UiTokens.color(accentHex))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { setMargins(0, 0, dp(14), 0) }
+            })
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(TextView(this).apply {
                 text = title
                 textSize = 15f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor(accentHex))
+                setTextColor(UiTokens.color(accentHex))
             })
-            card.addView(TextView(this).apply {
+            col.addView(TextView(this).apply {
                 text = subtitle
                 textSize = 12.5f
-                setTextColor(Color.parseColor("#CBD5E1"))
-                setPadding(0, dp(3), 0, 0)
+                setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                setPadding(0, dp(2), 0, 0)
             })
+            card.addView(col)
             container.addView(card)
         }
 
         addToolCard(
+            R.drawable.ic_zpdf_camera,
             "Camera Scan to PDF",
             "Snap multi-page documents with auto-contrast boost",
-            "#F87171"
+            UiTokens.BRAND_SOFT
         ) {
             scannedPhotoUris.clear()
             launchCameraScanPage()
         }
         addToolCard(
+            R.drawable.ic_zpdf_grid,
             "Photos to PDF",
             "Combine multiple gallery images into a single PDF",
-            "#60A5FA"
+            UiTokens.ACCENT_BLUE
         ) {
             pickImagesLauncher.launch("image/*")
         }
         addToolCard(
+            R.drawable.ic_zpdf_tools,
             "Merge PDFs",
             "Combine 2 or more PDF files into one document",
-            "#34D399"
+            UiTokens.ACCENT_GREEN
         ) {
             pickMergePdfsLauncher.launch(arrayOf("application/pdf"))
         }
         addToolCard(
+            R.drawable.ic_zpdf_edit,
             "Split / Extract Pages",
             "Extract specific pages (e.g. 1-3, 5) into a new PDF",
-            "#FBBF24"
+            UiTokens.ACCENT_AMBER
         ) {
             pickSplitPdfLauncher.launch(arrayOf("application/pdf"))
         }
 
         sheet.setContentView(container)
+        sheet.show()
+    }
+
+    private fun checkUpdatesAsync(showToastIfUpToDate: Boolean, onDone: ((UpdateInfo?) -> Unit)? = null) {
+        bgExecutor.execute {
+            val info = UpdateChecker.checkLatest(this)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                latestUpdateInfo = info
+                renderUpdateBanner(info)
+                onDone?.invoke(info)
+                if (showToastIfUpToDate) {
+                    when {
+                        info == null -> Toast.makeText(
+                            this,
+                            "Unable to check updates (offline or GitHub unreachable).",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        info.isUpdateAvailable -> Toast.makeText(
+                            this,
+                            "Update available: ZPDF v${info.latestVersion}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        else -> Toast.makeText(
+                            this,
+                            "You are on the latest version (v${info.currentVersion}).",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderUpdateBanner(info: UpdateInfo?) {
+        updateBanner.removeAllViews()
+        if (info == null || !info.isUpdateAvailable || UpdateChecker.isDismissed(this, info.latestVersion)) {
+            updateBanner.visibility = View.GONE
+            return
+        }
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        textCol.addView(TextView(this).apply {
+            text = "Update available: v${info.latestVersion}"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
+        })
+        textCol.addView(TextView(this).apply {
+            text = "Installed v${info.currentVersion} · Tap to download APK"
+            textSize = 12f
+            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+        })
+        val dlBtn = TextView(this).apply {
+            text = "Update"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(40)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 10)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener { openExternalUrl(info.apkDownloadUrl ?: info.releasePageUrl) }
+        }
+        val dismissBtn = TextView(this).apply {
+            text = "Later"
+            textSize = 12.5f
+            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+            gravity = Gravity.CENTER
+            minimumHeight = dp(40)
+            setPadding(dp(10), dp(8), dp(6), dp(8))
+            setOnClickListener {
+                UpdateChecker.dismissVersion(this@MainActivity, info.latestVersion)
+                updateBanner.visibility = View.GONE
+            }
+        }
+        updateBanner.addView(textCol)
+        updateBanner.addView(dlBtn)
+        updateBanner.addView(dismissBtn)
+        updateBanner.visibility = View.VISIBLE
+    }
+
+    private fun openExternalUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Cannot open link: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showAppSettingsSheet() {
+        val sheet = BottomSheetDialog(this)
+        val scroll = ScrollView(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
+            setPadding(dp(20), dp(16), dp(20), dp(28))
+        }
+        container.addView(View(this).apply {
+            background = UiTokens.shapeBg(this@MainActivity, UiTokens.BORDER_STRONG, 3)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setMargins(0, 0, 0, dp(14))
+            }
+        })
+        container.addView(TextView(this).apply {
+            text = "App Settings & Updates"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setPadding(0, 0, 0, dp(14))
+        })
+
+        fun secHdr(label: String): TextView = TextView(this).apply {
+            text = label
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+            setPadding(0, dp(10), 0, dp(8))
+        }
+
+        // 1. Version & Software Updates Card
+        container.addView(secHdr("Software Updates"))
+        val curVer = UpdateChecker.currentVersionName(this)
+        val updateCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 14, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        val verTitle = TextView(this).apply {
+            text = "ZPDF Android v$curVer"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+        }
+        val verStatus = TextView(this).apply {
+            val info = latestUpdateInfo
+            text = when {
+                info != null && info.isUpdateAvailable -> "Update available: v${info.latestVersion}"
+                info != null -> "Up to date (latest: v${info.latestVersion})"
+                else -> "Checks GitHub Releases (ZPDF-releases) with zero telemetry."
+            }
+            textSize = 12.5f
+            setTextColor(
+                UiTokens.color(
+                    if (latestUpdateInfo?.isUpdateAvailable == true) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY
+                )
+            )
+            setPadding(0, dp(4), 0, dp(12))
+        }
+        val updateBtnsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val checkBtn = TextView(this).apply {
+            text = "Check for Updates"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 10)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, dp(8), 0)
+            }
+            setOnClickListener {
+                verStatus.text = "Checking GitHub Releases…"
+                checkUpdatesAsync(showToastIfUpToDate = true) { info ->
+                    if (!sheet.isShowing) return@checkUpdatesAsync
+                    verStatus.text = when {
+                        info == null -> "Offline or unreachable — try again when connected."
+                        info.isUpdateAvailable -> "Update available: v${info.latestVersion} — tap Releases / Download!"
+                        else -> "Up to date (v${info.currentVersion})."
+                    }
+                }
+            }
+        }
+        val releasesBtn = TextView(this).apply {
+            text = if (latestUpdateInfo?.isUpdateAvailable == true) "Download APK" else "Releases"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_CARD, 10, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                val target = latestUpdateInfo?.takeIf { it.isUpdateAvailable }?.let {
+                    it.apkDownloadUrl ?: it.releasePageUrl
+                } ?: UpdateChecker.RELEASES_WEB_URL
+                openExternalUrl(target)
+            }
+        }
+        updateBtnsRow.addView(checkBtn)
+        updateBtnsRow.addView(releasesBtn)
+        updateCard.addView(verTitle)
+        updateCard.addView(verStatus)
+        updateCard.addView(updateBtnsRow)
+        container.addView(updateCard)
+
+        // Auto-check toggle
+        val autoCheckToggle = TextView(this).apply {
+            var enabled = UpdateChecker.isAutoCheckEnabled(this@MainActivity)
+            fun sync() {
+                text = if (enabled) "Auto-check for updates daily: ON" else "Auto-check for updates daily: OFF"
+                setTextColor(UiTokens.color(if (enabled) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY))
+            }
+            sync()
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(46)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(8), 0, dp(6)) }
+            setOnClickListener {
+                enabled = !enabled
+                UpdateChecker.setAutoCheckEnabled(this@MainActivity, enabled)
+                sync()
+            }
+        }
+        container.addView(autoCheckToggle)
+
+        // 2. Default Reader Preferences
+        container.addView(secHdr("Default Reader Preferences"))
+        val rPrefs = getSharedPreferences("zpdf_reader_prefs", MODE_PRIVATE)
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val curMode = rPrefs.getInt("reading_mode", OfflinePdfActivity.MODE_VERTICAL)
+        for ((lbl, mVal) in listOf(
+            "Vertical" to OfflinePdfActivity.MODE_VERTICAL,
+            "Page Flip" to OfflinePdfActivity.MODE_FLIP_LTR,
+            "Manga RTL" to OfflinePdfActivity.MODE_MANGA_RTL,
+        )) {
+            val active = (curMode == mVal)
+            modeRow.addView(TextView(this).apply {
+                text = lbl
+                textSize = 13f
+                gravity = Gravity.CENTER
+                minimumHeight = dp(44)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (active) Color.WHITE else UiTokens.color(UiTokens.TEXT_SECONDARY))
+                background = UiTokens.rippleBg(
+                    this@MainActivity,
+                    if (active) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_ELEVATED,
+                    10,
+                    strokeHex = if (active) null else UiTokens.BORDER_SUBTLE
+                )
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+                setOnClickListener {
+                    rPrefs.edit().putInt("reading_mode", mVal).apply()
+                    sheet.dismiss()
+                    showAppSettingsSheet()
+                }
+            })
+        }
+        container.addView(modeRow)
+
+        val themeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(8), 0, dp(4)) }
+        }
+        val curTheme = rPrefs.getInt("theme_mode", OfflinePdfActivity.THEME_LIGHT)
+        for ((lbl, tVal) in listOf(
+            "Light" to OfflinePdfActivity.THEME_LIGHT,
+            "Sepia" to OfflinePdfActivity.THEME_SEPIA,
+            "Night" to OfflinePdfActivity.THEME_NIGHT,
+            "AMOLED" to OfflinePdfActivity.THEME_AMOLED,
+        )) {
+            val active = (curTheme == tVal)
+            themeRow.addView(TextView(this).apply {
+                text = lbl
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                minimumHeight = dp(44)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (active) Color.WHITE else UiTokens.color(UiTokens.TEXT_SECONDARY))
+                background = UiTokens.rippleBg(
+                    this@MainActivity,
+                    if (active) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_ELEVATED,
+                    10,
+                    strokeHex = if (active) null else UiTokens.BORDER_SUBTLE
+                )
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+                setOnClickListener {
+                    rPrefs.edit().putInt("theme_mode", tVal).apply()
+                    sheet.dismiss()
+                    showAppSettingsSheet()
+                }
+            })
+        }
+        container.addView(themeRow)
+
+        // 3. Desktop LAN Companion
+        container.addView(secHdr("Desktop LAN Companion"))
+        val savedLan = savedServerUrl() ?: "Not configured"
+        container.addView(TextView(this).apply {
+            text = "Server: $savedLan (tap to edit)"
+            textSize = 13f
+            setTextColor(UiTokens.color(UiTokens.ACCENT_BLUE))
+            minimumHeight = dp(46)
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener {
+                sheet.dismiss()
+                promptServerUrl()
+            }
+        })
+
+        // 4. Storage & Privacy
+        container.addView(secHdr("Storage & Cache"))
+        val cacheMb = String.format("%.1f MB", UpdateChecker.computeCacheBytes(this) / (1024.0 * 1024.0))
+        val storageRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        storageRow.addView(TextView(this).apply {
+            text = "Clear Cache ($cacheMb)"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, dp(8), 0)
+            }
+            setOnClickListener {
+                UpdateChecker.clearAppCache(this@MainActivity)
+                refreshLibrary()
+                Toast.makeText(this@MainActivity, "Cleared temporary cache & thumbnails.", Toast.LENGTH_SHORT).show()
+                sheet.dismiss()
+            }
+        })
+        storageRow.addView(TextView(this).apply {
+            text = "Clear Recents"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.BRAND_SOFT))
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Clear Recent Library?")
+                    .setMessage("This removes items from ZPDF's recent list (your actual files on storage are never deleted).")
+                    .setPositiveButton("Clear") { _, _ ->
+                        RecentDocsStore.clearAll(this@MainActivity)
+                        refreshLibrary()
+                        sheet.dismiss()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        })
+        container.addView(storageRow)
+
+        container.addView(TextView(this).apply {
+            text = "ZPDF is 100% offline-first, ad-free, and private. Your documents never leave your device."
+            textSize = 12f
+            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+        })
+
+        scroll.addView(container)
+        sheet.setContentView(scroll)
         sheet.show()
     }
 

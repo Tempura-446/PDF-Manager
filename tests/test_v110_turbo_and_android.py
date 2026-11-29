@@ -283,6 +283,12 @@ def test_v110_frontend_and_android_wiring():
     assert (res_dir / "values" / "themes.xml").is_file()
     assert (res_dir / "drawable" / "ic_launcher_background.xml").is_file()
     assert (android_dir / "java" / "com" / "tempura446" / "zpdf" / "UiTokens.kt").is_file()
+    updater_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "UpdateChecker.kt").read_text(encoding="utf-8")
+    assert "ZPDF-releases/releases/latest" in updater_kt
+    assert "isNewerVersion" in updater_kt
+    assert "clearAppCache" in updater_kt
+    assert "showAppSettingsSheet" in main_kt
+    assert "renderUpdateBanner" in main_kt
     for icon_name in (
         "ic_zpdf_back.xml",
         "ic_zpdf_search.xml",
