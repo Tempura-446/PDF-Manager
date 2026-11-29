@@ -234,6 +234,10 @@ def test_v110_frontend_and_android_wiring():
     manifest = (android_dir / "AndroidManifest.xml").read_text(encoding="utf-8")
 
     assert "PdfRenderer" in engine_kt
+    assert "PDFTextStripper" in engine_kt
+    assert "PdfPasswordRequiredException" in engine_kt
+    assert "getTableOfContents" in engine_kt
+    assert "searchText" in engine_kt
     assert "CbzOfflineDocument" in engine_kt
     assert "TextOfflineDocument" in engine_kt
     assert "PageBitmapCache" in engine_kt
@@ -246,6 +250,10 @@ def test_v110_frontend_and_android_wiring():
     assert "clampTranslation" in offline_kt
     assert "BottomSheetDialog" in offline_kt
     assert "GridLayoutManager" in offline_kt
+    assert "showSearchSheet" in offline_kt
+    assert "showTocSheet" in offline_kt
+    assert "showPageTextSheet" in offline_kt
+    assert "promptPdfPassword" in offline_kt
     assert "zpdf_offline_pos" in offline_kt
     assert "zpdf_offline_bookmarks" in offline_kt
     assert "SeekBar" in offline_kt

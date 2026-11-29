@@ -4,6 +4,18 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.6.0
+
+ZPDF Android 3.0 — 100% Offline Full-Text Search, Table of Contents Drawer, Password-Protected PDF Unlock & Copyable Page Text:
+
+- **Offline PDF Text, Outline & Decryption Engine (`DocumentEngine.kt`, `build.gradle.kts`).**
+  - Integrated lightweight `pdfbox-android` (pure JVM, zero native ABI bloat) with lazy on-demand loading so unencrypted PDFs still open instantaneously.
+  - Added **Password-Protected PDF Unlock** (`PdfPasswordRequiredException` → password prompt → offline decryption into ephemeral cache cleared on close).
+  - Added per-page cached **Full-Text Search** with context snippets & match counts (for both PDFs and Markdown/Text files) and nested **Table of Contents (Outline)** extraction (PDF bookmarks + Markdown `#` headings).
+- **Material 3 Search, TOC & Selectable Text Bottom Sheets (`OfflinePdfActivity.kt`).**
+  - Added **🔍 Search** button directly in the floating top bar with highlighted match snippets and 1-tap jump to page.
+  - Added **☰ Contents** nested chapter drawer (also accessible via long-press on `▦`) and **T Copy Text** sheet with selectable Unicode text, **Copy All**, and **Share Text**.
+
 ## 1.5.0
 
 ZPDF Android 2.0 — Material 3 Native Home & Bookshelf, Pro Offline Reader 3.0 & Offline Multi-Format Engine:
