@@ -244,6 +244,14 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
             return self._library_index_status()
         if path == "/api/tts/status":
             return self._tts_status()
+        if path == "/api/render/page":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            return self._turbo_render_page(
+                file_id=qs.get("id", [""])[0],
+                page=qs.get("page", ["1"])[0],
+                dpi=qs.get("dpi", ["144"])[0],
+                fmt=qs.get("fmt", ["webp"])[0],
+            )
         if path.startswith("/api/library/thumb/"):
             return self._library_thumb(path.split("/api/library/thumb/", 1)[1])
         if path == "/api/stamps":  # the stamps of your own (stamps.py)

@@ -693,6 +693,7 @@ export const ReaderRender = (Base) => class extends Base {
     this.closeFormMode();
     this.closeCheckOcr();
     if (this._ttsState?.playing) this._stopReadAloud();
+    if (this._turbo?.active) this.closeTurboMode();
     this.measureTool(null);
     this.uiManager = null;
     this.annotUndo = this.annotRedo = false;

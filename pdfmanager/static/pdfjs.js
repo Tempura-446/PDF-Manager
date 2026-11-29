@@ -16,6 +16,7 @@ export const DOC_OPTIONS = {
   cMapUrl: BASE + "cmaps/", cMapPacked: true,
   standardFontDataUrl: BASE + "standard_fonts/", wasmUrl: BASE + "wasm/", iccUrl: BASE + "iccs/",
   isEvalSupported: false,
+  enableHWA: true,
 };
 
 let loading = null;

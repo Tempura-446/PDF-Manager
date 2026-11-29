@@ -1024,6 +1024,39 @@ class ReaderRoutesMixin:
             },
         )
 
+    def _turbo_render_page(self, file_id="", page="1", dpi="144", fmt="webp"):
+        """Render a single PDF page natively in C++ via PDFium for huge/CAD PDFs."""
+        from pdfmanager import turborender
+
+        fid = str(file_id or "").strip()
+        opened_path = self.opened.get(fid) if (fid and self.opened is not None) else None
+        if opened_path is None or not opened_path.is_file():
+            return self._error(HTTPStatus.NOT_FOUND, "opened PDF not found")
+        try:
+            page_num = max(1, int(page or 1))
+        except (TypeError, ValueError):
+            page_num = 1
+        try:
+            dpi_val = max(72, min(300, int(dpi or 144)))
+        except (TypeError, ValueError):
+            dpi_val = 144
+        with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
+            src = _resolve_opened_pdf(opened_path, tmp)
+            raw, mime, w, h, total = turborender.render_page(
+                src, page_num, dpi=dpi_val, fmt=fmt,
+            )
+        return self._send(
+            HTTPStatus.OK,
+            raw,
+            mime,
+            {
+                "Cache-Control": "private, max-age=120",
+                "X-Pdfm-Page-Count": str(total),
+                "X-Pdfm-Width": str(w),
+                "X-Pdfm-Height": str(h),
+            },
+        )
+
     def _library_neighbors(self, body):
         from pdfmanager import bookshelf
 
