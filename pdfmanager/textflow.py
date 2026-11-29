@@ -406,11 +406,13 @@ class Flow:
         self._forms, self._index, self._hidden = None, {}, None
         self.edits = {}       # (layer, show op index) -> {show, els, shift, gone}: letters changed in place
         self.dropped = set()  # path starts
+        self.dropped_shows = set()  # show op indices dropped whole (including broken-encoding/unsure CMaps)
         self.orphans = []     # new words that couldn't be written in place: drawn after everything else
         self.reshaped = {}    # operator index -> new operands: an underline or highlight that follows its words
         self.retag = {}       # (layer, operator index) -> new operands: a tag's replacement text, changed with its line
         self.rises, self.moves = {}, {}  # show op index -> page dy; path start -> page dy
-        self.annots = []  # (box, dy)
+        self.shifts_xy = {}   # show op index -> (dx, dy) in page coords for cross-column cascade
+        self.annots = []  # (box, dx, dy) or (box, dy)
         self.moved_letters = {}  # pdfium letter index -> page dy
         self.flowed = False  # the page's text has been moved once (by one paragraph)
 
@@ -566,10 +568,11 @@ class Flow:
     def checkpoint(self):
         """The changes so far, to come back to with :meth:`rollback`."""
         return ({key: {"show": e["show"], "els": list(e["els"]), "shift": dict(e["shift"]), "gone": set(e["gone"])}
-                 for key, e in self.edits.items()}, set(self.dropped), dict(self.retag), dict(self.reshaped))
+                 for key, e in self.edits.items()}, set(self.dropped), set(self.dropped_shows),
+                dict(self.retag), dict(self.reshaped))
 
     def rollback(self, saved):
-        self.edits, self.dropped, self.retag, self.reshaped = saved
+        self.edits, self.dropped, self.dropped_shows, self.retag, self.reshaped = saved
 
     @staticmethod
     def _replacement(layer, sequence):
@@ -869,11 +872,20 @@ class Flow:
         saved = self.checkpoint()
         taken, origins = [], []
         for show in content.shows:
+            if show["i"] in self.dropped_shows:
+                continue
             marks = [(k, g) for k, g in enumerate(show["glyphs"]) if not g[2] and not self._is_gone(show, k)]
             ins = [(k, g) for k, g in marks if inside(g[0], g[1])]
             if not ins:
                 continue
             if not self._editable(show):
+                # Broken encoding / variable-width CMap: if every glyph in this show
+                # belongs to the paragraph being replaced, drop the whole show cleanly!
+                if len(ins) == len(marks):
+                    self.dropped_shows.add(show["i"])
+                    origins.extend((g[0], g[1]) for _, g in ins)
+                    taken.append(show)
+                    continue
                 self.rollback(saved)
                 return False  # the widths of its letters can't be read
             for k, g in ins:
@@ -889,7 +901,8 @@ class Flow:
             self.rollback(saved)
             return False
         for show in taken:
-            self._tidy_spaces(show)
+            if show["i"] not in self.dropped_shows:
+                self._tidy_spaces(show)
         # The boxes earlier changes drew over words in it go too, or the
         # lines moving up would be hidden under them.
         if taken:
@@ -904,6 +917,80 @@ class Flow:
     @staticmethod
     def _cover_like(path):
         return path["fill"] and not path["clip"] and 1 <= path["segments"] <= 6
+
+    @staticmethod
+    def _detect_column_strips(level, size):
+        """Detect column horizontal strips ``[(x0, x1), ...]`` while ignoring
+        full-width spanning banners, headlines, running headers, and footers.
+
+        Returns ``(strips, spanning_letter_ids)`` so callers can also skip
+        banner lines when locating the true top line of a column.
+        """
+        if not level:
+            return [], set()
+        page_x0 = min(L[1][0] for L in level)
+        page_x1 = max(L[1][2] for L in level)
+        page_w = max(page_x1 - page_x0, size * 4)
+        gutter_gap = max(size * 1.4, 8.0)
+
+        line_groups = _lines(level)
+        line_segments = []
+        multi_seg_count = 0
+        narrow_seg_count = 0
+        for line in line_groups:
+            segs = []
+            cur = [line[0]]
+            for prev, nxt_l in zip(line, line[1:]):
+                if nxt_l[1][0] - prev[1][2] >= gutter_gap:
+                    segs.append((min(L[1][0] for L in cur), max(L[1][2] for L in cur), cur))
+                    cur = [nxt_l]
+                else:
+                    cur.append(nxt_l)
+            segs.append((min(L[1][0] for L in cur), max(L[1][2] for L in cur), cur))
+            if len(segs) >= 2:
+                multi_seg_count += 1
+            elif segs[0][1] - segs[0][0] < page_w * 0.58:
+                narrow_seg_count += 1
+            line_segments.append(segs)
+
+        narrow_intervals = []
+        for segs in line_segments:
+            if len(segs) == 1 and (segs[0][1] - segs[0][0]) < page_w * 0.58:
+                narrow_intervals.append((segs[0][0], segs[0][1]))
+        narrow_strips = []
+        for a, b in sorted(narrow_intervals):
+            if narrow_strips and a <= narrow_strips[-1][1] + max(size * 0.95, 5.0):
+                narrow_strips[-1][1] = max(narrow_strips[-1][1], b)
+            else:
+                narrow_strips.append([a, b])
+
+        has_columns = (
+            multi_seg_count >= 2
+            or (multi_seg_count >= 1 and narrow_seg_count >= 2)
+            or len(narrow_strips) >= 2
+        )
+        spanning_ids = set()
+        body_intervals = []
+        for segs in line_segments:
+            if has_columns and len(segs) == 1 and (segs[0][1] - segs[0][0]) >= page_w * 0.62:
+                # Full-width headline / masthead / pull-quote / footer spanning across columns
+                spanning_ids.update(L[0] for L in segs[0][2])
+                continue
+            for a, b, _ in segs:
+                body_intervals.append((a, b))
+
+        if not body_intervals:
+            body_intervals = [(L[1][0], L[1][2]) for L in level]
+            spanning_ids.clear()
+
+        strips = []
+        merge_tol = max(size * 0.95, 5.0)
+        for a, b in sorted(body_intervals):
+            if strips and a <= strips[-1][1] + merge_tol:
+                strips[-1][1] = max(strips[-1][1], b)
+            else:
+                strips.append([a, b])
+        return strips, spanning_ids
 
     # -- the column below a paragraph -------------------------------------------------------
     def column(self, rows, lead):
@@ -934,25 +1021,21 @@ class Flow:
         """The column to the right of the one ``found`` is in, for a
         paragraph to run on into: what's in it, as :meth:`column` gives,
         with "top" (its first line's top), "baseline" (that line's) and
-        "x0", "x1" (its width); or None. Columns are the strips of the page
-        the letters cover, with empty gutters between them (a heading
-        across two columns makes them one: nothing runs on then)."""
+        "x0", "x1" (its width); or None. Handles full-width spanning
+        headlines, mastheads, and footers cleanly."""
         level = [L for L in self.letters if L[4]]
         if not level:
             return None
         size = statistics.median(L[3] for L in level)
-        strips = []
-        for a, b in sorted((L[1][0], L[1][2]) for L in level):
-            if strips and a <= strips[-1][1] + size:
-                strips[-1][1] = max(strips[-1][1], b)
-            else:
-                strips.append([a, b])
-        at = next((k for k, (a, b) in enumerate(strips) if a - 1 <= found["start"] <= b), None)
+        strips, spanning_ids = self._detect_column_strips(level, size)
+        at = next((k for k, (a, b) in enumerate(strips) if a - 1 <= found["start"] <= b + 1), None)
         if at is None or at + 1 >= len(strips):
             return None
         x0, x1 = strips[at + 1]
         gutter = strips[at + 2][0] if at + 2 < len(strips) else self.crop[2]
-        mine = [L for L in level if x0 - 0.5 < (L[1][0] + L[1][2]) / 2 < gutter]
+        mine = [L for L in level if L[0] not in spanning_ids and x0 - 0.5 < (L[1][0] + L[1][2]) / 2 < gutter]
+        if not mine:
+            return None
         first = _lines(mine)[0]
         top, baseline = max(L[1][3] for L in first), first[0][2][1]
         below = [L for L in self.letters if L[2][1] <= baseline + 0.01]  # with the other columns', to see what spans
@@ -1003,12 +1086,9 @@ class Flow:
                     "left": self.crop[0], "right": self.crop[2], "barrier": None,
                     "top": top, "baseline": top - lead * 0.8, "x0": col_left, "x1": col_right}
         size = statistics.median(L[3] for L in level)
-        strips = []
-        for a, b in sorted((L[1][0], L[1][2]) for L in level):
-            if strips and a <= strips[-1][1] + size:
-                strips[-1][1] = max(strips[-1][1], b)
-            else:
-                strips.append([a, b])
+        strips, spanning_ids = self._detect_column_strips(level, size)
+        if not strips:
+            return None
         # Pick the strip with the largest horizontal overlap with [col_left, col_right], else leftmost.
         best_idx = max(
             range(len(strips)),
@@ -1017,7 +1097,7 @@ class Flow:
         x0, x1 = strips[best_idx]
         gutter_l = strips[best_idx - 1][1] if best_idx > 0 else self.crop[0]
         gutter_r = strips[best_idx + 1][0] if best_idx + 1 < len(strips) else self.crop[2]
-        mine = [L for L in level if gutter_l < (L[1][0] + L[1][2]) / 2 < gutter_r]
+        mine = [L for L in level if L[0] not in spanning_ids and gutter_l < (L[1][0] + L[1][2]) / 2 < gutter_r]
         if not mine:
             return None
         first = _lines(mine)[0]
@@ -1128,9 +1208,50 @@ class Flow:
         self.flowed = True
         return True
 
+    def move_xy(self, lines, letters, dx, dy):
+        """Translate a subset of column lines horizontally and vertically by
+        ``(dx, dy)`` in page coordinates (used for multi-column cascade reflow)
+        while preserving their original fonts, glyphs, and kerning byte-for-byte."""
+        content = self.content
+        if not content or not lines:
+            return False
+        boxes = [_grow(b, NEAR) for b in lines]
+        shifts, origins = {}, []
+        for show in content.shows:
+            if show["i"] in self.dropped_shows:
+                continue
+            marks = [g for g in show["glyphs"] if not g[2]]
+            if not marks:
+                continue
+            first = next((k for k, b in enumerate(boxes) if b[0] <= marks[0][0] <= b[2]
+                          and b[1] <= marks[0][1] <= b[3]), None)
+            if first is None:
+                continue
+            b = lines[first]
+            size = show["fs"] * math.hypot(show["m"][2], show["m"][3]) or 1.0
+            if any(not (b[0] - NEAR <= g[0] <= b[2] + size and b[1] - NEAR <= g[1] <= b[3] + NEAR) for g in marks):
+                return False
+            if show["op"] not in (b"Tj", b"TJ") or _inv(show["ctm"]) is None:
+                return False
+            shifts[show["i"]] = (dx, dy)
+            origins += [(g[0], g[1]) for g in marks]
+        for letter in letters:
+            ox, oy = letter[2]
+            if not any(abs(ox - x) < NEAR and abs(oy - y) < NEAR for x, y in origins):
+                return False
+        for idx, (sdx, sdy) in shifts.items():
+            prev = self.shifts_xy.get(idx, (0.0, 0.0))
+            self.shifts_xy[idx] = (prev[0] + sdx, prev[1] + sdy)
+        for letter in letters:
+            self.moved_letters[letter[0]] = dy
+        self.annots += [(b, dx, dy) for b in lines]
+        self.flowed = True
+        return True
+
     # -- writing the changed drawing --------------------------------------------------------
     def changed(self):
-        return bool(self.edits or self.dropped or self.rises or self.moves or self.reshaped or self.retag)
+        return bool(self.edits or self.dropped or self.dropped_shows or self.rises
+                    or self.shifts_xy or self.moves or self.reshaped or self.retag)
 
     def pending(self):
         """The new runs to be written in place, for their fonts to be made ready."""
@@ -1208,7 +1329,20 @@ class Flow:
                     open_q = ends[i]
             edit = self.edits.get((id(layer), i))
             dy = self.rises.get(i) if top else None
-            if dy is not None:
+            shift_xy = self.shifts_xy.get(i) if top else None
+            if top and i in self.dropped_shows:
+                out += _blank(shows[i])
+            elif shift_xy is not None:
+                show = shows[i]
+                sdx, sdy = shift_xy
+                inv_ctm = _inv(show["ctm"])
+                old_tm = _mul(show["m"], inv_ctm)
+                new_tm = _mul(_mul(show["m"], (1, 0, 0, 1, sdx, sdy)), inv_ctm)
+                after_tm = _mul((1, 0, 0, 1, show["tx"], 0), old_tm)
+                out.append(([FloatObject(v) for v in new_tm], b"Tm"))
+                out += self._rebuilt(edit, names, 0.0, show["rise"]) if edit else [(operands, op)]
+                out.append(([FloatObject(v) for v in after_tm], b"Tm"))
+            elif dy is not None:
                 show = shows[i]
                 risen = show["rise"] + dy / show["m"][3]
                 out.append(([FloatObject(risen)], b"Ts"))
@@ -1335,15 +1469,16 @@ class Flow:
             if len(rect) != 4:
                 continue
             rect = (min(rect[0], rect[2]), min(rect[1], rect[3]), max(rect[0], rect[2]), max(rect[1], rect[3]))
-            dy = next((d for b, d in self.annots if _within(rect, _grow(b, COVER_PAD + 1))), None)
-            if dy is None:
+            hit = next((a for a in self.annots if _within(rect, _grow(a[0], COVER_PAD + 1))), None)
+            if hit is None:
                 continue
-            annot[NameObject("/Rect")] = ArrayObject([FloatObject(rect[0]), FloatObject(rect[1] + dy),
-                                                      FloatObject(rect[2]), FloatObject(rect[3] + dy)])
+            dx, dy = (hit[1], hit[2]) if len(hit) == 3 else (0.0, hit[1])
+            annot[NameObject("/Rect")] = ArrayObject([FloatObject(rect[0] + dx), FloatObject(rect[1] + dy),
+                                                      FloatObject(rect[2] + dx), FloatObject(rect[3] + dy)])
             quads = _nums(annot.get("/QuadPoints", [])) or []
             if quads:
                 annot[NameObject("/QuadPoints")] = ArrayObject(
-                    [FloatObject(v + dy if k % 2 else v) for k, v in enumerate(quads)])
+                    [FloatObject(v + (dy if k % 2 else dx)) for k, v in enumerate(quads)])
 
 
 class _FontNames:

@@ -713,6 +713,38 @@ def _restyle(style, opts):
 
 # ---- laying out the words -----------------------------------------------------------------
 
+_BROKEN_LIGATURES = str.maketrans({
+    "\uFB00": "ff",
+    "\uFB01": "fi",
+    "\uFB02": "fl",
+    "\uFB03": "ffi",
+    "\uFB04": "ffl",
+    "\uFB05": "st",
+    "\uFB06": "st",
+    "\u00A0": " ",
+    "\u2007": " ",
+    "\u202F": " ",
+    "\u200B": "",
+    "\u200C": "",
+    "\u200D": "",
+    "\uFEFF": "",
+    "\uFFFD": "",
+})
+
+
+def _repair_broken_text(text):
+    """Repair broken-encoding artifacts (compatibility ligatures, zero-width
+    garbage, U+FFFD replacement chars, and non-breaking spaces) so font
+    selection and reflow never drop glyphs or produce tofu boxes.
+
+    Returns ``(repaired_text, changed)``.
+    """
+    if not text:
+        return text, False
+    fixed = text.translate(_BROKEN_LIGATURES)
+    return fixed, fixed != text
+
+
 def _choose(page, style, text):
     """The font to write ``text`` with: (the document's own font or None,
     else a font name for reportlab), which kind it is and its name to show."""

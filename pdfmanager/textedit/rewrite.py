@@ -16,7 +16,7 @@ from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, Fl
 
 from pdfmanager import core, fonts
 from .extract import (
-    ALIGNS, BASE14_NAMES, FIT_LIMIT, INSTALLED, LOOKS, MARKUPS, MOVED, PAD, READER_FONTS, SAME, SIMILAR, STANDARD, _CORE, _Covers, _OwnFont, _Unsure, _across, _advance, _attr_look, _background, _box, _can_draw, _char_styles, _chars, _choose, _default_style, _down, _draws_space, _embedded, _face, _fit, _font_advance, _font_data, _font_handle, _has_letter, _is_embedded, _is_pdfa, _letters, _link_at, _look, _metrics, _names_of, _nearest_char, _nonspace, _old_words, _options, _origin, _own_font, _page_fonts, _parse, _place, _private, _raw, _restyle, _rows, _rows_with_marks, _rtl, _same_colour, _set_rises, _similar, _skip, _space_fonts, _spacing, _style, _take, _text_of, _unit, _widths,
+    ALIGNS, BASE14_NAMES, FIT_LIMIT, INSTALLED, LOOKS, MARKUPS, MOVED, PAD, READER_FONTS, SAME, SIMILAR, STANDARD, _CORE, _Covers, _OwnFont, _Unsure, _across, _advance, _attr_look, _background, _box, _can_draw, _char_styles, _chars, _choose, _default_style, _down, _draws_space, _embedded, _face, _fit, _font_advance, _font_data, _font_handle, _has_letter, _is_embedded, _is_pdfa, _letters, _link_at, _look, _metrics, _names_of, _nearest_char, _nonspace, _old_words, _options, _origin, _own_font, _page_fonts, _parse, _place, _private, _raw, _repair_broken_text, _restyle, _rows, _rows_with_marks, _rtl, _same_colour, _set_rises, _similar, _skip, _space_fonts, _spacing, _style, _take, _text_of, _unit, _widths,
 )
 from .reflow_ops import (
     _BIDI_MIRROR, _BULLET_RE, _KINSOKU_NO_END, _KINSOKU_NO_START, _alignment, _bidi_visual, _cjk_tokens, _detect_indent, _divisions, _free_span, _has_cjk, _is_cjk, _leading_unchanged, _para_spacing, _pieces_of, _split_seq, _strip_seq, _wrap, _wrap_cjk, _wrap_marked, _wrap_seq, _wrap_seq_marked,
@@ -440,6 +440,10 @@ class _Page:
     def line(self, rect, text, old, opts=None):
         """Change the words of one line."""
         opts = opts or {}
+        text, repaired = _repair_broken_text(text)
+        if repaired:
+            self.notes["encoding_repaired"] = True
+            self.written_text = text
         letters = _letters(self.textpage, self._one_line(_chars(self.textpage, rect), rect, old), self.cache,
                            self.hidden)
         if letters is None:  # nothing there (e.g. a scan): the box as drawn
@@ -602,6 +606,9 @@ class _Page:
             return self.line(rect, text, None, opts)
         _set_rises(rows)
         tc, word = _spacing(rows)
+        text, repaired = _repair_broken_text(text)
+        if repaired:
+            self.notes["encoding_repaired"] = True
         base = rows[0][0]["style"]
         if abs(base["angle"]) >= 1:
             everything = [L for row in rows for L in row]
@@ -973,9 +980,75 @@ class _Page:
         if obstacles:
             self.notes["wrapped_picture"] = True
         more, nxt = [], None  # lines that run on at the top of the next column
+        cascaded = False
         if flow and abs(grow) > 0.5:
             found = self.flow.column(rows, lead)
             fits = grow <= 0 or found["low"] - grow >= found["limit"] - 0.01
+            if not fits and found["lines"] and grow > 0:
+                # Non-last paragraph overflow: cascade the bottom lines of this column
+                # that would cross the bottom margin to the top of the next column,
+                # preserving their original fonts & glyphs byte-for-byte via Tm!
+                nxt_c = self.flow.next_column(found, lead)
+                if nxt_c is not None:
+                    stay_lines = [b for b in found["lines"] if b[1] - grow >= found["limit"] - 0.01]
+                    spill_lines = [b for b in found["lines"] if b[1] - grow < found["limit"] - 0.01]
+                    if spill_lines:
+                        spill_top = max(b[3] for b in spill_lines)
+                        spill_bot = min(b[1] for b in spill_lines)
+                        spill_left = min(b[0] for b in spill_lines)
+                        cascade_push = (spill_top - spill_bot) + lead_k
+                        if nxt_c["low"] - cascade_push >= nxt_c["limit"] - 0.01:
+                            spill_letters = [
+                                L for L in found["letters"]
+                                if any(b[1] - 1.0 <= L[2][1] <= b[3] + 1.0 for b in spill_lines)
+                            ]
+                            spill_ids = {L[0] for L in spill_letters}
+                            stay_letters = [L for L in found["letters"] if L[0] not in spill_ids]
+                            stay_rules = [
+                                r for r in found["rules"]
+                                if r["box"][1] - grow >= found["limit"] - 0.01
+                            ]
+                            stay_covers = [
+                                c for c in found["covers"]
+                                if c["box"][1] - grow >= found["limit"] - 0.01
+                            ]
+                            snap = (
+                                dict(self.flow.rises),
+                                dict(self.flow.moves),
+                                dict(self.flow.shifts_xy),
+                                dict(self.flow.moved_letters),
+                                list(self.flow.annots),
+                                self.flow.flowed,
+                            )
+                            ok_nxt = self.flow.move(nxt_c, -cascade_push)
+                            ok_spill = ok_nxt and self.flow.move_xy(
+                                spill_lines,
+                                spill_letters,
+                                nxt_c["x0"] - spill_left,
+                                nxt_c["top"] - spill_top,
+                            )
+                            stay_sub = {
+                                **found,
+                                "lines": stay_lines,
+                                "letters": stay_letters,
+                                "rules": stay_rules,
+                                "covers": stay_covers,
+                            }
+                            ok_stay = ok_spill and (not stay_lines or self.flow.move(stay_sub, -grow))
+                            if ok_stay:
+                                fits = True
+                                cascaded = True
+                                self.notes["cascaded"] = len(spill_lines)
+                                self.notes["moved"] = len(stay_lines) + len(nxt_c["lines"])
+                            else:
+                                (
+                                    self.flow.rises,
+                                    self.flow.moves,
+                                    self.flow.shifts_xy,
+                                    self.flow.moved_letters,
+                                    self.flow.annots,
+                                    self.flow.flowed,
+                                ) = snap
             if not fits and not found["lines"] and len(lines) > 1:
                 # The last paragraph of its column: what doesn't fit runs on
                 # into the next column, whose text moves down to make room.
@@ -1087,6 +1160,8 @@ class _Page:
                 style, (lines, width, tck, lead_k, drop, grow), _ = squeeze(found, style, (lines, width, tck, lead_k, drop, grow))
                 if style["size"] != was:
                     self.notes["size"] = round(style["size"], 2)
+            elif cascaded:
+                pass  # stay/spill/next-column moves already applied atomically above
             elif grow < 0 and not taken:
                 pass  # the old words are covered: what's below can't come up under the cover
             elif self.flow.move(found, -grow):
