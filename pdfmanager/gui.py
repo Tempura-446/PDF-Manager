@@ -536,6 +536,8 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 return self._ai_vlm_ocr(body)
             if path == "/api/text/rescue-ocr":
                 return self._text_rescue_ocr(body)
+            if path == "/api/convert/universal":
+                return self._open_universal_upload(body)
             if path == "/api/models/download":
                 from pdfmanager import models_manager
 
@@ -1140,8 +1142,14 @@ class DesktopApi:
 
         chosen = self._window.create_file_dialog(
             webview.FileDialog.OPEN, directory=str(Path.home()),
-            file_types=("PDF, E-Books & Comics (*.pdf;*.epub;*.cbz;*.cbr)", "PDF files (*.pdf)",
-                        "E-Books (*.epub)", "Comic / Manga archives (*.cbz;*.cbr)", "All files (*.*)"))
+            file_types=(
+                "All Supported Documents (*.pdf;*.docx;*.doc;*.xlsx;*.xls;*.pptx;*.ppt;*.odt;*.ods;*.odp;*.rtf;*.epub;*.fb2;*.cbz;*.cbr;*.md;*.txt;*.csv;*.tsv;*.json;*.html;*.htm;*.eml;*.dxf;*.dwg;*.tif;*.tiff;*.png;*.jpg;*.jpeg;*.webp)",
+                "PDF files (*.pdf)",
+                "Office & Text (*.docx;*.xlsx;*.pptx;*.odt;*.rtf;*.md;*.txt;*.csv;*.html;*.eml)",
+                "E-Books & Comics (*.epub;*.fb2;*.cbz;*.cbr)",
+                "CAD & Images (*.dxf;*.dwg;*.tif;*.tiff;*.png;*.jpg;*.jpeg;*.webp)",
+                "All files (*.*)",
+            ))
         if not chosen:
             return None
         path = Path(chosen if isinstance(chosen, str) else chosen[0])

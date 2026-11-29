@@ -11,8 +11,8 @@ android {
         applicationId = "com.tempura446.zpdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1300
-        versionName = "1.3.0"
+        versionCode = 1400
+        versionName = "1.4.0"
     }
 
     buildTypes {

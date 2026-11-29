@@ -1,0 +1,513 @@
+# Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
+"""Universal File Format Engine — convert 30+ document, e-book, office, data,
+email, CAD, and multi-page image formats into PDF on the fly with bounded LRU caching.
+
+Because every ZPDF feature (Reader, Turbo C++ Render, Kokoro-82M Read-Aloud,
+Study/Anki, Obsidian KB Bundle, Smart Redline, OCR, Translation, Annotations,
+Redaction, Signing, and Bookshelf FTS5/RAG) operates on PDFs, routing any
+supported file through :func:`to_pdf_bytes_cached` unlocks the entire studio
+for all 30+ formats 100% offline.
+"""
+from __future__ import annotations
+
+import collections
+import csv
+import email
+from email import policy as email_policy
+import html as html_mod
+import io
+import json
+import logging
+import re
+import tempfile
+import threading
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+_LOG = logging.getLogger("zpdf")
+
+NATIVE_PDF_EXTS = frozenset({".pdf"})
+EBOOK_COMIC_EXTS = frozenset({".cbz", ".cbr", ".epub", ".fb2"})
+OFFICE_EXTS = frozenset({
+    ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt",
+    ".odt", ".ods", ".odp", ".rtf",
+})
+TEXT_DATA_EXTS = frozenset({
+    ".txt", ".md", ".markdown", ".csv", ".tsv",
+    ".json", ".xml", ".yaml", ".yml", ".log",
+})
+WEB_MAIL_EXTS = frozenset({".html", ".htm", ".eml"})
+IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".gif"})
+MULTIPAGE_IMAGE_EXTS = frozenset({".tif", ".tiff"})
+CAD_EXTS = frozenset({".dxf", ".dwg"})
+
+CONVERTIBLE_EXTS = (
+    EBOOK_COMIC_EXTS | OFFICE_EXTS | TEXT_DATA_EXTS | WEB_MAIL_EXTS | IMAGE_EXTS | CAD_EXTS
+)
+ALL_OPEN_EXTS = NATIVE_PDF_EXTS | CONVERTIBLE_EXTS
+
+# Formats shown in Bookshelf folder scans (excludes loose single-frame screenshots like .png/.jpg)
+BOOKSHELF_EXTS = (
+    NATIVE_PDF_EXTS | EBOOK_COMIC_EXTS | OFFICE_EXTS | TEXT_DATA_EXTS
+    | WEB_MAIL_EXTS | MULTIPAGE_IMAGE_EXTS | CAD_EXTS
+)
+
+# Static filename map so CodeQL never sees user-controlled path segments in temp files.
+SAFE_INPUT_FILENAMES: dict[str, str] = {ext: f"input{ext}" for ext in sorted(ALL_OPEN_EXTS)}
+
+_CACHE_LOCK = threading.Lock()
+_CACHE: collections.OrderedDict[tuple, bytes] = collections.OrderedDict()
+_CACHE_MAX = 12
+_CACHE_MAX_BYTES = 150 * 1024 * 1024  # 150 MB cap
+
+
+def clear_cache() -> None:
+    """Drop all cached converted PDFs."""
+    with _CACHE_LOCK:
+        _CACHE.clear()
+
+
+def cache_stats() -> dict:
+    with _CACHE_LOCK:
+        return {
+            "entries": len(_CACHE),
+            "bytes": sum(len(v) for v in _CACHE.values()),
+            "max_entries": _CACHE_MAX,
+            "max_bytes": _CACHE_MAX_BYTES,
+        }
+
+
+def is_convertible(path) -> bool:
+    return Path(path).suffix.lower() in CONVERTIBLE_EXTS
+
+
+def is_supported(path) -> bool:
+    return Path(path).suffix.lower() in ALL_OPEN_EXTS
+
+
+# ---- Pure-Python lightweight PDF renderers (zero LibreOffice/Chromium required) ----
+
+def _render_paragraphs_pdf(
+    output_pdf: Path,
+    title: str,
+    blocks: list[tuple[str, str]],
+) -> None:
+    """Render ``blocks`` (list of ``(kind, text)`` where kind in
+    ``{"h1", "h2", "meta", "body", "code"}``) into a crisp searchable PDF."""
+    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import inch
+    from reportlab.platypus import Paragraph, Preformatted, SimpleDocTemplate, Spacer
+
+    styles = getSampleStyleSheet()
+    st_h1 = ParagraphStyle("ZPDFH1", parent=styles["Heading1"], fontSize=15, leading=19, spaceAfter=8)
+    st_h2 = ParagraphStyle("ZPDFH2", parent=styles["Heading2"], fontSize=12, leading=16, spaceBefore=8, spaceAfter=4)
+    st_meta = ParagraphStyle("ZPDFMeta", parent=styles["Normal"], fontSize=9.5, leading=13, textColor="#4b5563", spaceAfter=3)
+    st_body = ParagraphStyle("ZPDFBody", parent=styles["Normal"], fontSize=10.5, leading=14.5, spaceAfter=6)
+    st_code = ParagraphStyle("ZPDFCode", parent=styles["Code"], fontName="Courier", fontSize=8.5, leading=11.5, spaceAfter=6)
+
+    story = []
+    if title:
+        story.append(Paragraph(html_mod.escape(title), st_h1))
+        story.append(Spacer(1, 4))
+
+    for kind, raw in blocks:
+        if not raw or not raw.strip():
+            continue
+        if kind == "code":
+            # Split very long code blocks into chunks so ReportLab never overflows a single frame
+            lines = raw.splitlines()
+            for i in range(0, len(lines), 45):
+                chunk = "\n".join(ln[:110] for ln in lines[i:i + 45])
+                story.append(Preformatted(chunk, st_code))
+            continue
+        escaped = html_mod.escape(raw).replace("\n", "<br/>")
+        st = {"h1": st_h1, "h2": st_h2, "meta": st_meta}.get(kind, st_body)
+        story.append(Paragraph(escaped, st))
+
+    if not story:
+        story.append(Paragraph("(Empty document)", st_body))
+
+    doc = SimpleDocTemplate(
+        str(output_pdf),
+        pagesize=letter,
+        leftMargin=0.75 * inch,
+        rightMargin=0.75 * inch,
+        topMargin=0.75 * inch,
+        bottomMargin=0.75 * inch,
+        title=title or "Document",
+    )
+    doc.build(story)
+
+
+def _safe_xml_root(data: bytes) -> ET.Element:
+    """Parse XML bytes safely (rejecting DTD/ENTITY declarations against XXE)."""
+    head = data[:4096].upper()
+    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+        # Strip DTD/ENTITY preamble (including internal [...] subset) before parsing
+        data = re.sub(rb"<!DOCTYPE[^\[>]*(?:\[[^\]]*\])?\s*>", b"", data, count=1, flags=re.I | re.S)
+    return ET.fromstring(data)
+
+
+def fb2_to_pdf(src: Path, output_pdf: Path) -> None:
+    """Convert a FictionBook (.fb2) XML e-book into a searchable PDF."""
+    root = _safe_xml_root(Path(src).read_bytes())
+
+    def _local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
+
+    title = Path(src).stem
+    blocks: list[tuple[str, str]] = []
+    for elem in root.iter():
+        t = _local(elem.tag)
+        if t == "book-title" and elem.text and elem.text.strip():
+            title = elem.text.strip()
+            break
+
+    for body in root.iter():
+        if _local(body.tag) != "body":
+            continue
+        for elem in body.iter():
+            t = _local(elem.tag)
+            if t in ("title", "subtitle"):
+                txt = " ".join("".join(elem.itertext()).split())
+                if txt:
+                    blocks.append(("h2", txt))
+            elif t == "p":
+                txt = " ".join("".join(elem.itertext()).split())
+                if txt:
+                    blocks.append(("body", txt))
+
+    _render_paragraphs_pdf(output_pdf, title, blocks)
+
+
+def eml_to_pdf(src: Path, output_pdf: Path) -> None:
+    """Convert a saved RFC 5322 email (.eml) into a searchable PDF."""
+    msg = email.message_from_bytes(Path(src).read_bytes(), policy=email_policy.default)
+    subject = str(msg.get("subject") or Path(src).stem)
+    blocks: list[tuple[str, str]] = []
+    for hdr in ("From", "To", "Cc", "Date"):
+        val = msg.get(hdr)
+        if val:
+            blocks.append(("meta", f"{hdr}: {val}"))
+
+    body_text = ""
+    if msg.is_multipart():
+        for part in msg.walk():
+            ctype = part.get_content_type()
+            disp = str(part.get_content_disposition() or "")
+            if disp == "attachment":
+                fname = part.get_filename()
+                if fname:
+                    blocks.append(("meta", f"Attachment: {fname}"))
+                continue
+            if ctype == "text/plain" and not body_text:
+                body_text = part.get_content() or ""
+            elif ctype == "text/html" and not body_text:
+                raw_html = part.get_content() or ""
+                body_text = _strip_html(raw_html)
+    else:
+        raw = msg.get_content() or ""
+        body_text = _strip_html(raw) if msg.get_content_type() == "text/html" else str(raw)
+
+    for para in re.split(r"\r?\n\s*\r?\n", body_text.strip()):
+        cleaned = " ".join(para.split())
+        if cleaned:
+            blocks.append(("body", cleaned))
+
+    _render_paragraphs_pdf(output_pdf, subject, blocks)
+
+
+def _strip_html(raw_html: str) -> str:
+    txt = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw_html)
+    txt = re.sub(r"(?i)</(p|div|br|li|tr|h[1-6])>", "\n", txt)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    return html_mod.unescape(txt)
+
+
+def _text_or_data_to_pdf(src: Path, output_pdf: Path) -> None:
+    """Convert .txt, .md, .csv, .tsv, .json, .xml, .yaml, .log into a clean PDF."""
+    ext = src.suffix.lower()
+    raw = src.read_text(encoding="utf-8", errors="replace")
+    blocks: list[tuple[str, str]] = []
+
+    if ext in (".csv", ".tsv"):
+        delim = "\t" if ext == ".tsv" else ","
+        rows = list(csv.reader(io.StringIO(raw), delimiter=delim))
+        lines = [" | ".join(cell.strip() for cell in r) for r in rows[:2000]]
+        blocks.append(("code", "\n".join(lines)))
+    elif ext == ".json":
+        try:
+            pretty = json.dumps(json.loads(raw), indent=2, ensure_ascii=False)
+        except Exception:
+            pretty = raw
+        blocks.append(("code", pretty))
+    elif ext in (".xml", ".yaml", ".yml", ".log"):
+        blocks.append(("code", raw))
+    elif ext in (".md", ".markdown"):
+        for line in raw.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith("# "):
+                blocks.append(("h1", s[2:].strip()))
+            elif s.startswith("## ") or s.startswith("### "):
+                blocks.append(("h2", s.lstrip("#").strip()))
+            else:
+                blocks.append(("body", s))
+    else:
+        from pdfmanager import office
+
+        office.text_to_pdf(src, output_pdf)
+        return
+
+    _render_paragraphs_pdf(output_pdf, src.name, blocks)
+
+
+def _office_pure_python_fallback(src: Path, output_pdf: Path) -> bool:
+    """Pure-Python offline fallback for .docx/.xlsx/.pptx/.odt/.rtf when LibreOffice is absent."""
+    ext = src.suffix.lower()
+    blocks: list[tuple[str, str]] = []
+    if ext == ".rtf":
+        raw = src.read_text(encoding="latin-1", errors="replace")
+        # Strip RTF control groups and control words cleanly
+        plain = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", raw)
+        plain = plain.replace("{", "").replace("}", "")
+        for para in re.split(r"\r?\n+", plain):
+            s = " ".join(para.split())
+            if s:
+                blocks.append(("body", s))
+        _render_paragraphs_pdf(output_pdf, src.stem, blocks)
+        return True
+
+    if not zipfile.is_zipfile(src):
+        return False
+
+    with zipfile.ZipFile(src, "r") as zf:
+        names = set(zf.namelist())
+        if ext == ".docx" and "word/document.xml" in names:
+            root = _safe_xml_root(zf.read("word/document.xml"))
+            for p in root.iter():
+                if p.tag.endswith("}p") or p.tag == "p":
+                    txt = "".join(t.text or "" for t in p.iter() if t.tag.endswith("}t") or t.tag == "t").strip()
+                    if txt:
+                        blocks.append(("body", txt))
+        elif ext == ".odt" and "content.xml" in names:
+            root = _safe_xml_root(zf.read("content.xml"))
+            for p in root.iter():
+                if p.tag.endswith("}p") or p.tag.endswith("}h"):
+                    txt = " ".join("".join(p.itertext()).split())
+                    if txt:
+                        blocks.append(("h2" if p.tag.endswith("}h") else "body", txt))
+        elif ext == ".pptx":
+            slides = sorted(
+                (n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
+                key=lambda s: int(re.search(r"(\d+)", Path(s).stem).group(1)) if re.search(r"(\d+)", Path(s).stem) else 0,
+            )
+            for idx, sname in enumerate(slides, 1):
+                root = _safe_xml_root(zf.read(sname))
+                texts = [t.text.strip() for t in root.iter() if (t.tag.endswith("}t") or t.tag == "t") and t.text and t.text.strip()]
+                if texts:
+                    blocks.append(("h2", f"Slide {idx}"))
+                    blocks.append(("body", " ".join(texts)))
+        elif ext == ".xlsx":
+            shared: list[str] = []
+            if "xl/sharedStrings.xml" in names:
+                sroot = _safe_xml_root(zf.read("xl/sharedStrings.xml"))
+                for si in sroot.iter():
+                    if si.tag.endswith("}si") or si.tag == "si":
+                        shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t"))
+            sheets = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+            for idx, sname in enumerate(sheets, 1):
+                root = _safe_xml_root(zf.read(sname))
+                lines = []
+                for row in root.iter():
+                    if not (row.tag.endswith("}row") or row.tag == "row"):
+                        continue
+                    vals = []
+                    for c in row:
+                        t_attr = c.attrib.get("t", "")
+                        v_el = next((ch for ch in c if ch.tag.endswith("}v") or ch.tag == "v"), None)
+                        if v_el is None or v_el.text is None:
+                            continue
+                        val = v_el.text
+                        if t_attr == "s" and val.isdigit() and int(val) < len(shared):
+                            val = shared[int(val)]
+                        vals.append(val)
+                    if vals:
+                        lines.append(" | ".join(vals))
+                if lines:
+                    blocks.append(("h2", f"Sheet {idx}"))
+                    blocks.append(("code", "\n".join(lines[:1500])))
+        else:
+            return False
+
+    _render_paragraphs_pdf(output_pdf, src.stem, blocks)
+    return True
+
+
+def image_file_to_pdf(src: Path, output_pdf: Path) -> None:
+    """Convert any image (including multi-page TIFFs & multi-frame GIFs) into a PDF."""
+    from PIL import Image, ImageSequence
+
+    with Image.open(src) as im:
+        frames = []
+        for frame in ImageSequence.Iterator(im):
+            rgb = frame.convert("RGB")
+            frames.append(rgb)
+            if len(frames) >= 500:
+                break
+        if not frames:
+            raise ValueError(f"no image frames in {src.name}")
+        first, rest = frames[0], frames[1:]
+        first.save(str(output_pdf), format="PDF", save_all=bool(rest), append_images=rest, resolution=150.0)
+
+
+def to_pdf(src_path, output_pdf) -> Path:
+    """Convert any supported non-PDF file into ``output_pdf``."""
+    src = Path(src_path)
+    out = Path(output_pdf)
+    ext = src.suffix.lower()
+
+    if ext == ".pdf":
+        out.write_bytes(src.read_bytes())
+        return out
+    if ext == ".epub":
+        from pdfmanager import epub
+
+        epub.epub_to_pdf(src, out)
+        return out
+    if ext == ".cbz":
+        from pdfmanager import cbz
+
+        cbz.cbz_to_pdf(src, out)
+        return out
+    if ext == ".cbr":
+        from pdfmanager import cbz
+
+        cbz.cbr_to_pdf(src, out)
+        return out
+    if ext == ".fb2":
+        fb2_to_pdf(src, out)
+        return out
+    if ext == ".eml":
+        eml_to_pdf(src, out)
+        return out
+    if ext in TEXT_DATA_EXTS:
+        _text_or_data_to_pdf(src, out)
+        return out
+    if ext in (".html", ".htm"):
+        try:
+            from pdfmanager import office
+
+            office.html_to_pdf(src, out)
+            return out
+        except Exception as exc:
+            _LOG.debug("universal html_to_pdf fallback for %s: %s", src.name, exc)
+            plain = _strip_html(src.read_text(encoding="utf-8", errors="replace"))
+            blocks = [("body", " ".join(p.split())) for p in re.split(r"\r?\n\s*\r?\n", plain) if p.strip()]
+            _render_paragraphs_pdf(out, src.stem, blocks)
+            return out
+    if ext in OFFICE_EXTS:
+        try:
+            from pdfmanager import office
+
+            office.office_to_pdf(src, out)
+            return out
+        except Exception as exc:
+            _LOG.debug("universal office_to_pdf fallback for %s: %s", src.name, exc)
+            if _office_pure_python_fallback(src, out):
+                return out
+            raise
+    if ext in IMAGE_EXTS:
+        image_file_to_pdf(src, out)
+        return out
+    if ext in CAD_EXTS:
+        from pdfmanager import dxf
+
+        dxf.drawing_to_pdf(src, out)
+        return out
+    raise ValueError(f"unsupported file type: {ext or '(none)'}")
+
+
+def to_pdf_bytes_cached(path) -> bytes | Exception:
+    """Convert ``path`` to PDF bytes with a bounded 150 MB thread-safe LRU cache.
+
+    Returns PDF ``bytes`` on success or the caught ``Exception`` on failure
+    (preserving compatibility with ``reader_routes._get_cbz_open_cached``).
+    """
+    p = Path(path)
+    st = p.stat()
+    cache_key = (str(p.resolve()), st.st_mtime_ns, st.st_size)
+    with _CACHE_LOCK:
+        hit = _CACHE.get(cache_key)
+        if hit is not None:
+            _CACHE.move_to_end(cache_key)
+            return hit
+
+    with tempfile.TemporaryDirectory(prefix="pdfm-univ-") as tmp:
+        out_path = Path(tmp) / "doc.pdf"
+        try:
+            to_pdf(p, out_path)
+        except Exception as exc:  # noqa: BLE001 - report conversion failure cleanly
+            return exc
+        pdf_bytes = out_path.read_bytes()
+
+    with _CACHE_LOCK:
+        _CACHE[cache_key] = pdf_bytes
+        _CACHE.move_to_end(cache_key)
+        while len(_CACHE) > _CACHE_MAX or (
+            len(_CACHE) > 1 and sum(len(v) for v in _CACHE.values()) > _CACHE_MAX_BYTES
+        ):
+            _CACHE.popitem(last=False)
+    return pdf_bytes
+
+
+def extract_text_pages(path) -> list[tuple[int, str]]:
+    """Extract ``[(page_num, text), ...]`` for Bookshelf FTS5 search & RAG indexing."""
+    p = Path(path)
+    ext = p.suffix.lower()
+    if ext in TEXT_DATA_EXTS:
+        raw = p.read_text(encoding="utf-8", errors="replace")
+        # Split long text files into ~3500-char virtual pages for clean FTS5 snippets
+        chunks = [raw[i:i + 3500] for i in range(0, len(raw), 3500)] or [""]
+        return [(idx, ch) for idx, ch in enumerate(chunks, 1) if ch.strip()]
+    if ext in (".html", ".htm"):
+        plain = _strip_html(p.read_text(encoding="utf-8", errors="replace"))
+        return [(1, plain)] if plain.strip() else []
+    if ext == ".eml":
+        msg = email.message_from_bytes(p.read_bytes(), policy=email_policy.default)
+        parts = [str(msg.get("subject") or ""), str(msg.get("from") or "")]
+        if msg.is_multipart():
+            for part in msg.walk():
+                if part.get_content_type() == "text/plain" and str(part.get_content_disposition() or "") != "attachment":
+                    parts.append(str(part.get_content() or ""))
+        else:
+            parts.append(str(msg.get_content() or ""))
+        txt = "\n".join(x for x in parts if x).strip()
+        return [(1, txt)] if txt else []
+    # For Office, FB2, CAD, etc., convert & read via PDFium
+    pdf_bytes = to_pdf_bytes_cached(p)
+    if isinstance(pdf_bytes, Exception):
+        return []
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(pdf_bytes)
+    out: list[tuple[int, str]] = []
+    try:
+        for i in range(len(doc)):
+            page = doc[i]
+            try:
+                tp = page.get_textpage()
+                try:
+                    t = (tp.get_text_range() or "").strip()
+                    if t:
+                        out.append((i + 1, t))
+                finally:
+                    tp.close()
+            finally:
+                page.close()
+    finally:
+        doc.close()
+    return out

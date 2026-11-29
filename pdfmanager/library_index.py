@@ -179,7 +179,14 @@ def sync_index(items):
                     skipped += 1
                     continue
                 ext = str(it.get("ext") or "").lower()
-                pages = _extract_pdf_pages(path) if ext == "pdf" else _extract_epub_pages(path)
+                if ext == "pdf":
+                    pages = _extract_pdf_pages(path)
+                elif ext == "epub":
+                    pages = _extract_epub_pages(path)
+                else:
+                    from pdfmanager import universal
+
+                    pages = universal.extract_text_pages(path)
                 conn.execute("DELETE FROM books WHERE path = ?", (path,))
                 conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
                 conn.execute(

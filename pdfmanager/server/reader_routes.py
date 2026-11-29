@@ -57,52 +57,22 @@ def _get_safe_open_cached(cache_key, path):
     return safe_bytes
 
 
-_CBZ_OPEN_CACHE = collections.OrderedDict()
-_CBZ_OPEN_LOCK = threading.Lock()
-_CBZ_OPEN_MAX = 8
-_CBZ_OPEN_MAX_BYTES = 150 * 1024 * 1024  # 150 MB total cache cap
-_BOOK_OPEN_EXTS = {".cbz", ".cbr", ".epub"}
+from pdfmanager import universal as _universal
+
+_BOOK_OPEN_EXTS = _universal.CONVERTIBLE_EXTS
 
 
 def _get_cbz_open_cached(cache_key, path):
-    from pdfmanager import cbz, epub
-
-    with _CBZ_OPEN_LOCK:
-        hit = _CBZ_OPEN_CACHE.get(cache_key)
-        if hit is not None:
-            _CBZ_OPEN_CACHE.move_to_end(cache_key)
-            return hit
-    ext = Path(path).suffix.lower()
-    with tempfile.TemporaryDirectory(prefix="pdfm-book-") as tmp:
-        out_path = Path(tmp) / "book.pdf"
-        try:
-            if ext == ".epub":
-                epub.epub_to_pdf(path, out_path)
-            elif ext == ".cbr":
-                cbz.cbr_to_pdf(path, out_path)
-            else:
-                cbz.cbz_to_pdf(path, out_path)
-        except Exception as exc:  # noqa: BLE001 - report conversion failure cleanly
-            return exc
-        pdf_bytes = out_path.read_bytes()
-    with _CBZ_OPEN_LOCK:
-        _CBZ_OPEN_CACHE[cache_key] = pdf_bytes
-        _CBZ_OPEN_CACHE.move_to_end(cache_key)
-        while len(_CBZ_OPEN_CACHE) > _CBZ_OPEN_MAX or (
-            len(_CBZ_OPEN_CACHE) > 1 and sum(len(v) for v in _CBZ_OPEN_CACHE.values()) > _CBZ_OPEN_MAX_BYTES
-        ):
-            _CBZ_OPEN_CACHE.popitem(last=False)
-    return pdf_bytes
+    del cache_key  # universal.to_pdf_bytes_cached keys on (resolved, mtime_ns, size)
+    return _universal.to_pdf_bytes_cached(path)
 
 
 def _resolve_opened_pdf(opened_path, tmp_dir):
-    """Return a PDF Path for ``opened_path``, converting & caching CBZ/CBR/EPUB books."""
+    """Return a PDF Path for ``opened_path``, converting & caching any supported non-PDF format."""
     p = Path(opened_path)
     if p.suffix.lower() not in _BOOK_OPEN_EXTS:
         return p
-    st = p.stat()
-    cache_key = (str(p.resolve()), st.st_mtime_ns, st.st_size)
-    pdf_bytes = _get_cbz_open_cached(cache_key, p)
+    pdf_bytes = _universal.to_pdf_bytes_cached(p)
     if isinstance(pdf_bytes, Exception):
         raise UserError(f"could not open {p.name}: {pdf_bytes}") from None
     out = Path(tmp_dir) / "book.pdf"
@@ -461,6 +431,29 @@ class ReaderRoutesMixin:
         return self._send(HTTPStatus.OK, pdf_bytes, "application/pdf",
                           {"X-Pdfm-Filename": urllib.parse.quote(f"{Path(name).stem}.pdf")})
 
+    def _open_universal_upload(self, body):
+        """Convert any uploaded supported file (Office, Markdown, CSV, JSON, HTML, EML, FB2, TIFF, DXF, etc.) to PDF."""
+        if not body:
+            raise UserError("no file received")
+        raw_name = self.headers.get("X-Pdfm-Filename") or "document.txt"
+        try:
+            raw_name = urllib.parse.unquote(raw_name)
+        except Exception as _exc:
+            logging.getLogger("zpdf").debug("reader_routes._open_universal_upload: %s", _exc)
+        name = Path(raw_name).name or "document.txt"
+        ext = Path(name).suffix.lower()
+        safe_in = _universal.SAFE_INPUT_FILENAMES.get(ext)
+        if not safe_in:
+            raise UserError(f"unsupported file type: {ext or '(none)'}")
+        with tempfile.TemporaryDirectory(prefix="pdfm-univ-") as tmp:
+            src = Path(tmp) / safe_in
+            out = Path(tmp) / "output.pdf"
+            src.write_bytes(body)
+            _universal.to_pdf(src, out)
+            pdf_bytes = out.read_bytes()
+        return self._send(HTTPStatus.OK, pdf_bytes, "application/pdf",
+                          {"X-Pdfm-Filename": urllib.parse.quote(f"{Path(name).stem}.pdf")})
+
     def _cbr_open(self, body):
         """Convert an uploaded .cbr comic archive to a PDF for the reader."""
         from pdfmanager import cbz
@@ -739,7 +732,7 @@ class ReaderRoutesMixin:
         stamp = time.strftime("%Y%m%d-%H%M%S")
 
         image_exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
-        doc_exts = {".pdf", ".epub", ".cbz", ".cbr"}
+        doc_exts = _universal.ALL_OPEN_EXTS
 
         opened_ids = []
         first_name = ""
