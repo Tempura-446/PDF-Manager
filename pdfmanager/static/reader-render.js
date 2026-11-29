@@ -599,6 +599,13 @@ export const ReaderRender = (Base) => class extends Base {
       this.pdfViewer.currentScaleValue = saved?.scale || "auto";
       if (saved?.page > 1 && saved.page <= this.doc.numPages) this.pdfViewer.currentPageNumber = saved.page;
       if (saved?.rotation) this.pdfViewer.pagesRotation = saved.rotation;
+      if (this.doc.numPages >= 250 && this.activeTab?.fileId) {
+        if (!this._turboHinted) this._turboHinted = new Set();
+        if (!this._turboHinted.has(this.activeTab.fileId)) {
+          this._turboHinted.add(this.activeTab.fileId);
+          this.toast(`Large PDF (${this.doc.numPages} pages) — try ⚡ Turbo C++ Render from View menu or Ctrl+K for instant flipping.`, 6500);
+        }
+      }
       const goto = this.activeTab?.arrived();
       if (goto) this._goto(goto);
       const tab = this.activeTab, tool = tab?.restored();

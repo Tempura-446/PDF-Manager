@@ -4,6 +4,20 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.1.1
+
+Turbo Native C++ Render Engine 2.0 (Persistent Handle Pool, Background Prefetch, Interactive Viewport & Native C++ Find-in-Page):
+
+- **Persistent C++ `PdfDocument` Handle Pool & Zero-Temp-Dir Fast Path (`turborender.py`, `server/reader_routes.py`).**
+  - Keeps up to 4 open C++ PDFium document handles in a thread-safe LRU pool (never caching password-protected files), eliminating per-page xref table re-parsing on massive CAD and 500+ page PDFs, and bypasses temporary directory creation for native `.pdf` files.
+  - Expanded the bounded bitmap LRU cache to 64 pages / 96 MB with native C++ rotation (`0°/90°/180°/270°`), HTTP `ETag` / `304 Not Modified` support, and `X-Pdfm-Render-Ms` / `X-Pdfm-Cache` latency telemetry headers.
+- **Background Neighbor Prefetch Worker (`turborender.py`).**
+  - Silently warms adjacent pages (`+1`, `+2`, `-1`) on a daemon worker thread so forward and backward page flips hit RAM in < 2 ms.
+- **Native C++ Text Extraction & Find-in-Page Highlight Boxes (`turborender.py`, `server/reader_routes.py`, `gui.py`).**
+  - Added `GET /api/render/text` backed by C++ `PdfTextPage` for one-click **Copy Page Text** and live rotation-aware **Find-in-Page (`Ctrl+F`)** highlight boxes overlaid directly on the C++ raster image.
+- **Turbo Viewport 2.0 (`static/reader.js`, `static/reader-render.js`, `static/reader.css`).**
+  - Added a 24-page client-side LRU Blob cache, `AbortController` cancellation for rapid page scrubbing, direct page-jump input, `Home`/`End` nav, interactive zoom (`+`/`−`/`Ctrl+Wheel`), Fit Page (`0`), Fit Width (`W`), click-drag panning, auto-sharpening up to 300 DPI when zoomed in, Rotate (`R`), Night Mode (`N`), live latency pill, and a subtle Turbo hint when opening 250+ page PDFs.
+
 ## 1.1.0
 
 Native Offline Android PDF Reader & Turbo C++ PDFium Render Mode:
