@@ -1035,6 +1035,11 @@ class _Page:
                     spill_top = max(b[3] for b in spill_lines)
                     spill_bot = min(b[1] for b in spill_lines)
                     spill_left = min(b[0] for b in spill_lines)
+                    spill_right = max(b[2] for b in spill_lines)
+                    spill_width = spill_right - spill_left
+                    nxt_avail = min(nxt_c["right"], self.flow.crop[2] - 12.0) - nxt_c["x0"]
+                    if spill_width > nxt_avail + 4.0:
+                        return False, 0, 0
                     cascade_push = (spill_top - spill_bot) + lead_k
                     ok_nxt, sub_casc, sub_moved = _cascade_chain(nxt_c, cascade_push, depth + 1)
                     if not ok_nxt:

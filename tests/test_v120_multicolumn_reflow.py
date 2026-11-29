@@ -284,3 +284,62 @@ def test_three_column_chained_cascade_and_punct_downgrade(tmp_path):
     assert "Col1 ParaB line 1" in txt
     assert "Col2 line 6" in txt
     assert "Col3 top line 1" in txt
+
+
+def test_asymmetric_wide_to_narrow_cascade_never_bleeds(tmp_path):
+    """Wide 320pt main column beside a narrow 160pt sidebar must NEVER cascade verbatim off-page."""
+    src = tmp_path / "asym.pdf"
+    c = canvas.Canvas(str(src), pagesize=(612, 792))
+    c.setFont("Helvetica", 11)
+    y = 155
+    for ln in [
+        "Wide column one paragraph A spans three hundred twenty points",
+        "across the left side of this asymmetric editorial magazine.",
+    ]:
+        c.drawString(40, y, ln)
+        y -= 14
+    y = 115
+    for ln in [
+        "Wide column one paragraph B is also three hundred twenty points",
+        "wide and sits right at the bottom margin of column one here",
+        "so if it cascades verbatim into a narrow sidebar it might bleed.",
+    ]:
+        c.drawString(40, y, ln)
+        y -= 14
+    y = 680
+    for ln in ["Narrow sidebar col", "is only 160pt wide."]:
+        c.drawString(400, y, ln)
+        y -= 14
+    c.save()
+
+    out = tmp_path / "asym_out.pdf"
+    report = []
+    edit_text(
+        src,
+        out,
+        [{
+            "page": 1,
+            "paragraph": True,
+            "rect": (35, 135, 365, 170),
+            "text": (
+                "Wide column one paragraph A now grows by several extra lines of dense editorial "
+                "text so that paragraph B below it is forced past the bottom margin and must not "
+                "bleed past the 612pt page edge into the narrow 160pt sidebar."
+            ),
+        }],
+        report=report,
+    )
+    doc = pdfium.PdfDocument(str(out))
+    try:
+        tp = doc[0].get_textpage()
+        try:
+            max_x = max(tp.get_charbox(i, loose=True)[2] for i in range(tp.count_chars()))
+        finally:
+            tp.close()
+    finally:
+        doc.close()
+    assert max_x <= 600.0, f"Asymmetric cascade bled off 612pt page: max_x={max_x:.1f}"
+
+    ui_js = (STATIC / "textedit-ui.js").read_text(encoding="utf-8")
+    assert "/api/text/rescue-ocr" in ui_js
+    assert "updateLiveReflow" in ui_js

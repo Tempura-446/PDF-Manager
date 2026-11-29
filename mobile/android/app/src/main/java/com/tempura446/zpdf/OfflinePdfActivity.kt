@@ -23,6 +23,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,7 +38,8 @@ import kotlin.math.min
  * Standalone 100% Offline Native Android PDF Reader powered by Android's C++ PdfRenderer.
  *
  * Works with zero Wi-Fi / Airplane Mode: open local PDFs from storage, pinch-to-zoom & pan,
- * jump to any page, and toggle hardware Night Mode.
+ * swipe left/right to turn pages, SeekBar scrubber, jump to any page, persistent bookmarks,
+ * last-read page resume, and Light / Sepia / Night reading themes.
  */
 class OfflinePdfActivity : AppCompatActivity() {
 
@@ -47,6 +49,8 @@ class OfflinePdfActivity : AppCompatActivity() {
     private lateinit var prevBtn: Button
     private lateinit var nextBtn: Button
     private lateinit var nightBtn: Button
+    private lateinit var starBtn: Button
+    private lateinit var pageSeek: SeekBar
 
     private val renderExecutor = Executors.newSingleThreadExecutor()
     private val renderLock = Any()
@@ -55,7 +59,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     private var tempCopy: File? = null
     private var pageIndex = 0
     private var pageCount = 0
-    private var nightMode = false
+    private var themeMode = 0 // 0=Light, 1=Sepia, 2=Night
 
     private val openDocLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -90,16 +94,21 @@ class OfflinePdfActivity : AppCompatActivity() {
         val openBtn = makeBarButton("Open") {
             openDocLauncher.launch(arrayOf("application/pdf"))
         }
-        nightBtn = makeBarButton("Night") {
-            nightMode = !nightMode
-            applyNightFilter()
-            nightBtn.text = if (nightMode) "Light" else "Night"
+        starBtn = makeBarButton("☆") { toggleBookmark() }
+        starBtn.setOnLongClickListener {
+            showBookmarksDialog()
+            true
+        }
+        nightBtn = makeBarButton("Light") {
+            themeMode = (themeMode + 1) % 3
+            applyReadingTheme()
         }
         val lanBtn = makeBarButton("LAN") {
             finish()
         }
         topBar.addView(titleView)
         topBar.addView(openBtn)
+        topBar.addView(starBtn)
         topBar.addView(nightBtn)
         topBar.addView(lanBtn)
 
@@ -114,12 +123,30 @@ class OfflinePdfActivity : AppCompatActivity() {
             onSwipePage = { delta -> showPage(pageIndex + delta) }
         }
 
+        // Page scrubber bar
+        pageSeek = SeekBar(this).apply {
+            max = 0
+            setPadding(dp(16), dp(6), dp(16), dp(2))
+            setBackgroundColor(Color.parseColor("#181C22"))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser && pageCount > 0) {
+                        pageLabel.text = "Page ${progress + 1} / $pageCount"
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    if (sb != null && pageCount > 0) showPage(sb.progress)
+                }
+            })
+        }
+
         // Bottom navigation bar
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#181C22"))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(12), dp(6), dp(12), dp(8))
         }
         prevBtn = makeBarButton("‹ Prev") { showPage(pageIndex - 1) }
         pageLabel = TextView(this).apply {
@@ -137,6 +164,7 @@ class OfflinePdfActivity : AppCompatActivity() {
 
         root.addView(topBar)
         root.addView(pageView)
+        root.addView(pageSeek)
         root.addView(bottomBar)
         setContentView(root)
 
@@ -153,6 +181,53 @@ class OfflinePdfActivity : AppCompatActivity() {
     private var currentDocKey: String? = null
 
     private fun posPrefs() = getSharedPreferences("zpdf_offline_pos", MODE_PRIVATE)
+
+    private fun bookmarkPrefs() = getSharedPreferences("zpdf_offline_bookmarks", MODE_PRIVATE)
+
+    private fun getBookmarks(): MutableSet<String> {
+        val key = currentDocKey ?: return mutableSetOf()
+        return HashSet(bookmarkPrefs().getStringSet(key, emptySet()) ?: emptySet())
+    }
+
+    private fun updateStarButton() {
+        val marked = getBookmarks().contains(pageIndex.toString())
+        starBtn.text = if (marked) "★" else "☆"
+    }
+
+    private fun toggleBookmark() {
+        val key = currentDocKey ?: return
+        if (pageCount <= 0) return
+        val set = getBookmarks()
+        val pStr = pageIndex.toString()
+        val added = if (set.contains(pStr)) {
+            set.remove(pStr)
+            false
+        } else {
+            set.add(pStr)
+            true
+        }
+        bookmarkPrefs().edit().putStringSet(key, set).apply()
+        updateStarButton()
+        Toast.makeText(
+            this,
+            if (added) "Bookmarked page ${pageIndex + 1} (long-press ★ for list)" else "Removed bookmark",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun showBookmarksDialog() {
+        val pages = getBookmarks().mapNotNull { it.toIntOrNull() }.sorted()
+        if (pages.isEmpty()) {
+            Toast.makeText(this, "No bookmarks yet — tap ☆ to bookmark a page.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = pages.map { "Page ${it + 1}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Bookmarks (${pages.size})")
+            .setItems(labels) { _, which -> showPage(pages[which]) }
+            .setNegativeButton("Close", null)
+            .show()
+    }
 
     private fun makeBarButton(label: String, onClick: () -> Unit): Button {
         return Button(this).apply {
@@ -175,19 +250,36 @@ class OfflinePdfActivity : AppCompatActivity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun applyNightFilter() {
-        if (nightMode) {
-            val inv = ColorMatrix(
-                floatArrayOf(
-                    -1f, 0f, 0f, 0f, 255f,
-                    0f, -1f, 0f, 0f, 255f,
-                    0f, 0f, -1f, 0f, 255f,
-                    0f, 0f, 0f, 1f, 0f
+    private fun applyReadingTheme() {
+        when (themeMode) {
+            1 -> { // Sepia warm paper filter
+                val sepia = ColorMatrix(
+                    floatArrayOf(
+                        0.96f, 0f, 0f, 0f, 8f,
+                        0f, 0.91f, 0f, 0f, 4f,
+                        0f, 0f, 0.78f, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
                 )
-            )
-            pageView.colorFilter = ColorMatrixColorFilter(inv)
-        } else {
-            pageView.colorFilter = null
+                pageView.colorFilter = ColorMatrixColorFilter(sepia)
+                nightBtn.text = "Sepia"
+            }
+            2 -> { // Hardware Night Mode inversion
+                val inv = ColorMatrix(
+                    floatArrayOf(
+                        -1f, 0f, 0f, 0f, 255f,
+                        0f, -1f, 0f, 0f, 255f,
+                        0f, 0f, -1f, 0f, 255f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+                pageView.colorFilter = ColorMatrixColorFilter(inv)
+                nightBtn.text = "Night"
+            }
+            else -> {
+                pageView.colorFilter = null
+                nightBtn.text = "Light"
+            }
         }
     }
 
@@ -228,6 +320,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                 }
                 val startIdx = pageIndex
                 runOnUiThread {
+                    pageSeek.max = max(0, pageCount - 1)
                     showPage(startIdx)
                 }
             } catch (e: Exception) {
@@ -246,9 +339,11 @@ class OfflinePdfActivity : AppCompatActivity() {
         currentDocKey?.let { key ->
             posPrefs().edit().putInt(key, clamped).apply()
         }
+        pageSeek.progress = clamped
         prevBtn.isEnabled = clamped > 0
         nextBtn.isEnabled = clamped < pageCount - 1
         pageLabel.text = "Page ${clamped + 1} / $pageCount"
+        updateStarButton()
 
         val dm = resources.displayMetrics
         val targetW = max(1080, (dm.widthPixels * 1.5f).toInt()).coerceAtMost(2600)
@@ -273,7 +368,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             if (bmp != null) {
                 runOnUiThread {
                     pageView.setPageBitmap(bmp)
-                    applyNightFilter()
+                    applyReadingTheme()
                 }
             }
         }

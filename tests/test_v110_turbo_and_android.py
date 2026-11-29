@@ -182,6 +182,22 @@ def test_turborender_http_endpoints_etag_and_text(tmp_path):
         with urllib.request.urlopen(req_prev, timeout=10) as resp:
             ppayload = json.loads(resp.read().decode("utf-8"))
         assert ppayload["found"] is True and ppayload["page"] == 3
+
+        # POST /api/text/rescue-ocr (single-region 240 DPI C++ crop + offline OCR)
+        req_ocr = urllib.request.Request(
+            f"{base}/api/text/rescue-ocr",
+            data=json.dumps({"id": fid, "page": 1, "rect": [50, 720, 400, 770]}).encode("utf-8"),
+            headers={"X-Pdfm-Token": tok, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_ocr, timeout=15) as resp:
+            opayload = json.loads(resp.read().decode("utf-8"))
+        assert opayload["page"] == 1 and opayload["width"] > 0 and opayload["height"] > 0
+
+        # Idle memory trimmer closes pooled doc handles
+        trim = turborender.trim_idle(force=True)
+        assert trim["trimmed"] is True
+        assert trim["open_docs"] == 0
     finally:
         server.shutdown()
         server.server_close()
@@ -219,5 +235,8 @@ def test_v110_frontend_and_android_wiring():
     assert "ScaleGestureDetector" in offline_kt
     assert "onFling" in offline_kt
     assert "zpdf_offline_pos" in offline_kt
+    assert "zpdf_offline_bookmarks" in offline_kt
+    assert "SeekBar" in offline_kt
+    assert "Sepia" in offline_kt
     assert "openOfflineReader" in main_kt
     assert "OfflinePdfActivity" in manifest
