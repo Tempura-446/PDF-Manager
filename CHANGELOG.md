@@ -4,6 +4,19 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.5.0
+
+ZPDF Android 2.0 — Material 3 Native Home & Bookshelf, Pro Offline Reader 3.0 & Offline Multi-Format Engine:
+
+- **Native Material 3 Home & Bookshelf (`MainActivity.kt`, `RecentDocsStore.kt`, `res/values/themes.xml`).**
+  - Replaced the static WebView start card with a dark-first Material 3 native library (`#0E1117` canvas, `#161B22` elevated cards, `#EA4335` ZPDF crimson accent) featuring cached cover thumbnails, reading progress bars, persistent SAF permissions (`takePersistableUriPermission`), live search, filter chips (`All`, `★ Favorites`, `PDF`, `CBZ & Docs`), extended `+ Open File` FAB, and seamless Desktop LAN Companion mode.
+- **Pro Native Offline Reader 3.0 (`OfflinePdfActivity.kt`).**
+  - Added **Continuous Vertical Scroll** mode (default) alongside **Page Flip (LTR)** and **Manga (RTL)** modes, backed by a memory-bounded `PageBitmapCache` (`LruCache`) and background neighbor prefetch (`+1`, `+2`, `-1`).
+  - Upgraded `ZoomPdfImageView` with clamped panning, smart double-tap zoom (`1× ↔ 2.5×` centered on tap), high-DPI zoom re-rasterization up to `3000px`, and tap-center **Immersive Fullscreen** mode.
+  - Added floating translucent pill toolbars, a **Material 3 Reading Settings Bottom Sheet** (Light / Sepia / Night / AMOLED Black themes, Auto-Crop White Margins, Rotate 90°, Keep Screen On, Share), and a **3-column Page Thumbnail Grid** jump sheet.
+- **Offline Multi-Format Document Engine (`DocumentEngine.kt`, `AndroidManifest.xml`).**
+  - Added unified 100% offline support for **PDF**, **CBZ comics/manga** (natural page sorting), **Images** (PNG/JPG/WEBP/BMP), and **Text/Markdown** (`.txt`/`.md`/`.csv`/`.json`/`.log`) with automatic border-luminance white-margin cropping.
+
 ## 1.4.1
 
 Android App Launcher Icon & Instant Cold-Start Fix:

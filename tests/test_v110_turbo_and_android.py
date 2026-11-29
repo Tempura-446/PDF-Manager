@@ -229,24 +229,41 @@ def test_v110_frontend_and_android_wiring():
     android_dir = ROOT / "mobile" / "android" / "app" / "src" / "main"
     offline_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
     main_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "MainActivity.kt").read_text(encoding="utf-8")
+    engine_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "DocumentEngine.kt").read_text(encoding="utf-8")
+    store_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "RecentDocsStore.kt").read_text(encoding="utf-8")
     manifest = (android_dir / "AndroidManifest.xml").read_text(encoding="utf-8")
 
-    assert "PdfRenderer" in offline_kt
+    assert "PdfRenderer" in engine_kt
+    assert "CbzOfflineDocument" in engine_kt
+    assert "TextOfflineDocument" in engine_kt
+    assert "PageBitmapCache" in engine_kt
+    assert "autoCropWhiteMargins" in engine_kt
+    assert "RecentDocsStore" in store_kt
+    assert "saveThumbnail" in store_kt
+
     assert "ScaleGestureDetector" in offline_kt
     assert "onFling" in offline_kt
+    assert "clampTranslation" in offline_kt
+    assert "BottomSheetDialog" in offline_kt
+    assert "GridLayoutManager" in offline_kt
     assert "zpdf_offline_pos" in offline_kt
     assert "zpdf_offline_bookmarks" in offline_kt
     assert "SeekBar" in offline_kt
     assert "Sepia" in offline_kt
+    assert "AMOLED" in offline_kt
     assert "openOfflineReader" in main_kt
     assert "showHomeScreen(" in main_kt
     assert "probeAndConnect(" in main_kt
     assert "CONNECT_PROBE_TIMEOUT_MS" in main_kt
+    assert "BookshelfAdapter" in main_kt
+    assert "takePersistableUriPermission" in main_kt
     assert "OfflinePdfActivity" in manifest
+    assert 'android:theme="@style/Theme.ZPDF"' in manifest
     assert 'android:icon="@mipmap/ic_launcher"' in manifest
     assert 'android:roundIcon="@mipmap/ic_launcher_round"' in manifest
 
     res_dir = android_dir / "res"
+    assert (res_dir / "values" / "themes.xml").is_file()
     assert (res_dir / "drawable" / "ic_launcher_background.xml").is_file()
     assert (res_dir / "mipmap-anydpi-v26" / "ic_launcher.xml").is_file()
     assert (res_dir / "mipmap-anydpi-v26" / "ic_launcher_round.xml").is_file()
@@ -254,4 +271,5 @@ def test_v110_frontend_and_android_wiring():
         for fname in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
             p = res_dir / f"mipmap-{bucket}" / fname
             assert p.is_file() and p.stat().st_size > 100, f"Missing/empty Android icon: {p}"
+
 
