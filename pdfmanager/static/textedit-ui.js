@@ -249,8 +249,17 @@ export const TextEditing = (Base) => class extends Base {
         && b.left < a.right && b.right > a.left && Math.abs(b.left - a.left) < h * 3;
     };
     let first = at, last = at;
-    // A paragraph is a column of lines: only neighbours in that column count.
-    const column = (l) => l.left < lines[at].right && l.right > lines[at].left;
+    // A paragraph is a column of lines: only neighbours in that column count
+    // (exclude full-width spanning banners/headlines wider than 1.55x the clicked column).
+    const baseW = Math.max(lines[at].right - lines[at].left, 1);
+    const column = (l) => {
+      if (!(l.left < lines[at].right && l.right > lines[at].left)) return false;
+      const lw = l.right - l.left;
+      if (lw > baseW * 1.55 && (l.left < lines[at].left - baseW * 0.25 || l.right > lines[at].right + baseW * 0.25)) {
+        return false;
+      }
+      return true;
+    };
     const above = (i) => { for (let j = i - 1; j >= 0; j--) if (column(lines[j])) return j; return -1; };
     const below = (i) => { for (let j = i + 1; j < lines.length; j++) if (column(lines[j])) return j; return -1; };
     for (let j = above(first); j >= 0 && close(lines[j], lines[first]); j = above(first)) first = j;
@@ -870,6 +879,8 @@ export const TextEditing = (Base) => class extends Base {
       if (u.covered) notes.push("The old words couldn't be taken out of this page, so they are covered: they stay in the file underneath, where Find and Copy can still reach them. To remove text for good, use Redact.");
       if (u.size) notes.push(`The text was made a little smaller (${u.size} pt) to fit.`);
       if (u.linked) notes.push("What didn't fit in its column runs on at the top of the next one.");
+      if (u.cascaded) notes.push(`${u.cascaded} line${u.cascaded === 1 ? "" : "s"} cascaded smoothly to the top of the next column.`);
+      if (u.encoding_repaired) notes.push("Broken font encoding/ligatures were repaired automatically.");
     }
     return notes;
   }

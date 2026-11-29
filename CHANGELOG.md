@@ -4,6 +4,20 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.2.0
+
+Complex Multi-Column Reflow & Broken-Encoding Rescue Engine:
+
+- **Spanning-Banner-Resilient Vertical-Gutter Column Detection (`textflow.py`).**
+  - Replaced full-page X-projection in `Flow.next_column()` and `Flow.top_column()` with `_detect_column_strips()`, which splits lines at internal column gutters and filters out full-width headlines, mastheads, pull-quotes, and running footers — enabling smooth multi-column overflow across 2-column and 3-column magazine, newspaper, and academic layouts.
+- **Multi-Paragraph Column Cascade Reflow (`textflow.py`, `textedit/rewrite.py`).**
+  - Added atomic `Flow.move_xy()` content-stream `Tm` translation so editing **any** paragraph in a column (not just the last one) smoothly cascades overflowing lower paragraphs from the bottom of Column 1 to the top of Column 2 while shifting Column 2's text and annotations down — preserving 100% original fonts, glyphs, and kerning byte-for-byte.
+- **Broken-Encoding & Missing-ToUnicode Rescue (`textflow.py`, `textedit/extract.py`, `textedit/rewrite.py`).**
+  - Added whole-show content-stream removal (`Flow.dropped_shows`) in `Flow.take_out()` so paragraphs drawn with broken/variable-width CMaps or missing `/ToUnicode` tables are cleanly removed in place instead of falling back to opaque cover boxes.
+  - Added `_repair_broken_text()` to decompose compatibility ligatures (`ﬁ`/`ﬂ`/`ﬀ`/`ﬃ`/`ﬄ`/`ﬅ`/`ﬆ`), strip zero-width/BOM/`U+FFFD` garbage, and normalize non-breaking spaces before font matching and reflow.
+- **Column-Aware Reader Selection & Feedback (`static/textedit-ui.js`).**
+  - Guarded paragraph selection in multi-column layouts against absorbing full-width spanning headlines above a column, and surfaced `cascaded` and `encoding_repaired` status notes in the Reader UI.
+
 ## 1.1.1
 
 Turbo Native C++ Render Engine 2.0 (Persistent Handle Pool, Background Prefetch, Interactive Viewport & Native C++ Find-in-Page):
