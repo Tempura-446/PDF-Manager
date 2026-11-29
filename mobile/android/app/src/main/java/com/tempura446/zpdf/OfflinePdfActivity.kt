@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ColorMatrix
@@ -32,6 +33,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -75,7 +77,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     private lateinit var formatBadgeView: TextView
     private lateinit var pageLabel: TextView
     private lateinit var themePill: TextView
-    private lateinit var starBtn: TextView
+    private lateinit var starBtn: ImageButton
     private lateinit var pageSeek: SeekBar
 
     private val renderExecutor = Executors.newFixedThreadPool(2)
@@ -203,32 +205,34 @@ class OfflinePdfActivity : AppCompatActivity() {
             }
         }
 
-        // 3. Top Floating Translucent Header Bar
+        // 3. Top Floating Translucent Header Bar (48dp vector icon touch targets, zero emojis)
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = pillBg("#E6161B22", 0f, strokeColor = "#262D3A")
-            setPadding(dp(8), dp(10), dp(8), dp(10))
+            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.SURFACE_FLOATING, 0, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP
             )
         }
-        val backBtn = makeIconPill("←") { finish() }
+        val backBtn = UiTokens.iconButton(
+            this, R.drawable.ic_zpdf_back, "Back to Library", fillHex = UiTokens.SURFACE_CARD
+        ) { finish() }
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(dp(8), 0, dp(8), 0)
+                setMargins(dp(6), 0, dp(6), 0)
             }
         }
         formatBadgeView = TextView(this).apply {
             text = "PDF"
-            textSize = 10f
+            textSize = 10.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            background = pillBg("#EA4335", dp(6).toFloat())
+            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.BRAND_PRIMARY, 6)
             setPadding(dp(6), dp(2), dp(6), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -237,8 +241,8 @@ class OfflinePdfActivity : AppCompatActivity() {
         }
         titleView = TextView(this).apply {
             text = "ZPDF Reader"
-            setTextColor(Color.parseColor("#F3F4F6"))
-            textSize = 15f
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            textSize = 15.5f
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -247,18 +251,28 @@ class OfflinePdfActivity : AppCompatActivity() {
         titleCol.addView(formatBadgeView)
         titleCol.addView(titleView)
 
-        val searchBtn = makeIconPill("🔍") { showSearchSheet() }
-        val gridBtn = makeIconPill("▦") { showThumbnailGridSheet() }
-        gridBtn.setOnLongClickListener {
-            showTocSheet()
-            true
+        val searchBtn = UiTokens.iconButton(
+            this, R.drawable.ic_zpdf_search, "Search Document", fillHex = UiTokens.SURFACE_CARD
+        ) { showSearchSheet() }
+        val gridBtn = UiTokens.iconButton(
+            this, R.drawable.ic_zpdf_grid, "Page Thumbnails (long-press for Table of Contents)", fillHex = UiTokens.SURFACE_CARD
+        ) { showThumbnailGridSheet() }.apply {
+            setOnLongClickListener {
+                showTocSheet()
+                true
+            }
         }
-        starBtn = makeIconPill("☆") { toggleBookmark() }
-        starBtn.setOnLongClickListener {
-            showBookmarksDialog()
-            true
+        starBtn = UiTokens.iconButton(
+            this, R.drawable.ic_zpdf_star_outline, "Bookmark Page", fillHex = UiTokens.SURFACE_CARD
+        ) { toggleBookmark() }.apply {
+            setOnLongClickListener {
+                showBookmarksDialog()
+                true
+            }
         }
-        val settingsBtn = makeIconPill("⚙") { showSettingsSheet() }
+        val settingsBtn = UiTokens.iconButton(
+            this, R.drawable.ic_zpdf_settings, "Reading Settings and Tools", fillHex = UiTokens.SURFACE_CARD
+        ) { showSettingsSheet() }
 
         topBar.addView(backBtn)
         topBar.addView(titleCol)
@@ -270,8 +284,8 @@ class OfflinePdfActivity : AppCompatActivity() {
         // 4. Bottom Floating Scrubber & Theme Dock
         bottomDock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = pillBg("#E6161B22", dp(18).toFloat(), strokeColor = "#2A3242")
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.SURFACE_FLOATING, 18, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -283,6 +297,7 @@ class OfflinePdfActivity : AppCompatActivity() {
 
         pageSeek = SeekBar(this).apply {
             max = 0
+            contentDescription = "Page scrubber"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser && pageCount > 0) {
@@ -302,18 +317,22 @@ class OfflinePdfActivity : AppCompatActivity() {
         val dockRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, 0)
+            setPadding(0, dp(2), 0, 0)
         }
-        val prevBtn = makeMiniPill("‹") {
+        val prevBtn = UiTokens.iconButton(
+            this, R.drawable.ic_zpdf_chevron_left, "Previous Page", sizeDp = 44, iconPaddingDp = 10
+        ) {
             val step = if (readingMode == MODE_MANGA_RTL) 1 else -1
             goToPage(pageIndex + step)
         }
         pageLabel = TextView(this).apply {
             text = "Opening…"
-            setTextColor(Color.parseColor("#E5E7EB"))
-            textSize = 13.5f
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            textSize = 14f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            contentDescription = "Jump to page"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { promptJumpPage() }
         }
@@ -322,7 +341,9 @@ class OfflinePdfActivity : AppCompatActivity() {
             readerPrefs().edit().putInt("theme_mode", themeMode).apply()
             applyReadingTheme()
         }
-        val nextBtn = makeMiniPill("›") {
+        val nextBtn = UiTokens.iconButton(
+            this, R.drawable.ic_zpdf_chevron_right, "Next Page", sizeDp = 44, iconPaddingDp = 10
+        ) {
             val step = if (readingMode == MODE_MANGA_RTL) -1 else 1
             goToPage(pageIndex + step)
         }
@@ -620,10 +641,20 @@ class OfflinePdfActivity : AppCompatActivity() {
             topBar.visibility = View.VISIBLE
             bottomDock.visibility = View.VISIBLE
         }
-        topBar.animate().alpha(targetAlpha).setDuration(180).withEndAction {
+        if (!UiTokens.animationsEnabled(this)) {
+            topBar.alpha = targetAlpha
+            bottomDock.alpha = targetAlpha
+            if (!barsVisible) {
+                topBar.visibility = View.GONE
+                bottomDock.visibility = View.GONE
+            }
+            return
+        }
+        val dur = if (barsVisible) 180L else 140L
+        topBar.animate().alpha(targetAlpha).setDuration(dur).withEndAction {
             if (!barsVisible) topBar.visibility = View.GONE
         }.start()
-        bottomDock.animate().alpha(targetAlpha).setDuration(180).withEndAction {
+        bottomDock.animate().alpha(targetAlpha).setDuration(dur).withEndAction {
             if (!barsVisible) bottomDock.visibility = View.GONE
         }.start()
     }
@@ -632,13 +663,13 @@ class OfflinePdfActivity : AppCompatActivity() {
         val sheet = BottomSheetDialog(this)
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#161B22"))
+            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
             setPadding(dp(20), dp(16), dp(20), dp(24))
         }
 
         // Drag handle
         container.addView(View(this).apply {
-            background = pillBg("#374151", dp(3).toFloat())
+            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.BORDER_STRONG, 3)
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setMargins(0, 0, 0, dp(16))
@@ -702,6 +733,14 @@ class OfflinePdfActivity : AppCompatActivity() {
         })
         container.addView(toolsRow)
 
+        fun sheetAction(iconRes: Int, label: String, active: Boolean = false, onClick: () -> Unit): LinearLayout {
+            return UiTokens.iconTextPill(this, iconRes, label, active = active, minHeightDp = 44, onClick = onClick).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(4), 0, dp(4), 0)
+                }
+            }
+        }
+
         val actionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -709,15 +748,15 @@ class OfflinePdfActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(8)) }
         }
-        actionsRow.addView(toggleChip("🔍 Search", false) {
+        actionsRow.addView(sheetAction(R.drawable.ic_zpdf_search, "Search") {
             sheet.dismiss()
             showSearchSheet()
         })
-        actionsRow.addView(toggleChip("☰ Contents", false) {
+        actionsRow.addView(sheetAction(R.drawable.ic_zpdf_toc, "Contents") {
             sheet.dismiss()
             showTocSheet()
         })
-        actionsRow.addView(toggleChip("T Copy Text", false) {
+        actionsRow.addView(sheetAction(R.drawable.ic_zpdf_text, "Copy Text") {
             sheet.dismiss()
             showPageTextSheet()
         })
@@ -730,15 +769,15 @@ class OfflinePdfActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(8)) }
         }
-        actionsRow2.addView(toggleChip("▦ Pages", false) {
+        actionsRow2.addView(sheetAction(R.drawable.ic_zpdf_grid, "Pages") {
             sheet.dismiss()
             showThumbnailGridSheet()
         })
-        actionsRow2.addView(toggleChip("★ Bookmarks", false) {
+        actionsRow2.addView(sheetAction(R.drawable.ic_zpdf_star_outline, "Bookmarks") {
             sheet.dismiss()
             showBookmarksDialog()
         })
-        actionsRow2.addView(toggleChip("↗ Share", false) {
+        actionsRow2.addView(sheetAction(R.drawable.ic_zpdf_share, "Share") {
             sheet.dismiss()
             shareCurrentDocument()
         })
@@ -751,7 +790,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        actionsRow3.addView(toggleChip("✎ Draw / Highlight / Sign PDF", annotateMode) {
+        actionsRow3.addView(sheetAction(R.drawable.ic_zpdf_edit, "Draw / Highlight / Sign PDF", active = annotateMode) {
             sheet.dismiss()
             val fmt = synchronized(docLock) { document?.formatBadge }
             if (fmt != "PDF") {
@@ -1242,8 +1281,13 @@ class OfflinePdfActivity : AppCompatActivity() {
 
     private fun updateStarButton() {
         val marked = getBookmarks().contains(pageIndex.toString())
-        starBtn.text = if (marked) "★" else "☆"
-        starBtn.setTextColor(if (marked) Color.parseColor("#FBBF24") else Color.WHITE)
+        starBtn.setImageResource(
+            if (marked) R.drawable.ic_zpdf_star_filled else R.drawable.ic_zpdf_star_outline
+        )
+        starBtn.imageTintList = ColorStateList.valueOf(
+            UiTokens.color(if (marked) UiTokens.ACCENT_AMBER else UiTokens.TEXT_PRIMARY)
+        )
+        starBtn.contentDescription = if (marked) "Remove bookmark on page ${pageIndex + 1}" else "Bookmark page ${pageIndex + 1}"
     }
 
     private fun toggleBookmark() {
@@ -1325,12 +1369,19 @@ class OfflinePdfActivity : AppCompatActivity() {
     private fun toggleChip(label: String, active: Boolean, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
-            textSize = 12.5f
+            textSize = 13f
             gravity = Gravity.CENTER
+            minimumHeight = dp(44)
             setTypeface(null, Typeface.BOLD)
-            setTextColor(if (active) Color.WHITE else Color.parseColor("#CBD5E1"))
-            background = pillBg(if (active) "#EA4335" else "#232A36", dp(10).toFloat())
+            setTextColor(if (active) Color.WHITE else UiTokens.color(UiTokens.TEXT_SECONDARY))
+            background = UiTokens.rippleBg(
+                this@OfflinePdfActivity,
+                if (active) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_ELEVATED,
+                10,
+                strokeHex = if (active) null else UiTokens.BORDER_SUBTLE
+            )
             setPadding(dp(8), dp(10), dp(8), dp(10))
+            isSelected = active
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(dp(4), 0, dp(4), 0)
             }
@@ -1338,25 +1389,15 @@ class OfflinePdfActivity : AppCompatActivity() {
         }
     }
 
-    private fun makeIconPill(symbol: String, onClick: () -> Unit): TextView = TextView(this).apply {
-        text = symbol
-        textSize = 17f
-        gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
-        background = pillBg("#232A36", dp(10).toFloat())
-        val lp = LinearLayout.LayoutParams(dp(38), dp(36)).apply { setMargins(dp(3), 0, dp(3), 0) }
-        layoutParams = lp
-        setOnClickListener { onClick() }
-    }
-
     private fun makeMiniPill(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
         textSize = 13f
         setTypeface(null, Typeface.BOLD)
         gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
-        background = pillBg("#232A36", dp(10).toFloat())
-        setPadding(dp(12), dp(6), dp(12), dp(6))
+        minimumHeight = dp(44)
+        setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+        background = UiTokens.rippleBg(this@OfflinePdfActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+        setPadding(dp(12), dp(8), dp(12), dp(8))
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT

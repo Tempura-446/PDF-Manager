@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -27,6 +28,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -241,23 +243,20 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.parseColor("#0E1117"))
+            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
         }
 
-        // Top Header Bar
+        // Top Header Bar with Official ZPDF Seal Icon + Tactile Vector Action Pills
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(14), dp(16), dp(10))
+            setPadding(dp(16), dp(12), dp(16), dp(8))
         }
-        val logoBadge = TextView(this).apply {
-            text = "Z"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = pillBg("#EA4335", dp(10).toFloat())
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { setMargins(0, 0, dp(10), 0) }
+        val logoBadge = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "ZPDF"
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { setMargins(0, 0, dp(12), 0) }
         }
         val headerTitles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -267,35 +266,39 @@ class MainActivity : AppCompatActivity() {
             text = "ZPDF"
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
         })
         headerTitles.addView(TextView(this).apply {
             text = "Offline Library"
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
+            textSize = 12.5f
+            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
         })
 
-        val toolsPill = TextView(this).apply {
-            text = "Tools"
-            textSize = 12.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = pillBg("#232A36", dp(18).toFloat(), strokeColor = "#333C4D")
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+        val toolsPill = UiTokens.iconTextPill(
+            this,
+            iconRes = R.drawable.ic_zpdf_tools,
+            label = "Tools",
+            fillHex = UiTokens.SURFACE_ELEVATED,
+            textHex = UiTokens.TEXT_PRIMARY,
+            strokeHex = UiTokens.BORDER_SUBTLE,
+            minHeightDp = 44,
+        ) { showOfflineToolsSheet() }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, dp(8), 0) }
-            setOnClickListener { showOfflineToolsSheet() }
         }
 
         lanStatusPill = TextView(this).apply {
-            text = "Desktop LAN"
-            textSize = 12.5f
+            text = "Desktop"
+            textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#E5E7EB"))
-            background = pillBg("#1C222D", dp(18).toFloat(), strokeColor = "#2E3646")
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_CARD, 12, UiTokens.BORDER_SUBTLE)
             setPadding(dp(12), dp(8), dp(12), dp(8))
+            contentDescription = "Connect to ZPDF Desktop over local Wi-Fi"
             setOnClickListener {
                 val url = savedServerUrl()
                 if (url.isNullOrBlank()) promptServerUrl() else probeAndConnect(url, userInitiated = true)
@@ -312,10 +315,10 @@ class MainActivity : AppCompatActivity() {
 
         // Subtle status banner (hidden unless connecting or error)
         lanBanner = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#FCD34D"))
-            background = pillBg("#1B202A", dp(10).toFloat(), strokeColor = "#333C4D")
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            textSize = 13f
+            setTextColor(UiTokens.color(UiTokens.ACCENT_AMBER))
+            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_CARD, 12, UiTokens.BORDER_STRONG)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -324,15 +327,17 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { visibility = View.GONE }
         }
 
-        // Search input
+        // Search input (48dp accessible height)
         searchInput = EditText(this).apply {
             hint = "Search your library…"
-            setHintTextColor(Color.parseColor("#6B7280"))
-            setTextColor(Color.WHITE)
-            textSize = 14f
+            setHintTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            textSize = 14.5f
             isSingleLine = true
-            background = pillBg("#161B22", dp(12).toFloat(), strokeColor = "#262D3A")
-            setPadding(dp(14), dp(11), dp(14), dp(11))
+            minimumHeight = dp(48)
+            contentDescription = "Search your offline library"
+            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_CARD, 12, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -358,7 +363,7 @@ class MainActivity : AppCompatActivity() {
         emptyStateCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = pillBg("#161B22", dp(18).toFloat(), strokeColor = "#262D3A")
+            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_CARD, 16, UiTokens.BORDER_SUBTLE)
             setPadding(dp(24), dp(28), dp(24), dp(24))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -366,18 +371,19 @@ class MainActivity : AppCompatActivity() {
             ).apply { setMargins(dp(16), dp(16), dp(16), dp(16)) }
         }
         emptyStateCard.addView(TextView(this).apply {
-            text = "Read Anything. 100% Offline."
+            text = "Read & Edit. 100% Offline."
             textSize = 19f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
             gravity = Gravity.CENTER
         })
         emptyStateCard.addView(TextView(this).apply {
-            text = "Open PDFs, CBZ comics & manga, images, or Markdown/text notes with continuous vertical scroll, AMOLED night mode, auto-crop margins, and zero tracking."
-            textSize = 13.5f
-            setTextColor(Color.parseColor("#9CA3AF"))
+            text = "Open PDFs, CBZ comics & manga, images, or Markdown/text notes with continuous scroll, offline search, ink signing, camera scan, and zero tracking."
+            textSize = 14f
+            setLineSpacing(4f, 1.25f)
+            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
             gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(18))
+            setPadding(0, dp(10), 0, dp(20))
         })
         emptyStateCard.addView(TextView(this).apply {
             text = "Open Local File"
@@ -385,8 +391,9 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            background = pillBg("#EA4335", dp(12).toFloat())
-            setPadding(dp(20), dp(13), dp(20), dp(13))
+            minimumHeight = dp(48)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 12)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -394,18 +401,19 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { openDocLauncher.launch(OfflinePdfActivity.SUPPORTED_MIMES) }
         })
         emptyStateCard.addView(TextView(this).apply {
-            text = "Pair with ZPDF Desktop (LAN)"
-            textSize = 13.5f
+            text = "Camera Scan & Offline PDF Tools"
+            textSize = 14f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
             gravity = Gravity.CENTER
-            background = pillBg("#232A36", dp(12).toFloat())
-            setPadding(dp(16), dp(11), dp(16), dp(11))
+            minimumHeight = dp(48)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            setOnClickListener { promptServerUrl() }
+            setOnClickListener { showOfflineToolsSheet() }
         })
 
         // Recent Files Bookshelf RecyclerView
@@ -418,7 +426,7 @@ class MainActivity : AppCompatActivity() {
                 0,
                 1f
             )
-            setPadding(dp(14), dp(2), dp(14), dp(92))
+            setPadding(dp(16), dp(2), dp(16), dp(96))
             clipToPadding = false
         }
 
@@ -429,16 +437,18 @@ class MainActivity : AppCompatActivity() {
         homeContainer.addView(emptyStateCard)
         homeContainer.addView(recentsRecycler)
 
-        // Extended FAB ("+ Open")
+        // Extended FAB ("Open File") — 56dp height, tactile RippleDrawable
         openFab = TextView(this).apply {
             text = "+  Open File"
-            textSize = 14.5f
+            textSize = 15f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            background = pillBg("#EA4335", dp(26).toFloat())
+            minimumHeight = dp(52)
+            contentDescription = "Open a local PDF, CBZ, image, or text file"
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 26)
             elevation = dp(8).toFloat()
-            setPadding(dp(20), dp(14), dp(20), dp(14))
+            setPadding(dp(22), dp(14), dp(22), dp(14))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -649,7 +659,7 @@ class MainActivity : AppCompatActivity() {
         chipsRow.removeAllViews()
         val items = listOf(
             "All" to FILTER_ALL,
-            "★ Favorites" to FILTER_FAV,
+            "Favorites" to FILTER_FAV,
             "PDF" to FILTER_PDF,
             "CBZ & Docs" to FILTER_OTHER,
         )
@@ -657,15 +667,19 @@ class MainActivity : AppCompatActivity() {
             val active = (key == activeFilter)
             val chip = TextView(this).apply {
                 text = label
-                textSize = 12.5f
+                textSize = 13f
+                gravity = Gravity.CENTER
+                minimumHeight = dp(40)
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(if (active) Color.WHITE else Color.parseColor("#9CA3AF"))
-                background = pillBg(
-                    if (active) "#EA4335" else "#161B22",
-                    dp(16).toFloat(),
-                    strokeColor = if (active) null else "#262D3A"
+                setTextColor(if (active) Color.WHITE else UiTokens.color(UiTokens.TEXT_SECONDARY))
+                background = UiTokens.rippleBg(
+                    this@MainActivity,
+                    if (active) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_CARD,
+                    18,
+                    strokeHex = if (active) null else UiTokens.BORDER_SUBTLE
                 )
-                setPadding(dp(12), dp(7), dp(12), dp(7))
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                isSelected = active
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -916,7 +930,7 @@ class MainActivity : AppCompatActivity() {
             val meta: TextView,
             val progFill: View,
             val progTrack: FrameLayout,
-            val favBtn: TextView,
+            val favBtn: ImageButton,
         ) : RecyclerView.ViewHolder(card)
 
         override fun getItemCount(): Int = items.size
@@ -925,17 +939,17 @@ class MainActivity : AppCompatActivity() {
             val card = LinearLayout(parent.context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = pillBg("#161B22", dp(14).toFloat(), strokeColor = "#262D3A")
-                setPadding(dp(12), dp(12), dp(12), dp(12))
+                background = UiTokens.rippleBg(parent.context, UiTokens.SURFACE_CARD, 14, UiTokens.BORDER_SUBTLE)
+                setPadding(dp(12), dp(12), dp(8), dp(12))
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, dp(5), 0, dp(5)) }
+                ).apply { setMargins(0, dp(6), 0, dp(6)) }
             }
 
             val thumbFrame = FrameLayout(parent.context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(54), dp(72)).apply { setMargins(0, 0, dp(14), 0) }
-                background = pillBg("#0E1117", dp(8).toFloat(), strokeColor = "#2E3646")
+                layoutParams = LinearLayout.LayoutParams(dp(56), dp(74)).apply { setMargins(0, 0, dp(14), 0) }
+                background = UiTokens.shapeBg(parent.context, UiTokens.BG_CANVAS, 8, UiTokens.BORDER_SUBTLE)
             }
             val thumb = ImageView(parent.context).apply {
                 layoutParams = FrameLayout.LayoutParams(
@@ -943,13 +957,14 @@ class MainActivity : AppCompatActivity() {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
                 scaleType = ImageView.ScaleType.CENTER_CROP
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             val badge = TextView(parent.context).apply {
-                textSize = 9.5f
+                textSize = 10f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.WHITE)
-                background = pillBg("#CCEA4335", dp(4).toFloat())
-                setPadding(dp(4), dp(1), dp(4), dp(1))
+                background = UiTokens.shapeBg(parent.context, UiTokens.BRAND_PRIMARY, 4)
+                setPadding(dp(5), dp(1), dp(5), dp(1))
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -964,15 +979,15 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val title = TextView(parent.context).apply {
-                textSize = 15f
+                textSize = 15.5f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor("#F3F4F6"))
+                setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
             val meta = TextView(parent.context).apply {
-                textSize = 12f
-                setTextColor(Color.parseColor("#8B949E"))
+                textSize = 12.5f
+                setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
                 setPadding(0, dp(4), 0, dp(8))
             }
             val progTrack = FrameLayout(parent.context).apply {
@@ -980,22 +995,26 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     dp(4)
                 )
-                background = pillBg("#262D3A", dp(2).toFloat())
+                background = UiTokens.shapeBg(parent.context, UiTokens.BORDER_SUBTLE, 2)
             }
             val progFill = View(parent.context).apply {
                 layoutParams = FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT)
-                background = pillBg("#EA4335", dp(2).toFloat())
+                background = UiTokens.shapeBg(parent.context, UiTokens.BRAND_PRIMARY, 2)
             }
             progTrack.addView(progFill)
             infoCol.addView(title)
             infoCol.addView(meta)
             infoCol.addView(progTrack)
 
-            val favBtn = TextView(parent.context).apply {
-                textSize = 20f
-                gravity = Gravity.CENTER
-                setPadding(dp(10), dp(8), dp(4), dp(8))
-            }
+            val favBtn = UiTokens.iconButton(
+                parent.context,
+                iconRes = R.drawable.ic_zpdf_star_outline,
+                contentDesc = "Toggle favorite",
+                tintHex = UiTokens.TEXT_MUTED,
+                fillHex = UiTokens.SURFACE_CARD,
+                sizeDp = 48,
+                iconPaddingDp = 12,
+            ) {}
 
             card.addView(thumbFrame)
             card.addView(infoCol)
@@ -1024,10 +1043,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            holder.favBtn.text = if (doc.favorite) "★" else "☆"
-            holder.favBtn.setTextColor(
-                if (doc.favorite) Color.parseColor("#FBBF24") else Color.parseColor("#6B7280")
+            holder.favBtn.setImageResource(
+                if (doc.favorite) R.drawable.ic_zpdf_star_filled else R.drawable.ic_zpdf_star_outline
             )
+            holder.favBtn.imageTintList = ColorStateList.valueOf(
+                UiTokens.color(if (doc.favorite) UiTokens.ACCENT_AMBER else UiTokens.TEXT_MUTED)
+            )
+            holder.favBtn.contentDescription =
+                if (doc.favorite) "Remove ${doc.title} from favorites" else "Add ${doc.title} to favorites"
             holder.favBtn.setOnClickListener {
                 RecentDocsStore.toggleFavorite(this@MainActivity, doc.uri)
                 refreshLibrary()

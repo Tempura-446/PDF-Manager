@@ -282,6 +282,21 @@ def test_v110_frontend_and_android_wiring():
     res_dir = android_dir / "res"
     assert (res_dir / "values" / "themes.xml").is_file()
     assert (res_dir / "drawable" / "ic_launcher_background.xml").is_file()
+    assert (android_dir / "java" / "com" / "tempura446" / "zpdf" / "UiTokens.kt").is_file()
+    for icon_name in (
+        "ic_zpdf_back.xml",
+        "ic_zpdf_search.xml",
+        "ic_zpdf_grid.xml",
+        "ic_zpdf_star_outline.xml",
+        "ic_zpdf_star_filled.xml",
+        "ic_zpdf_settings.xml",
+        "ic_zpdf_toc.xml",
+        "ic_zpdf_text.xml",
+        "ic_zpdf_share.xml",
+        "ic_zpdf_edit.xml",
+        "ic_zpdf_tools.xml",
+    ):
+        assert (res_dir / "drawable" / icon_name).is_file(), f"Missing vector icon {icon_name}"
     assert (res_dir / "mipmap-anydpi-v26" / "ic_launcher.xml").is_file()
     assert (res_dir / "mipmap-anydpi-v26" / "ic_launcher_round.xml").is_file()
     for bucket in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):

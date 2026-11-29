@@ -12,6 +12,9 @@ ZPDF Android 4.0 (Phase 3) — Offline Freehand Ink / Highlighter / Signature, C
   - Added interactive freehand **Draw / Highlight / Sign PDF** mode directly over the rendered PDF page with normalized `[0..1]` coordinate mapping, color swatches, translucent highlighter (`PDExtendedGraphicsState` alpha), Undo/Clear, and permanent vector burning into a saved PDF copy (`Save PDF`).
 - **On-Device Camera Document Scanner & Offline PDF Power Tools (`MobilePdfTools.kt`, `MainActivity.kt`, `res/xml/file_paths.xml`).**
   - Added **Tools** bottom sheet on Home with 100% offline **Camera Scan to PDF** (multi-page camera capture via `FileProvider` + document contrast boost), **Photos to PDF** (multi-image gallery picker), **Merge PDFs** (`PDFMergerUtility`), and **Split / Extract Pages** (`1-3, 5`).
+- **UI/UX Pro Max GUI Rework (`UiTokens.kt`, 16 Vector Drawables, `MainActivity.kt`, `OfflinePdfActivity.kt`, `themes.xml`).**
+  - Replaced all emoji/text icons with a cohesive 24dp Lucide-style Android Vector Drawable icon set (`ic_zpdf_*.xml`) and official ZPDF seal logo in the Home header.
+  - Enforced `>= 48×48dp` Android touch targets, tactile `RippleDrawable` press states on every button/chip/card, WCAG AA `>= 4.5:1` dark-mode contrast tokens (`UiTokens.kt`), descriptive `contentDescription` accessibility labels, and reduced-motion awareness.
 
 ## 1.6.0
 
