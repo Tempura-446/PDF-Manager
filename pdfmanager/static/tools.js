@@ -252,7 +252,12 @@ function recentTools() { try { return JSON.parse(localStorage.getItem("pdfm-rece
 function rememberTool(id) {
   try { localStorage.setItem("pdfm-recent-tools", JSON.stringify([id, ...recentTools().filter((t) => t !== id)].slice(0, 6))); } catch (e) {}
 }
-const _READABLE_EXTS = [".cbz", ".cbr", ".epub"];
+const _READABLE_EXTS = [
+  ".cbz", ".cbr", ".epub", ".fb2",
+  ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".odp", ".rtf",
+  ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".log",
+  ".html", ".htm", ".eml", ".tif", ".tiff", ".dxf", ".dwg",
+];
 const _isReadableDoc = (f) => isPdf(f) || _READABLE_EXTS.some((ext) => (f.name || "").toLowerCase().endsWith(ext));
 const _isReadableImg = (f) => /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(f.name);
 async function openFilesInReader(list) {

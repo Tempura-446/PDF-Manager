@@ -4,6 +4,21 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.4.0
+
+Universal File Format Engine (30+ File Types Across Every ZPDF Feature):
+
+- **Universal On-the-Fly Document Adapter (`universal.py`, `server/reader_routes.py`, `gui.py`).**
+  - Added `pdfmanager/universal.py` with a 150 MB thread-safe LRU cache converting **30+ file types** transparently into PDFs so **every** ZPDF feature (Reader, Turbo C++ Render, Cross-Page Find, Kokoro-82M Read-Aloud, Study/Anki, Obsidian KB Bundle, Smart Redline Diff, OCR, Translation, Annotations, Redaction, Signing, and Bookshelf FTS5/RAG) works seamlessly on:
+    - **Office**: `.docx`, `.doc`, `.xlsx`, `.xls`, `.pptx`, `.ppt`, `.odt`, `.ods`, `.odp`, `.rtf` (with pure-Python offline XML/RTF fallbacks when LibreOffice is absent).
+    - **Text, Markdown, Data, Web & Email**: `.txt`, `.md`, `.markdown`, `.csv`, `.tsv`, `.json`, `.xml`, `.yaml`, `.yml`, `.log`, `.html`, `.htm`, `.eml`.
+    - **E-Books & Comics**: `.epub`, `.fb2` (FictionBook XML), `.cbz`, `.cbr`.
+    - **Multi-Page Scans & Images**: `.tif`/`.tiff` (all frames), `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`.
+    - **CAD**: `.dxf`, `.dwg`.
+  - Added `POST /api/convert/universal` for browser drag-and-drop & file-picker conversion with static safe filename mapping.
+- **Universal Bookshelf, Cover Thumbnails & FTS5 Search (`bookshelf.py`, `library_index.py`, `static/tabs.js`, `static/reader.js`, `static/tools.js`).**
+  - Expanded Bookshelf scanning, cover thumbnail generation, SQLite FTS5 indexing, *Ask Your Bookshelf* RAG, and Reader/desktop Open dialogs to support all document, office, e-book, comic, email, CAD, and multi-page TIFF formats.
+
 ## 1.3.0
 
 Real-World Hardening Pass — Asymmetric Column Guard, Live In-Canvas Reflow Preview, Auto-OCR Broken-Encoding Rescue, Idle Memory Trimmer & Android Offline Reader 2.0:

@@ -15,9 +15,9 @@ import threading
 import zipfile
 from pathlib import Path
 
-from pdfmanager import appdata, cbz, core
+from pdfmanager import appdata, cbz, core, universal
 
-BOOK_EXTS = {".pdf", ".cbz", ".cbr", ".epub"}
+BOOK_EXTS = universal.BOOKSHELF_EXTS
 _LOG = logging.getLogger("zpdf")
 _CACHE_LOCK = threading.Lock()
 _SCAN_KEY = None
@@ -292,6 +292,29 @@ def _render_cover_pil(path, max_w=240):
             imgs.sort(key=lambda inf: (0 if "cover" in inf.filename.lower() else 1, _natural_key(inf.filename)))
             with Image.open(io.BytesIO(zf.read(imgs[0]))) as im:
                 pil = ImageOps.exif_transpose(im).convert("RGB")
+    elif ext in universal.CONVERTIBLE_EXTS:
+        pdf_bytes = universal.to_pdf_bytes_cached(p)
+        if isinstance(pdf_bytes, Exception):
+            return None
+        import pypdfium2 as pdfium
+
+        doc = pdfium.PdfDocument(pdf_bytes)
+        try:
+            if len(doc) <= 0:
+                return None
+            page = doc[0]
+            try:
+                pw, _ = page.get_size()
+                scale = max(0.35, min(2.0, max_w / max(pw, 1.0)))
+                bm = page.render(scale=scale)
+                try:
+                    pil = bm.to_pil().convert("RGB")
+                finally:
+                    bm.close()
+            finally:
+                page.close()
+        finally:
+            doc.close()
     else:
         return None
 

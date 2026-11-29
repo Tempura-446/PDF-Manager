@@ -72,7 +72,27 @@ export const Tabs = (Base) => class extends Base {
       }
       return;
     }
-    if (/\.(png|jpe?g|webp|bmp|tiff?)$/i.test(name)) {
+    if (/\.(fb2|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|md|markdown|csv|tsv|json|xml|ya?ml|log|html?|eml|tiff?)$/i.test(name)) {
+      if (this.loading) this.loading.hidden = false;
+      try {
+        const res = await fetch("/api/convert/universal", {
+          method: "POST",
+          headers: { "X-Pdfm-Token": this.token, "X-Pdfm-Filename": encodeURIComponent(name) },
+          body: await file.arrayBuffer(),
+        });
+        if (!res.ok) {
+          const msg = (await res.json().catch(() => ({}))).error || res.statusText;
+          this.toast(msg);
+          return;
+        }
+        const pdfBytes = new Uint8Array(await res.arrayBuffer());
+        await this.openBytes(pdfBytes, name.replace(/\.[^.]+$/, ".pdf"), password);
+      } finally {
+        if (this.loading) this.loading.hidden = true;
+      }
+      return;
+    }
+    if (/\.(png|jpe?g|webp|bmp|gif)$/i.test(name)) {
       await this.openImageFiles([file], password);
       return;
     }
