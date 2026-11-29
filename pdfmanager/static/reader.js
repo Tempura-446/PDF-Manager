@@ -506,6 +506,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       this.#menuItem("moon", "Page theme: Smart Night", () => this.setPageTheme(pageTheme === "night" ? "light" : "night"), pageTheme === "night"),
       this.#menuItem("book", "Page theme: Warm Sepia", () => this.setPageTheme(pageTheme === "sepia" ? "light" : "sepia"), pageTheme === "sepia"),
       this.#menuItem("screen", "Page theme: E-Ink High Contrast", () => this.setPageTheme(pageTheme === "eink" ? "light" : "eink"), pageTheme === "eink"),
+      this.#menuItem("screen", "Turbo Native Render (PDFium C++ — CAD / Huge PDFs)", () => this.toggleTurboMode(), !!this._turbo?.active),
       this.#menuItem("link", "Ask before opening web links", () => store.set("pdfm-link-ask", !store.get("pdfm-link-ask", true)), store.get("pdfm-link-ask", true)),
       el("hr"),
       this.#menuItem("full", "Full screen", () => this.toggleFullscreen()),
@@ -2211,6 +2212,128 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     }
   }
 
+  toggleTurboMode() {
+    if (!this.doc) return;
+    if (this._turbo?.active) {
+      this.closeTurboMode();
+      return;
+    }
+    const fileId = this.activeTab?.fileId;
+    if (!fileId) {
+      this.toast("Turbo Native Render works for files opened from disk (Bookshelf, Recent, or Open).");
+      return;
+    }
+    const total = this.pdfViewer?.pagesCount || this.doc?.numPages || 1;
+    const startPage = this.currentPage || 1;
+    const dpiSel = el("select", { class: "rd-tts-speed", "aria-label": "Render DPI" },
+      ...[100, 144, 200, 260].map((d) => el("option", { value: String(d) }, `${d} DPI`)),
+    );
+    dpiSel.value = String(store.get("pdfm-turbo-dpi", 144) || 144);
+    const pageLbl = el("span", { class: "rd-tts-status" }, `Page ${startPage} / ${total}`);
+    const prevBtn = el("button", { type: "button", class: "rd-btn", onclick: () => this._renderTurboPage((this._turbo?.page || 1) - 1) }, "‹ Prev");
+    const nextBtn = el("button", { type: "button", class: "rd-btn", onclick: () => this._renderTurboPage((this._turbo?.page || 1) + 1) }, "Next ›");
+    const exitBtn = el("button", { type: "button", class: "rd-btn", onclick: () => this.closeTurboMode() }, "Exit Turbo");
+    const img = el("img", { alt: "Turbo rendered PDF page" });
+    const stage = el("div", { class: "rd-turbo-stage" }, img);
+    const overlay = el("div", { class: "rd-turbo-overlay", role: "dialog", "aria-label": "Turbo Native Render", tabIndex: -1 },
+      el("div", { class: "rd-turbo-bar" },
+        el("span", { class: "rd-turbo-title" }, `Turbo Native C++ Render · ${this.activeTab?.name || "PDF"}`),
+        prevBtn,
+        pageLbl,
+        nextBtn,
+        dpiSel,
+        exitBtn,
+      ),
+      stage,
+    );
+    dpiSel.addEventListener("change", () => {
+      const d = Number(dpiSel.value) || 144;
+      store.set("pdfm-turbo-dpi", d);
+      if (this._turbo?.active) {
+        this._turbo.dpi = d;
+        this._renderTurboPage(this._turbo.page);
+      }
+    });
+    const onKey = (e) => {
+      if (!this._turbo?.active) return;
+      if (e.key === "Escape") { e.preventDefault(); this.closeTurboMode(); }
+      else if (e.key === "ArrowRight" || e.key === "PageDown") { e.preventDefault(); this._renderTurboPage(this._turbo.page + 1); }
+      else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); this._renderTurboPage(this._turbo.page - 1); }
+    };
+    window.addEventListener("keydown", onKey);
+    this._turbo = {
+      active: true,
+      fileId,
+      page: startPage,
+      total,
+      dpi: Number(dpiSel.value) || 144,
+      seq: 0,
+      blobUrl: null,
+      overlay,
+      img,
+      pageLbl,
+      prevBtn,
+      nextBtn,
+      onKey,
+    };
+    this.root.append(overlay);
+    overlay.focus();
+    this._renderTurboPage(startPage);
+  }
+
+  closeTurboMode() {
+    const t = this._turbo;
+    if (!t) return;
+    t.active = false;
+    window.removeEventListener("keydown", t.onKey);
+    if (t.blobUrl) {
+      try { URL.revokeObjectURL(t.blobUrl); } catch (_) {}
+      t.blobUrl = null;
+    }
+    t.overlay?.remove();
+    const syncPage = t.page;
+    this._turbo = null;
+    if (this.doc && syncPage && syncPage !== this.currentPage) {
+      this.goToPage(syncPage);
+    }
+  }
+
+  async _renderTurboPage(targetPage) {
+    const t = this._turbo;
+    if (!t?.active) return;
+    const pg = Math.max(1, Math.min(t.total, Number(targetPage) || 1));
+    t.page = pg;
+    const seq = ++t.seq;
+    t.prevBtn.disabled = pg <= 1;
+    t.nextBtn.disabled = pg >= t.total;
+    t.pageLbl.textContent = `Page ${pg} / ${t.total} · Rendering…`;
+    const headers = this.token ? { "X-Pdfm-Token": this.token } : {};
+    try {
+      const url = `/api/render/page?id=${encodeURIComponent(t.fileId)}&page=${pg}&dpi=${t.dpi}&fmt=webp`;
+      const res = await fetch(url, { headers });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const countHdr = Number(res.headers.get("X-Pdfm-Page-Count"));
+      if (countHdr > 0) t.total = countHdr;
+      const blob = await res.blob();
+      if (!t.active || seq !== t.seq) return;
+      const objUrl = URL.createObjectURL(blob);
+      if (t.blobUrl) { try { URL.revokeObjectURL(t.blobUrl); } catch (_) {} }
+      t.blobUrl = objUrl;
+      t.img.src = objUrl;
+      t.pageLbl.textContent = `Page ${pg} / ${t.total}`;
+      t.nextBtn.disabled = pg >= t.total;
+      // Prefetch next page into server C++ PDFium LRU cache
+      if (pg < t.total) {
+        fetch(`/api/render/page?id=${encodeURIComponent(t.fileId)}&page=${pg + 1}&dpi=${t.dpi}&fmt=webp`, { headers }).catch(() => {});
+      }
+    } catch (err) {
+      if (t.active && seq === t.seq) {
+        t.pageLbl.textContent = `Page ${pg} / ${t.total} · Error`;
+        this.toast(`Turbo render failed: ${err?.message || err}`);
+      }
+    }
+  }
+
   async openNeighborChapter(delta = 1) {
     const fileId = this.activeTab?.fileId;
     if (!fileId) {
@@ -2392,6 +2515,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       { icon: "moon", label: "Page theme: Smart Night", words: "dark pages night invert reading", run: () => this.setPageTheme(this.pageTheme() === "night" ? "light" : "night") },
       { icon: "book", label: "Page theme: Warm Sepia", words: "sepia warm paper reading comfort", run: () => this.setPageTheme(this.pageTheme() === "sepia" ? "light" : "sepia") },
       { icon: "screen", label: "Page theme: E-Ink High Contrast", words: "eink grayscale monochrome contrast paper", run: () => this.setPageTheme(this.pageTheme() === "eink" ? "light" : "eink") },
+      { icon: "screen", label: "Turbo Native Render (PDFium C++ — CAD / Huge PDFs)", words: "turbo fast render pdfium native cad blueprint huge large speed", run: () => this.toggleTurboMode() },
       { icon: "layers", label: "Workspace sessions (save / restore tabs)", words: "workspace session tabs split view restore save", run: () => this.openWorkspaceSessions() },
       { icon: "edittext", label: "Edit all OCR text-layer words", words: "ocr typo fix invisible text layer replace", run: () => this.openCheckOcr(null, { allWords: true }) },
       { icon: "hand", label: "Hand tool", words: "drag scroll pan", run: () => this.toggleHand() },

@@ -4,6 +4,17 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.1.0
+
+Native Offline Android PDF Reader & Turbo C++ PDFium Render Mode:
+
+- **Standalone Offline Native Android PDF Reader (`mobile/android/.../OfflinePdfActivity.kt`, `MainActivity.kt`, `AndroidManifest.xml`).**
+  - Upgraded the Android APK so it works **100% offline in Airplane Mode** using Android's native C++ `PdfRenderer` — with pinch-to-zoom & pan, double-tap fit reset, jump-to-page, hardware Night Mode color inversion, and automatic offline fallback when opening PDFs away from your desktop Wi-Fi.
+- **Turbo Native Render Mode for Massive & CAD PDFs (`turborender.py`, `server/reader_routes.py`, `gui.py`, `static/reader.js`, `static/reader-render.js`, `static/reader.css`, `static/pdfjs.js`).**
+  - Added C++ PDFium server-side page rasterization (`GET /api/render/page`) backed by a bounded thread-safe LRU cache (32 pages / 48 MB cap) serving crisp WebP/PNG renders with next-page prefetching.
+  - Added **Turbo Native Render (PDFium C++ — CAD / Huge PDFs)** in the Reader More menu & `Ctrl+K` Command Palette (`100–260 DPI`, keyboard arrows, `Escape` to exit back to PDF.js at the synced page).
+  - Enabled hardware-accelerated PDF.js canvas rendering (`enableHWA: true`) in `pdfjs.js`.
+
 ## 1.0.0
 
 **ZPDF 1.0.0 — Milestone Stable Release:**

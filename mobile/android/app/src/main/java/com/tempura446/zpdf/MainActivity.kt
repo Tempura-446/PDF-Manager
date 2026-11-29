@@ -57,6 +57,14 @@ class MainActivity : AppCompatActivity() {
                 webView.loadUrl(url)
             }
         }
+
+        @JavascriptInterface
+        fun openOfflineReader() {
+            runOnUiThread {
+                OfflinePdfActivity.launch(this@MainActivity, pendingPdfUri)
+                pendingPdfUri = null
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -127,18 +135,25 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
+                    pendingPdfUri?.let { uri ->
+                        pendingPdfUri = null
+                        OfflinePdfActivity.launch(this@MainActivity, uri)
+                        return
+                    }
                     val savedUrl = getPreferences(Context.MODE_PRIVATE).getString(KEY_SERVER_URL, DEFAULT_URL) ?: DEFAULT_URL
                     val escapedUrl = android.text.TextUtils.htmlEncode(savedUrl)
                     val html = """
                         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
                         <style>body{font-family:system-ui,sans-serif;background:#111318;color:#f3f4f6;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center}
                         .card{max-width:360px;background:#1b1f27;border:1px solid #2e3440;border-radius:14px;padding:24px}
-                        button{margin:8px 4px;padding:12px 18px;border-radius:10px;border:0;font-size:15px;font-weight:600;cursor:pointer}
+                        button{margin:6px 4px;padding:12px 16px;border-radius:10px;border:0;font-size:14px;font-weight:600;cursor:pointer}
+                        .offline{display:block;width:100%;background:#2563eb;color:#fff;margin:12px 0 6px}
                         .pri{background:#d93829;color:#fff}.sec{background:#2e3440;color:#f3f4f6}code{color:#93c5fd}</style></head>
-                        <body><div class="card"><h2>ZPDF Desktop Not Reachable</h2>
-                        <p>Start ZPDF on your computer with LAN companion mode enabled, or update the server address.</p>
-                        <p><code>$escapedUrl</code></p>
-                        <button class="pri" onclick="ZpdfAndroid.retryConnection()">Retry</button>
+                        <body><div class="card"><h2>ZPDF Mobile</h2>
+                        <p>Open any local PDF on this phone 100% offline, or connect to ZPDF Desktop over local Wi-Fi.</p>
+                        <button class="offline" onclick="ZpdfAndroid.openOfflineReader()">Open Local PDF (Offline)</button>
+                        <p style="font-size:12px;opacity:.75;margin-top:14px">Desktop LAN: <code>$escapedUrl</code></p>
+                        <button class="pri" onclick="ZpdfAndroid.retryConnection()">Connect Desktop</button>
                         <button class="sec" onclick="ZpdfAndroid.openSettings()">Change URL</button>
                         </div></body></html>
                     """.trimIndent()
