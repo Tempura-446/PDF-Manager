@@ -4,6 +4,16 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.4.1
+
+Android App Launcher Icon & Instant Cold-Start Fix:
+
+- **ZPDF Adaptive & Legacy Android Launcher Icons (`mobile/android/app/src/main/res/`, `AndroidManifest.xml`).**
+  - Added full Android adaptive launcher icons (`mipmap-anydpi-v26/ic_launcher.xml`, `ic_launcher_round.xml`, red-coral gradient background, and monochrome themed icon) plus crisp `mdpi`–`xxxhdpi` PNGs generated directly from ZPDF's Chinese-brush seal icon (`appicon.py`), and wired `android:icon` and `android:roundIcon` in `AndroidManifest.xml`.
+- **Instant Cold-Start Home Screen — Zero Black-Screen Hang (`MainActivity.kt`).**
+  - Fixed a real-device startup hang where WebView tried to connect to the emulator-only address `http://10.0.2.2:8765/` and sat on a black screen for 60+ seconds waiting for TCP timeout.
+  - `MainActivity` now paints the ZPDF Mobile Home screen immediately on launch (with Android 15 edge-to-edge system-bar insets), opens incoming PDF `ACTION_VIEW` intents directly in the 100% offline native `OfflinePdfActivity`, and probes user-configured desktop LAN URLs with a fast 2.5-second non-blocking timeout.
+
 ## 1.4.0
 
 Universal File Format Engine (30+ File Types Across Every ZPDF Feature):
