@@ -103,7 +103,7 @@ class OfflinePdfActivity : AppCompatActivity() {
         topBar.addView(nightBtn)
         topBar.addView(lanBtn)
 
-        // Main pinch-zoomable page surface
+        // Main pinch-zoomable page surface with swipe left/right page turning
         pageView = ZoomPdfImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -111,6 +111,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                 1f
             )
             setBackgroundColor(Color.parseColor("#0F1114"))
+            onSwipePage = { delta -> showPage(pageIndex + delta) }
         }
 
         // Bottom navigation bar
@@ -148,6 +149,10 @@ class OfflinePdfActivity : AppCompatActivity() {
             openDocLauncher.launch(arrayOf("application/pdf"))
         }
     }
+
+    private var currentDocKey: String? = null
+
+    private fun posPrefs() = getSharedPreferences("zpdf_offline_pos", MODE_PRIVATE)
 
     private fun makeBarButton(label: String, onClick: () -> Unit): Button {
         return Button(this).apply {
@@ -195,6 +200,7 @@ class OfflinePdfActivity : AppCompatActivity() {
         } catch (_: Exception) {
             // Keep default filename
         }
+        currentDocKey = uri.toString()
         titleView.text = displayName
         pageLabel.text = "Opening…"
 
@@ -210,6 +216,7 @@ class OfflinePdfActivity : AppCompatActivity() {
 
                 val newPfd = ParcelFileDescriptor.open(cacheFile, ParcelFileDescriptor.MODE_READ_ONLY)
                 val newRenderer = PdfRenderer(newPfd)
+                val savedPage = posPrefs().getInt(uri.toString(), 0)
 
                 synchronized(renderLock) {
                     closeRendererLocked()
@@ -217,10 +224,11 @@ class OfflinePdfActivity : AppCompatActivity() {
                     pfd = newPfd
                     renderer = newRenderer
                     pageCount = newRenderer.pageCount
-                    pageIndex = 0
+                    pageIndex = savedPage.coerceIn(0, max(0, newRenderer.pageCount - 1))
                 }
+                val startIdx = pageIndex
                 runOnUiThread {
-                    showPage(0)
+                    showPage(startIdx)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -235,6 +243,9 @@ class OfflinePdfActivity : AppCompatActivity() {
         if (pageCount <= 0) return
         val clamped = targetIndex.coerceIn(0, pageCount - 1)
         pageIndex = clamped
+        currentDocKey?.let { key ->
+            posPrefs().edit().putInt(key, clamped).apply()
+        }
         prevBtn.isEnabled = clamped > 0
         nextBtn.isEnabled = clamped < pageCount - 1
         pageLabel.text = "Page ${clamped + 1} / $pageCount"
@@ -326,6 +337,7 @@ class OfflinePdfActivity : AppCompatActivity() {
  * Lightweight pinch-to-zoom, pan, and double-tap-reset ImageView for crisp offline PDF viewing.
  */
 private class ZoomPdfImageView(context: Context) : ImageView(context) {
+    var onSwipePage: ((Int) -> Unit)? = null
     private val imgMatrix = Matrix()
     private var currentScale = 1f
     private var lastX = 0f
@@ -354,6 +366,22 @@ private class ZoomPdfImageView(context: Context) : ImageView(context) {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 fitToView()
                 return true
+            }
+
+            override fun onFling(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                velocityX: Float,
+                velocityY: Float
+            ): Boolean {
+                if (e1 == null || currentScale > 1.05f) return false
+                val dx = e2.x - e1.x
+                val dy = e2.y - e1.y
+                if (kotlin.math.abs(dx) > 100f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f && kotlin.math.abs(velocityX) > 250f) {
+                    onSwipePage?.invoke(if (dx < 0f) 1 else -1)
+                    return true
+                }
+                return false
             }
         }
     )

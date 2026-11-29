@@ -262,6 +262,14 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 q=qs.get("q", [""])[0],
                 rotation=qs.get("rotation", ["0"])[0],
             )
+        if path == "/api/render/find":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            return self._turbo_render_find(
+                file_id=qs.get("id", [""])[0],
+                page=qs.get("page", ["1"])[0],
+                q=qs.get("q", [""])[0],
+                direction=qs.get("dir", ["1"])[0],
+            )
         if path.startswith("/api/library/thumb/"):
             return self._library_thumb(path.split("/api/library/thumb/", 1)[1])
         if path == "/api/stamps":  # the stamps of your own (stamps.py)

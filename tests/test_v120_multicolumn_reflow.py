@@ -225,3 +225,62 @@ def test_v120_frontend_multicolumn_and_encoding_wiring():
     assert "baseW * 1.55" in ui_js
     assert "u.cascaded" in ui_js
     assert "u.encoding_repaired" in ui_js
+
+
+def test_three_column_chained_cascade_and_punct_downgrade(tmp_path):
+    from pdfmanager.textedit.extract import _downgrade_punctuation
+
+    # Smart punctuation downgrade when target font lacks Unicode codepoint (e.g. minus sign U+2212 in Base14)
+    down, changed = _downgrade_punctuation("5 \u2212 3 = 2", (None, "Helvetica", "similar", "Helvetica"))
+    assert changed is True
+    assert down == "5 - 3 = 2"
+
+    # 3-column chained cascade: Col 1 overflows into full Col 2 -> Col 2 cascades into Col 3!
+    src = tmp_path / "chain3.pdf"
+    c = canvas.Canvas(str(src), pagesize=(612, 792))
+    c.setFont("Helvetica-Bold", 15)
+    c.drawString(40, 740, "THREE COLUMN CHAINED CASCADE MAGAZINE EDITION")
+    c.setFont("Helvetica", 10)
+    # Col 1 (x=40..190): Para A (top) + Para B (near bottom y=72)
+    y = 166
+    for ln in ["Col1 ParaA line one", "Col1 ParaA line two"]:
+        c.drawString(40, y, ln)
+        y -= 13
+    y = 128
+    for ln in ["Col1 ParaB line 1", "Col1 ParaB line 2", "Col1 ParaB line 3", "Col1 ParaB line 4"]:
+        c.drawString(40, y, ln)
+        y -= 13
+    # Col 2 (x=225..375): almost full down to bottom margin y=72 so Col 1 cascade forces Col 2 -> Col 3!
+    y = 148
+    for ln in ["Col2 line 1", "Col2 line 2", "Col2 line 3", "Col2 line 4", "Col2 line 5", "Col2 line 6"]:
+        c.drawString(225, y, ln)
+        y -= 13
+    # Col 3 (x=410..560): plenty of room at top
+    y = 670
+    for ln in ["Col3 top line 1", "Col3 top line 2"]:
+        c.drawString(410, y, ln)
+        y -= 13
+    c.save()
+
+    out = tmp_path / "chain3_out.pdf"
+    report = []
+    edit_text(
+        src,
+        out,
+        [{
+            "page": 1,
+            "paragraph": True,
+            "rect": (35, 148, 195, 180),
+            "text": (
+                "Col1 ParaA expands significantly with multiple extra sentences "
+                "pushing Col1 ParaB into Col2 and cascading Col2 into Col3 cleanly."
+            ),
+        }],
+        report=report,
+    )
+    assert report and report[0].get("cascaded", 0) >= 2, f"Expected chained cascade, got {report}"
+    assert not report[0].get("overflow")
+    txt = " ".join(_page_text(out).split())
+    assert "Col1 ParaB line 1" in txt
+    assert "Col2 line 6" in txt
+    assert "Col3 top line 1" in txt
