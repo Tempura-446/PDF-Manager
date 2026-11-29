@@ -458,3 +458,46 @@ def search_page_text(
         "matches": matches,
         "count": len(matches),
     }
+
+
+def find_next_page(
+    pdf_path,
+    start_page: int = 1,
+    query: str = "",
+    *,
+    direction: int = 1,
+    password: str | None = None,
+) -> dict:
+    """Scan pages in native C++ PDFium to find the next (or previous) page
+    containing ``query``, wrapping around once. Returns ``{found, page, total_pages}``."""
+    p = Path(pdf_path)
+    st = p.stat()
+    q = str(query or "").strip()
+    step = -1 if int(direction or 1) < 0 else 1
+
+    with _acquire_doc(p, st.st_mtime_ns, password=password) as (doc, total_pages):
+        if total_pages <= 0 or not q:
+            return {"found": False, "page": None, "total_pages": max(0, total_pages), "query": q}
+        cur = max(1, min(total_pages, int(start_page or 1)))
+        for offset in range(1, total_pages + 1):
+            idx = (cur - 1 + step * offset) % total_pages
+            page = doc[idx]
+            try:
+                tp = page.get_textpage()
+                try:
+                    searcher = tp.search(q, match_case=False, match_whole_word=False)
+                    try:
+                        if searcher.get_next() is not None:
+                            return {
+                                "found": True,
+                                "page": idx + 1,
+                                "total_pages": total_pages,
+                                "query": q,
+                            }
+                    finally:
+                        searcher.close()
+                finally:
+                    tp.close()
+            finally:
+                page.close()
+    return {"found": False, "page": None, "total_pages": total_pages, "query": q}

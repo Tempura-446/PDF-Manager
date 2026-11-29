@@ -745,6 +745,36 @@ def _repair_broken_text(text):
     return fixed, fixed != text
 
 
+_SMART_PUNCT_ASCII = {
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201C": '"',
+    "\u201D": '"',
+    "\u2013": "-",
+    "\u2014": "--",
+    "\u2026": "...",
+    "\u2022": "*",
+    "\u2212": "-",
+}
+
+
+def _downgrade_punctuation(text, font):
+    """Replace smart punctuation with ASCII equivalents *only* when the chosen
+    fallback font cannot draw the original codepoint, preventing tofu boxes."""
+    if not text or font is None:
+        return text, False
+    out = []
+    changed = False
+    for ch in text:
+        repl = _SMART_PUNCT_ASCII.get(ch)
+        if repl is not None and not _can_draw(font, ch):
+            out.append(repl)
+            changed = True
+        else:
+            out.append(ch)
+    return ("".join(out), True) if changed else (text, False)
+
+
 def _choose(page, style, text):
     """The font to write ``text`` with: (the document's own font or None,
     else a font name for reportlab), which kind it is and its name to show."""

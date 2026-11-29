@@ -1137,6 +1137,37 @@ class ReaderRoutesMixin:
             "application/json; charset=utf-8",
         )
 
+    def _turbo_render_find(self, file_id="", page="1", q="", direction="1"):
+        """Find the next/previous page containing ``q`` natively in C++ via PDFium."""
+        from pdfmanager import turborender
+
+        fid = str(file_id or "").strip()
+        opened_path = self.opened.get(fid) if (fid and self.opened is not None) else None
+        if opened_path is None or not opened_path.is_file():
+            return self._error(HTTPStatus.NOT_FOUND, "opened PDF not found")
+        try:
+            page_num = max(1, int(page or 1))
+        except (TypeError, ValueError):
+            page_num = 1
+        try:
+            dir_val = -1 if int(direction or 1) < 0 else 1
+        except (TypeError, ValueError):
+            dir_val = 1
+        query = str(q or "").strip()
+
+        is_book = opened_path.suffix.lower() in _BOOK_OPEN_EXTS
+        if is_book:
+            with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
+                src = _resolve_opened_pdf(opened_path, tmp)
+                payload = turborender.find_next_page(src, page_num, query, direction=dir_val)
+        else:
+            payload = turborender.find_next_page(opened_path, page_num, query, direction=dir_val)
+        return self._send(
+            HTTPStatus.OK,
+            json.dumps(payload).encode("utf-8"),
+            "application/json; charset=utf-8",
+        )
+
     def _library_neighbors(self, body):
         from pdfmanager import bookshelf
 

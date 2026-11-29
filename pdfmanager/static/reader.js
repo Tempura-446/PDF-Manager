@@ -2255,9 +2255,11 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     const findInput = el("input", {
       type: "search",
       class: "rd-turbo-find-input",
-      placeholder: "Find on page (Ctrl+F)",
-      "aria-label": "Find text on page",
+      placeholder: "Find in PDF (Ctrl+F)",
+      "aria-label": "Find text in PDF",
     });
+    const findPrevBtn = el("button", { type: "button", class: "rd-btn", title: "Previous matching page (Shift+Enter)", onclick: () => this._findTurboNextPage(-1) }, "‹");
+    const findNextBtn = el("button", { type: "button", class: "rd-btn", title: "Next matching page (Enter)", onclick: () => this._findTurboNextPage(1) }, "›");
     const findCount = el("span", { class: "rd-tts-status" }, "");
     const copyBtn = el("button", { type: "button", class: "rd-btn", title: "Copy page text (C++ PDFium)", onclick: () => this._copyTurboPageText() }, "Copy Text");
     const metricPill = el("span", { class: "rd-turbo-pill", title: "C++ PDFium render latency" }, "C++ PDFium");
@@ -2289,6 +2291,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
         dpiSel,
         el("span", { class: "rd-turbo-sep" }),
         findInput,
+        findPrevBtn,
+        findNextBtn,
         findCount,
         copyBtn,
         metricPill,
@@ -2320,7 +2324,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       if (e.key === "Enter") {
         e.preventDefault();
         clearTimeout(findTimer);
-        if (this._turbo?.active) this._searchTurboPage(findInput.value);
+        if (this._turbo?.active) this._findTurboNextPage(e.shiftKey ? -1 : 1);
       } else if (e.key === "Escape") {
         e.stopPropagation();
         findInput.value = "";
@@ -2329,13 +2333,28 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       }
     });
 
-    // Ctrl+Wheel zoom + drag-to-pan when zoomed in
+    // Ctrl+Wheel zoom + edge-scroll page turning when at top/bottom of page
+    let lastEdgeTurn = 0;
     const onWheel = (e) => {
       if (!this._turbo?.active) return;
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const delta = e.deltaY < 0 ? 0.2 : -0.2;
         this._setTurboZoom((this._turbo.zoom || 1) + delta);
+        return;
+      }
+      const now = performance.now();
+      if (now - lastEdgeTurn < 260) return;
+      const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 2;
+      const atTop = stage.scrollTop <= 2;
+      if (e.deltaY > 18 && atBottom && this._turbo.page < this._turbo.total) {
+        e.preventDefault();
+        lastEdgeTurn = now;
+        this._renderTurboPage(this._turbo.page + 1).then(() => { stage.scrollTop = 0; });
+      } else if (e.deltaY < -18 && atTop && this._turbo.page > 1) {
+        e.preventDefault();
+        lastEdgeTurn = now;
+        this._renderTurboPage(this._turbo.page - 1).then(() => { stage.scrollTop = stage.scrollHeight; });
       }
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
@@ -2639,6 +2658,31 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
           class: "rd-turbo-hl-box",
           style: `left:${(m.x * 100).toFixed(2)}%;top:${(m.y * 100).toFixed(2)}%;width:${(m.w * 100).toFixed(2)}%;height:${(m.h * 100).toFixed(2)}%;`,
         }));
+      }
+    } catch (_) {}
+  }
+
+  async _findTurboNextPage(dir = 1) {
+    const t = this._turbo;
+    if (!t?.active) return;
+    const q = String(t.findInput.value || "").trim();
+    if (!q) return;
+    const headers = this.token ? { "X-Pdfm-Token": this.token } : {};
+    t.findCount.textContent = "Searching…";
+    try {
+      const url = `/api/render/find?id=${encodeURIComponent(t.fileId)}&page=${t.page}&q=${encodeURIComponent(q)}&dir=${dir < 0 ? -1 : 1}`;
+      const res = await fetch(url, { headers });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!t.active || t.findInput.value.trim() !== q) return;
+      if (data.found && data.page) {
+        if (data.page !== t.page) {
+          await this._renderTurboPage(data.page);
+        } else {
+          await this._searchTurboPage(q);
+        }
+      } else {
+        t.findCount.textContent = "Not found";
       }
     } catch (_) {}
   }

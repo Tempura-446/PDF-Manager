@@ -4,6 +4,19 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 1.2.1
+
+Chained N-Column Cascade, Fallback Metric Calibration, Turbo Cross-Page Find & Android Swipe/Resume Polish:
+
+- **Chained N-Column Cascade Reflow (`textedit/rewrite.py`).**
+  - Upgraded multi-column cascade from 1-hop (`Col 1 → Col 2`) to a recursive atomic N-column cascade chain (`Col 1 → Col 2 → Col 3 → ...`) preserving 100% original fonts, glyphs, and kerning across 3+ column layouts.
+- **Smart-Punctuation Downgrade & Fallback Font Metric Calibration (`textedit/extract.py`, `textedit/rewrite.py`).**
+  - Added `_downgrade_punctuation()` to replace undrawable smart quotes/dashes/ellipsis with ASCII equivalents only when the fallback font lacks those codepoints, and added visual width-ratio metric calibration (`[0.90, 1.10]`) for `SIMILAR` fallback fonts to preserve original magazine line rhythm.
+- **Turbo Engine 2.1: Cross-Page C++ Find & Edge-Scroll Page Turning (`turborender.py`, `server/reader_routes.py`, `gui.py`, `static/reader.js`).**
+  - Added `GET /api/render/find` (`turborender.find_next_page()`) for instant cross-page native C++ `Ctrl+F` (`Enter` / `Shift+Enter` + `‹`/`›` match-page buttons with wrap-around) and edge-scroll wheel page turning when at the top/bottom of a page.
+- **Android Offline Reader 1.1 (`mobile/android/.../OfflinePdfActivity.kt`).**
+  - Added horizontal swipe-left / swipe-right page turning (`onFling` when unzoomed) and persistent per-document last-read page resume via `SharedPreferences`.
+
 ## 1.2.0
 
 Complex Multi-Column Reflow & Broken-Encoding Rescue Engine:

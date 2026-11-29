@@ -165,6 +165,23 @@ def test_turborender_http_endpoints_etag_and_text(tmp_path):
             fpayload = json.loads(resp.read().decode("utf-8"))
         assert fpayload["count"] >= 1
         assert fpayload["matches"][0]["w"] > 0
+
+        # /api/render/find (cross-page C++ search forward + backward wrap)
+        req_next = urllib.request.Request(
+            f"{base}/api/render/find?id={fid}&page=1&q=Plumbing&dir=1",
+            headers={"X-Pdfm-Token": tok},
+        )
+        with urllib.request.urlopen(req_next, timeout=10) as resp:
+            npayload = json.loads(resp.read().decode("utf-8"))
+        assert npayload["found"] is True and npayload["page"] == 3
+
+        req_prev = urllib.request.Request(
+            f"{base}/api/render/find?id={fid}&page=1&q=Plumbing&dir=-1",
+            headers={"X-Pdfm-Token": tok},
+        )
+        with urllib.request.urlopen(req_prev, timeout=10) as resp:
+            ppayload = json.loads(resp.read().decode("utf-8"))
+        assert ppayload["found"] is True and ppayload["page"] == 3
     finally:
         server.shutdown()
         server.server_close()
@@ -180,7 +197,9 @@ def test_v110_frontend_and_android_wiring():
         "toggleTurboMode",
         "/api/render/page",
         "/api/render/text",
+        "/api/render/find",
         "_searchTurboPage",
+        "_findTurboNextPage",
         "_copyTurboPageText",
         "_setTurboZoom",
         "_rotateTurbo",
@@ -198,5 +217,7 @@ def test_v110_frontend_and_android_wiring():
 
     assert "PdfRenderer" in offline_kt
     assert "ScaleGestureDetector" in offline_kt
+    assert "onFling" in offline_kt
+    assert "zpdf_offline_pos" in offline_kt
     assert "openOfflineReader" in main_kt
     assert "OfflinePdfActivity" in manifest
