@@ -1,11 +1,11 @@
 # ZPDF
 
-**The 100% Offline Document, Book & Manga Studio** *(PDF · EPUB · CBZ/CBR · CAD · Offline AI · Neural Audio)*
+**The 100% Offline Acrobat-Killer Document, Book & Manga Studio** *(30+ File Formats · Windows · macOS · Linux · Android · Offline AI · Neural Audio)*
 
-`ZPDF` runs three ways: as a **desktop app** (Windows, macOS, Linux + Android Companion), from the **command line** (`zpdf` / `pdfm`), or as a **Python library** — with zero telemetry, zero cloud uploads, and zero subscriptions.
+`ZPDF` runs four ways: as a **desktop app** (Windows, macOS, Linux), as a **standalone native Android app & Desktop LAN companion**, from the **command line** (`zpdf` / `pdfm`), or as a **Python library** — with zero telemetry, zero cloud uploads, and zero subscriptions.
 
-- **Universal Reader & Bookshelf 2.0:** Open **PDF**, **`.epub`** (with chapter bookmarks), **`.cbz`/`.cbr`** comic archives, **`.dxf`/`.dwg`** drawings, and image folders directly. Features a **Visual Cover-Art Bookshelf** with **Continue Reading** progress sync, **Favorites (`★`)**, custom tags & one-click offline **Auto-Tagging**, persistent **SQLite FTS5 full-text library search**, **Ask Your Bookshelf** RAG with clickable `[Book · p. N]` citations, **`[` / `]` chapter navigation**, **True RTL Manga Spreads** with cover-page offset, 4 reading themes (Light, Smart Night, Warm Sepia, E-Ink), split view + revision overlay, Workspace Sessions, direct text editing, fillable forms, digital signing (`pyHanko`), and permanent redaction.
-- **Two-Way QR Phone Companion & Wireless Scanner:** Launch with `zpdf gui --lan` and scan the Home screen QR code — zero app install needed. Snap multi-page paper documents on your phone (with live thumbnail previews & page reordering) to bundle straight into desktop ZPDF, drop PDFs/EPUBs/CBZs wirelessly, or **Grab from Desktop** to download open desktop files over local Wi-Fi.
+- **Universal 30+ File Format Engine & Turbo C++ Reader:** Open and process **PDF**, **`.epub`** (with chapter bookmarks), **`.cbz`/`.cbr`** comic archives, **Office** (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.rtf`), **Web/Text/Code** (`.md`, `.html`, `.txt`, `.csv`, `.json`), **Images** (`.png`, `.jpg`, `.webp`, `.tiff`, `.bmp`, `.gif`, `.heic`, `.svg`), and **CAD** (`.dxf`/`.dwg`) across every ZPDF tool. Features a **PyMuPDF C++ Turbo Mode** for giant blueprints, a **Visual Cover-Art Bookshelf** with **Continue Reading** progress sync, **Favorites (`★`)**, custom tags & one-click offline **Auto-Tagging**, persistent **SQLite FTS5 full-text library search**, **Ask Your Bookshelf** RAG with clickable `[Book · p. N]` citations, **`[` / `]` chapter navigation**, **True RTL Manga Spreads** with cover-page offset, 4 reading themes (Light, Smart Night, Warm Sepia, E-Ink), split view + revision overlay, Workspace Sessions, direct text editing, fillable forms, digital signing (`pyHanko`), and permanent redaction.
+- **ZPDF Android App — 100% Offline PDF Studio & Zero-Typing Desktop LAN Companion:** Native Material 3 Bookshelf & Pro Offline Reader (continuous vertical scroll, Page Flip, Manga RTL, AMOLED theme, Auto-Crop margins, offline Full-Text Search, nested TOC, password unlock, Copyable Page Text) plus **100% Offline Fill & Sign** (vector Ink/Highlighter/Signature + typed Text/Date stamps), **Offline Read Out Loud** (native Android TTS with speed control & auto-page-turn), **Offline Page Organizer** (reorder, rotate 90°, delete & save PDF), **Camera Scan to PDF**, **Photos to PDF**, **Merge/Split PDFs**, and an **In-App Updater**. Pair with `zpdf gui --lan` for **zero-typing UDP Wi-Fi auto-discovery**, **Pull Open Desktop Tabs** offline, and **1-Tap Send to Desktop** — or use the zero-install QR Web Companion from any phone browser.
 - **Zero-Cloud Neural Read-Aloud & Audiobook Export:** Floating in-Reader **Read-Aloud Player** with live sentence captions, speed control, auto-page-turn, and **Kokoro-82M ONNX** neural voices (one-click download in *Offline AI Models Manager*, with native OS TTS fallback) plus offline **`.wav` Audiobook Export**.
 - **Smart Redline, Study Mode, Knowledge Bundles & Receipts:** Clause-by-clause **Smart Redline Contract Diff** (flagging numeric/currency/date changes to `.pdf`/`.html`/`.md` + in-Reader shortcut), **Study & Research Mode** (highlights & pages → **Anki `.tsv`/`.csv` flashcards** & `.md`/`.pdf` Study Guides), **Obsidian / Notion Knowledge Bundles** (`.zip` with YAML frontmatter, extracted figures, and highlight callouts), and **Batch Receipt & Invoice Extraction** to styled Excel (`.xlsx` with `SUM` formulas) or `.csv`.
 - **Offline Manga & Book Translation Studio:** Commercial-safe Apache-2.0 MADLAD-400, OPUS-MT, or your local LLM — featuring the pure-ONNX **Manga AI Pack** (RT-DETR v2 bubble detector, Japanese `manga-ocr`, LaMa-Manga neural inpainting), **Live Manga Lens (`Shift+T`)** with hold-`Space` peek and **Interactive Bubble Editor**, **Batch Manga Volume Translator**, scanlation-grade stroked SFX, vertical CJK (*tategaki*) with furigana stripping, and live bilingual reading.
@@ -68,6 +68,27 @@ programs like it); build it yourself, including on Linux or a Mac:
 pip install -e ".[build]"
 python packaging/build_app.py      # result in dist/
 ```
+
+### Android App (100% Offline Studio + Desktop LAN Companion)
+
+1. Download **`ZPDF-<version>-android.apk`** from the newest release on
+   [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases/latest)
+   and install it on your Android phone or tablet (Android 8.0+).
+2. **Works 100% standalone offline** — open PDFs, CBZ comics/manga, images,
+   or Markdown/text notes directly from device storage with continuous scroll,
+   AMOLED night mode, offline Full-Text Search, nested TOC, password unlock,
+   **Fill & Sign** (vector Ink/Highlighter/Signature + typed Text/Date stamps),
+   **Read Out Loud** (native Android TTS), **Page Organizer** (reorder, rotate
+   90°, delete & save PDF), **Camera Scan to PDF**, **Photos to PDF**,
+   **Merge PDFs**, and **Split / Extract Pages**.
+3. **Zero-Typing Desktop LAN Companion (optional):** Start ZPDF Desktop in LAN
+   mode (`zpdf gui --lan`), then tap **Desktop** in the Android Home header to
+   auto-discover your PC over local Wi-Fi (UDP port `48765`, never broadcasts
+   your session token), **Pull Open Desktop Tabs** onto your phone for offline
+   reading, or **Send to Desktop** to beam local PDFs/scans straight into a
+   live Desktop tab.
+4. **In-App Updates:** Tap the Settings gear in the Home header → **Check for
+   Updates** (checks GitHub Releases directly with zero telemetry).
 
 ### With Python
 
