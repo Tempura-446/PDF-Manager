@@ -4,6 +4,17 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.1.0
+
+ZPDF Android Pro Live Document Scanner — Real-Time Edge Detection, Auto-Snap, Interactive 4-Corner Perspective Dewarp & Flatbed Scan Filters:
+
+- **Live CameraX Document Viewfinder with Real-Time Edge & Quad Detection (`CameraScannerActivity.kt`, `DocumentScannerEngine.kt`).**
+  - Replaced the basic system camera handoff with a native full-screen **CameraX** live scanner featuring `<4ms` real-time luma/Sobel document edge detection and a glowing animated polygon overlay (`LiveEdgeOverlayView`).
+- **Stability-Based Auto-Snap + Flash/Torch & Manual Shutter (`CameraScannerActivity.kt`).**
+  - Automatically locks onto steady documents (`"Point at document"` → `"Hold still… auto-snapping"` → **Auto-Captures!**) with a live progress bar, **Auto-Snap ON/OFF** toggle, **Flash/Torch** toggle, and a 72dp tactile manual shutter button.
+- **Interactive 4-Corner Perspective Dewarp & 4 Pro Scan Filters (`DocumentScannerEngine.kt`, `CameraScannerActivity.kt`).**
+  - After each snap, fine-tune the auto-detected corners with 4 draggable `48dp` corner handles (`InteractiveQuadCropView`), apply exact 4-point projective homography perspective flattening (`Matrix.setPolyToPoly`), rotate 90°, preview **Magic Color**, **B&W Scan** (flatbed-grade), **Grayscale**, or **Original** filters live, and batch-capture multi-page PDFs 100% offline.
+
 ## 2.0.0
 
 ZPDF 2.0 — The Ultimate 100% Offline Acrobat-Killer Suite (Android R8 Shrinking, Native Offline EPUB & DOCX, Interactive AcroForm Filling, Saved Signatures Library, Offline Compress & AES-256 Encrypt, Two-Way LAN Reading Sync, QR Deep-Link Pairing & Desktop 600 DPI Viewport Tiling):

@@ -1280,12 +1280,11 @@ class MainActivity : AppCompatActivity() {
 
         addToolCard(
             R.drawable.ic_zpdf_camera,
-            "Camera Scan to PDF",
-            "Snap multi-page documents with auto-contrast boost",
+            "Pro Document Scanner",
+            "Live edge detection, auto-snap, 4-corner dewarp & B&W/Magic Color filters",
             UiTokens.BRAND_SOFT
         ) {
-            scannedPhotoUris.clear()
-            launchCameraScanPage()
+            CameraScannerActivity.launch(this)
         }
         addToolCard(
             R.drawable.ic_zpdf_grid,

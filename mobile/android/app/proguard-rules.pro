@@ -17,3 +17,7 @@
 -dontwarn org.bouncycastle.**
 -dontwarn javax.imageio.**
 -dontwarn java.awt.**
+
+# CameraX live viewfinder & Camera2 interop
+-keep class androidx.camera.** { *; }
+-dontwarn androidx.camera.**
