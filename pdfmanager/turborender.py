@@ -219,7 +219,7 @@ def prefetch_neighbors(
             continue
         if total_pages is not None and target > total_pages:
             continue
-        cache_key = (resolved, st.st_mtime_ns, target, clamped_dpi, out_fmt, rot)
+        cache_key = (resolved, st.st_mtime_ns, target, clamped_dpi, out_fmt, rot, None)
         with _CACHE_LOCK:
             if cache_key in _CACHE:
                 continue
