@@ -16,6 +16,7 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
 import java.io.File
@@ -35,16 +36,35 @@ data class InkStroke(
 )
 
 /**
+ * Normalized [0..1] typed text / date / initials stamp for offline Fill & Sign.
+ */
+data class TextStamp(
+    val xNorm: Float,
+    val yNorm: Float,
+    val text: String,
+    val colorInt: Int,
+    val fontSizeNorm: Float = 0.024f,
+)
+
+/**
+ * Page organization operation (reorder, rotate, delete by omission).
+ */
+data class PageOrganizeOp(
+    val sourcePageIndex: Int,
+    val extraRotationDeg: Int = 0,
+)
+
+/**
  * 100% Offline Mobile PDF Power Tools powered by PDFBox-Android:
- * - Permanent vector Ink / Highlighter / Signature burning into PDF pages
- * - Multi-PDF Merge
- * - Page Split / Extraction (e.g. "1-3, 5, 7-9")
- * - Camera / Gallery Photos -> Multi-Page Scanned PDF with optional document contrast boost
+ * - Permanent vector Ink / Highlighter / Signature + Fill & Sign Text Stamps
+ * - Offline Page Organizer (Reorder, Rotate, Delete pages)
+ * - Multi-PDF Merge & Page Split / Extraction
+ * - Camera / Gallery Photos -> Multi-Page Scanned PDF with document contrast boost
  */
 object MobilePdfTools {
 
     /**
-     * Permanently burn freehand ink / highlighter / signature strokes into a PDF copy.
+     * Permanently burn freehand ink / highlighter / signature strokes and typed text stamps into a PDF copy.
      */
     fun burnInkAnnotations(
         context: Context,
@@ -52,6 +72,7 @@ object MobilePdfTools {
         destUri: Uri,
         strokesByPage: Map<Int, List<InkStroke>>,
         password: String? = null,
+        textStampsByPage: Map<Int, List<TextStamp>> = emptyMap(),
     ): Int {
         DocumentOpener.ensurePdfBox(context)
         val tmpIn = copyToTemp(context, srcUri, "ann_in", ".pdf")
@@ -61,8 +82,12 @@ object MobilePdfTools {
             val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
             doc.use { pd ->
                 if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
-                for ((pageIdx, strokes) in strokesByPage) {
-                    if (pageIdx !in 0 until pd.numberOfPages || strokes.isEmpty()) continue
+                val allPages = (strokesByPage.keys + textStampsByPage.keys).sorted()
+                for (pageIdx in allPages) {
+                    if (pageIdx !in 0 until pd.numberOfPages) continue
+                    val strokes = strokesByPage[pageIdx].orEmpty()
+                    val stamps = textStampsByPage[pageIdx].orEmpty()
+                    if (strokes.isEmpty() && stamps.isEmpty()) continue
                     val page = pd.getPage(pageIdx)
                     val box = page.cropBox ?: page.mediaBox
                     val pw = box.width
@@ -87,12 +112,13 @@ object MobilePdfTools {
                                 }
                                 cs.setGraphicsStateParameters(gs)
                             }
-                            val r = Color.red(stroke.colorInt)
-                            val g = Color.green(stroke.colorInt)
-                            val b = Color.blue(stroke.colorInt)
-                            cs.setStrokingColor(r, g, b)
-                            cs.setLineCapStyle(1)  // Round cap
-                            cs.setLineJoinStyle(1) // Round join
+                            cs.setStrokingColor(
+                                Color.red(stroke.colorInt),
+                                Color.green(stroke.colorInt),
+                                Color.blue(stroke.colorInt)
+                            )
+                            cs.setLineCapStyle(1)
+                            cs.setLineJoinStyle(1)
                             cs.setLineWidth((stroke.widthNorm * pw).coerceIn(0.8f, 36f))
 
                             val first = stroke.points[0]
@@ -102,6 +128,25 @@ object MobilePdfTools {
                                 cs.lineTo(ox + pt.first * pw, oy + (1f - pt.second) * ph)
                             }
                             cs.stroke()
+                            cs.restoreGraphicsState()
+                            totalDrawn++
+                        }
+
+                        for (stamp in stamps) {
+                            val safe = stamp.text.replace(Regex("[^\\x20-\\x7E]"), "?").trim()
+                            if (safe.isEmpty()) continue
+                            val fontSize = (stamp.fontSizeNorm * pw).coerceIn(8f, 48f)
+                            cs.saveGraphicsState()
+                            cs.setNonStrokingColor(
+                                Color.red(stamp.colorInt),
+                                Color.green(stamp.colorInt),
+                                Color.blue(stamp.colorInt)
+                            )
+                            cs.beginText()
+                            cs.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
+                            cs.newLineAtOffset(ox + stamp.xNorm * pw, oy + (1f - stamp.yNorm) * ph)
+                            cs.showText(safe)
+                            cs.endText()
                             cs.restoreGraphicsState()
                             totalDrawn++
                         }
@@ -115,6 +160,44 @@ object MobilePdfTools {
             try { tmpOut.delete() } catch (_: Exception) {}
         }
         return totalDrawn
+    }
+
+    /**
+     * Reorder, rotate, and delete pages 100% offline into a new PDF.
+     */
+    fun organizePages(
+        context: Context,
+        srcUri: Uri,
+        destUri: Uri,
+        ops: List<PageOrganizeOp>,
+        password: String? = null,
+    ): Int {
+        require(ops.isNotEmpty()) { "Keep at least 1 page" }
+        DocumentOpener.ensurePdfBox(context)
+        val tmpIn = copyToTemp(context, srcUri, "org_in", ".pdf")
+        val tmpOut = File(context.cacheDir, "org_out_${System.nanoTime()}.pdf")
+        try {
+            val src = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
+            src.use { pd ->
+                if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
+                PDDocument().use { dst ->
+                    for (op in ops) {
+                        if (op.sourcePageIndex !in 0 until pd.numberOfPages) continue
+                        val imported = dst.importPage(pd.getPage(op.sourcePageIndex))
+                        if (op.extraRotationDeg % 360 != 0) {
+                            imported.rotation = (imported.rotation + op.extraRotationDeg) % 360
+                        }
+                    }
+                    require(dst.numberOfPages > 0) { "No valid pages to save" }
+                    dst.save(tmpOut)
+                }
+            }
+            copyFileToUri(context, tmpOut, destUri)
+            return ops.size
+        } finally {
+            try { tmpIn.delete() } catch (_: Exception) {}
+            try { tmpOut.delete() } catch (_: Exception) {}
+        }
     }
 
     /**

@@ -755,6 +755,10 @@ class _Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
     def server_close(self):
+        beacon = getattr(self, "lan_beacon", None)
+        if beacon is not None:
+            beacon.stop()
+            self.lan_beacon = None
         super().server_close()
         # Every way of ending the app comes through here. Jobs still running
         # are cancelled and given a moment to tidy up; whatever work folder is
@@ -838,6 +842,16 @@ def make_server(port=0, desktop=False, open_paths=(), prefer=None, action=None, 
         server = _Server((bind_host, port), handler)
     server.token = token
     real_port = server.server_address[1]
+    server.lan_beacon = None
+    if lan:
+        try:
+            from pdfmanager import lan_beacon
+
+            beacon = lan_beacon.LanDiscoveryBeacon(real_port, lan_ip=_detect_lan_ip() or "")
+            if beacon.start():
+                server.lan_beacon = beacon
+        except Exception as _exc:
+            _LOG.debug("lan_beacon start skipped: %s", _exc)
     handler.allowed_hosts = {f"127.0.0.1:{real_port}", f"localhost:{real_port}"}
     url = f"http://127.0.0.1:{real_port}/#token={token}"
     if open_ids:

@@ -7,24 +7,28 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
 
 /**
- * Interactive translucent freehand drawing & highlighter overlay anchored to the
- * displayed PDF page's exact screen bounds [pageRect], storing strokes in
- * resolution-independent normalized [0..1] coordinates for lossless PDF burning.
+ * Interactive translucent freehand drawing, highlighter & Fill-and-Sign Text Stamp overlay
+ * anchored to the displayed PDF page's exact screen bounds [pageRectProvider].
  */
 class InkOverlayView(context: Context) : View(context) {
 
     var activeColor: Int = Color.parseColor("#EF4444")
     var activeHighlighter: Boolean = false
-    var activeWidthNorm: Float = 0.0055f // ~3.3pt on US Letter; highlighter uses 0.028f
+    var textStampMode: Boolean = false
+    var activeWidthNorm: Float = 0.0055f
 
     var pageRectProvider: (() -> RectF?)? = null
     var onStrokesChanged: (() -> Unit)? = null
+    var onRequestTextStamp: ((Float, Float) -> Unit)? = null
 
     private val strokesByPage = LinkedHashMap<Int, MutableList<InkStroke>>()
+    private val stampsByPage = LinkedHashMap<Int, MutableList<TextStamp>>()
+    private val undoStack = ArrayList<Pair<Int, Boolean>>() // (pageIdx, isStamp)
     private var currentPage: Int = 0
 
     private var activePoints: MutableList<Pair<Float, Float>>? = null
@@ -32,6 +36,9 @@ class InkOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
     private val path = Path()
 
@@ -41,22 +48,47 @@ class InkOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun addTextStamp(xNorm: Float, yNorm: Float, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val stamp = TextStamp(xNorm, yNorm, clean, activeColor)
+        stampsByPage.getOrPut(currentPage) { mutableListOf() }.add(stamp)
+        undoStack.add(currentPage to true)
+        invalidate()
+        onStrokesChanged?.invoke()
+    }
+
     fun getAllStrokes(): Map<Int, List<InkStroke>> =
         strokesByPage.filterValues { it.isNotEmpty() }.mapValues { it.value.toList() }
 
-    fun hasAnyStrokes(): Boolean = strokesByPage.values.any { it.isNotEmpty() }
+    fun getAllTextStamps(): Map<Int, List<TextStamp>> =
+        stampsByPage.filterValues { it.isNotEmpty() }.mapValues { it.value.toList() }
+
+    fun hasAnyStrokes(): Boolean =
+        strokesByPage.values.any { it.isNotEmpty() } || stampsByPage.values.any { it.isNotEmpty() }
 
     fun undoLastStroke(): Boolean {
-        val list = strokesByPage[currentPage] ?: return false
-        if (list.isEmpty()) return false
-        list.removeAt(list.size - 1)
-        invalidate()
-        onStrokesChanged?.invoke()
-        return true
+        val idx = undoStack.indexOfLast { it.first == currentPage }
+        if (idx >= 0) {
+            val (_, isStamp) = undoStack.removeAt(idx)
+            if (isStamp) {
+                val list = stampsByPage[currentPage]
+                if (!list.isNullOrEmpty()) list.removeAt(list.size - 1)
+            } else {
+                val list = strokesByPage[currentPage]
+                if (!list.isNullOrEmpty()) list.removeAt(list.size - 1)
+            }
+            invalidate()
+            onStrokesChanged?.invoke()
+            return true
+        }
+        return false
     }
 
     fun clearCurrentPage() {
         strokesByPage[currentPage]?.clear()
+        stampsByPage[currentPage]?.clear()
+        undoStack.removeAll { it.first == currentPage }
         activePoints = null
         invalidate()
         onStrokesChanged?.invoke()
@@ -64,6 +96,8 @@ class InkOverlayView(context: Context) : View(context) {
 
     fun clearAll() {
         strokesByPage.clear()
+        stampsByPage.clear()
+        undoStack.clear()
         activePoints = null
         invalidate()
         onStrokesChanged?.invoke()
@@ -82,6 +116,13 @@ class InkOverlayView(context: Context) : View(context) {
         val rect = resolveBounds()
         val nx = ((event.x - rect.left) / rect.width()).coerceIn(0f, 1f)
         val ny = ((event.y - rect.top) / rect.height()).coerceIn(0f, 1f)
+
+        if (textStampMode) {
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                onRequestTextStamp?.invoke(nx, ny)
+            }
+            return true
+        }
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -105,6 +146,7 @@ class InkOverlayView(context: Context) : View(context) {
                         isHighlighter = activeHighlighter,
                     )
                     strokesByPage.getOrPut(currentPage) { mutableListOf() }.add(stroke)
+                    undoStack.add(currentPage to false)
                     onStrokesChanged?.invoke()
                 }
                 invalidate()
@@ -117,11 +159,8 @@ class InkOverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val rect = resolveBounds()
-        val saved = strokesByPage[currentPage]
-        if (saved != null) {
-            for (s in saved) {
-                drawStroke(canvas, rect, s.points, s.colorInt, s.widthNorm, s.isHighlighter)
-            }
+        strokesByPage[currentPage]?.forEach { s ->
+            drawStroke(canvas, rect, s.points, s.colorInt, s.widthNorm, s.isHighlighter)
         }
         val live = activePoints
         if (live != null && live.size >= 2) {
@@ -132,6 +171,16 @@ class InkOverlayView(context: Context) : View(context) {
                 activeColor,
                 if (activeHighlighter) 0.028f else activeWidthNorm,
                 activeHighlighter,
+            )
+        }
+        stampsByPage[currentPage]?.forEach { st ->
+            textPaint.color = st.colorInt
+            textPaint.textSize = (st.fontSizeNorm * rect.width()).coerceIn(18f, 96f)
+            canvas.drawText(
+                st.text,
+                rect.left + st.xNorm * rect.width(),
+                rect.top + st.yNorm * rect.height(),
+                textPaint,
             )
         }
     }

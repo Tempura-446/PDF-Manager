@@ -151,9 +151,10 @@ def test_every_way_online_is_stated():
     # i18n.py: language packs, translation & Vision-LLM HTTP calls; ocr/models.py: language data; translate/manga_ai.py: optional Manga AI ONNX models; update.py: versions and updates. (Timestamps go through pyHanko, in certsign.py.)
     assert calling == ["i18n.py", "ocr/models.py", "translate/manga_ai.py", "update.py"], calling
     # escl.py: a network scanner, on the local network only (0.44.0)
+    # lan_beacon.py: opt-in local Wi-Fi Companion discovery responder (1.9.0)
     others = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.py") if p.name != "privacy.py" and any(
         mark in p.read_text(encoding="utf-8") for mark in ("http.client.HTTP", "socket.socket(")))
-    assert others == ["escl.py"], others
+    assert others == ["escl.py", "lan_beacon.py"], others
     page = (root / "gui.html").read_text(encoding="utf-8")
     assert "no telemetry" in page and 'id="set-clear-history"' in page and 'id="set-remember"' in page
 

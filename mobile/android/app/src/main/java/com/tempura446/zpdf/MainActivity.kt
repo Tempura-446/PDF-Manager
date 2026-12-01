@@ -96,6 +96,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val sendToDesktopLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                sendUriToDesktop(uri)
+            }
+        }
+
     private val createToolOutputLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { destUri ->
             val action = pendingToolAction
@@ -301,10 +308,9 @@ class MainActivity : AppCompatActivity() {
             minimumHeight = dp(44)
             background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_CARD, 12, UiTokens.BORDER_SUBTLE)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            contentDescription = "Connect to ZPDF Desktop over local Wi-Fi"
+            contentDescription = "Open ZPDF Desktop Companion Hub"
             setOnClickListener {
-                val url = savedServerUrl()
-                if (url.isNullOrBlank()) promptServerUrl() else probeAndConnect(url, userInitiated = true)
+                showDesktopHubSheet()
             }
             setOnLongClickListener {
                 promptServerUrl()
@@ -643,10 +649,336 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun companionPrefs() = getSharedPreferences(COMPANION_PREFS_NAME, Context.MODE_PRIVATE)
+
     private fun savedServerUrl(): String? {
-        val raw = getPreferences(Context.MODE_PRIVATE).getString(KEY_SERVER_URL, null)?.trim()
+        val shared = companionPrefs().getString(KEY_SERVER_URL, null)?.trim()
+        val raw = if (!shared.isNullOrBlank()) {
+            shared
+        } else {
+            val legacy = getPreferences(Context.MODE_PRIVATE).getString(KEY_SERVER_URL, null)?.trim()
+            if (!legacy.isNullOrBlank() && legacy != LEGACY_EMULATOR_URL) {
+                companionPrefs().edit().putString(KEY_SERVER_URL, legacy).apply()
+            }
+            legacy
+        }
         if (raw.isNullOrBlank() || raw == LEGACY_EMULATOR_URL) return null
         return raw
+    }
+
+    private fun saveServerUrl(url: String?) {
+        val sharedEd = companionPrefs().edit()
+        val legacyEd = getPreferences(Context.MODE_PRIVATE).edit()
+        if (url.isNullOrBlank()) {
+            sharedEd.remove(KEY_SERVER_URL)
+            legacyEd.remove(KEY_SERVER_URL)
+        } else {
+            sharedEd.putString(KEY_SERVER_URL, url)
+            legacyEd.putString(KEY_SERVER_URL, url)
+        }
+        sharedEd.apply()
+        legacyEd.apply()
+    }
+
+    private fun showDesktopHubSheet() {
+        val sheet = BottomSheetDialog(this)
+        val scroll = ScrollView(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
+            setPadding(dp(20), dp(16), dp(20), dp(28))
+        }
+        container.addView(View(this).apply {
+            background = UiTokens.shapeBg(this@MainActivity, UiTokens.BORDER_STRONG, 3)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setMargins(0, 0, 0, dp(14))
+            }
+        })
+        container.addView(TextView(this).apply {
+            text = "Desktop Companion Hub"
+            textSize = 18.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setPadding(0, 0, 0, dp(4))
+        })
+        val currentUrl = savedServerUrl()
+        container.addView(TextView(this).apply {
+            text = if (currentUrl != null) {
+                "Paired: ${CompanionSync.parseBaseAndToken(currentUrl).first}"
+            } else {
+                "Auto-discover ZPDF Desktop on Wi-Fi, pull open tabs offline, or beam files to your PC."
+            }
+            textSize = 13f
+            setTextColor(UiTokens.color(if (currentUrl != null) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY))
+            setPadding(0, 0, 0, dp(14))
+        })
+
+        // Action row: Beam Local File + Open Web Companion + Edit URL
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(12)) }
+        }
+        quickRow.addView(TextView(this).apply {
+            text = "Send File to PC"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(46)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 10)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, dp(6), 0)
+            }
+            setOnClickListener {
+                if (savedServerUrl() == null) {
+                    Toast.makeText(this@MainActivity, "Pair a ZPDF Desktop PC first.", Toast.LENGTH_SHORT).show()
+                } else {
+                    sheet.dismiss()
+                    sendToDesktopLauncher.launch(OfflinePdfActivity.SUPPORTED_MIMES)
+                }
+            }
+        })
+        quickRow.addView(TextView(this).apply {
+            text = "Web Companion"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            gravity = Gravity.CENTER
+            minimumHeight = dp(46)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
+            setOnClickListener {
+                sheet.dismiss()
+                val u = savedServerUrl()
+                if (u.isNullOrBlank()) promptServerUrl() else probeAndConnect(u, userInitiated = true)
+            }
+        })
+        quickRow.addView(TextView(this).apply {
+            text = "Edit URL"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            gravity = Gravity.CENTER
+            minimumHeight = dp(46)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(dp(6), 0, 0, 0)
+            }
+            setOnClickListener {
+                sheet.dismiss()
+                promptServerUrl()
+            }
+        })
+        container.addView(quickRow)
+
+        // Section 1: Auto-Find Desktop on Wi-Fi (UDP Discovery)
+        container.addView(TextView(this).apply {
+            text = "DISCOVERED ON LOCAL WI-FI"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+            setPadding(0, dp(4), 0, dp(6))
+        })
+        val discoveredBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(12)) }
+        }
+        discoveredBox.addView(TextView(this).apply {
+            text = "Scanning local Wi-Fi for ZPDF Desktop…"
+            textSize = 13f
+            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+        })
+        container.addView(discoveredBox)
+
+        // Section 2: Open Desktop Tabs (Pull Offline)
+        val openTabsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        if (currentUrl != null) {
+            container.addView(TextView(this).apply {
+                text = "OPEN TABS ON DESKTOP (TAP TO PULL OFFLINE)"
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                setPadding(0, dp(4), 0, dp(6))
+            })
+            openTabsBox.addView(TextView(this).apply {
+                text = "Loading open tabs from Desktop…"
+                textSize = 13f
+                setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+            })
+            container.addView(openTabsBox)
+        }
+
+        scroll.addView(container)
+        sheet.setContentView(scroll)
+        sheet.show()
+
+        // Run UDP LAN Auto-Discovery in background
+        bgExecutor.execute {
+            val found = CompanionSync.discoverDesktops(timeoutMs = 750)
+            runOnUiThread {
+                if (!sheet.isShowing) return@runOnUiThread
+                discoveredBox.removeAllViews()
+                if (found.isEmpty()) {
+                    discoveredBox.addView(TextView(this).apply {
+                        text = "No ZPDF Desktop found on Wi-Fi. Enable LAN Companion in ZPDF Desktop, or tap Edit URL."
+                        textSize = 12.5f
+                        setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                        background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                    })
+                } else {
+                    for (pc in found) {
+                        val card = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.ACCENT_GREEN)
+                            setPadding(dp(14), dp(12), dp(14), dp(12))
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { setMargins(0, dp(4), 0, dp(4)) }
+                            setOnClickListener {
+                                sheet.dismiss()
+                                promptServerUrl(prefillUrl = pc.baseUrl)
+                            }
+                        }
+                        card.addView(TextView(this).apply {
+                            text = "${pc.name}  (v${pc.version.ifBlank { "LAN" }})"
+                            textSize = 14.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
+                        })
+                        card.addView(TextView(this).apply {
+                            text = "${pc.baseUrl} · Tap to pair"
+                            textSize = 12.5f
+                            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                            setPadding(0, dp(2), 0, 0)
+                        })
+                        discoveredBox.addView(card)
+                    }
+                }
+            }
+        }
+
+        // Fetch live open Desktop tabs if paired
+        if (currentUrl != null) {
+            bgExecutor.execute {
+                val filesResult = try {
+                    Result.success(CompanionSync.fetchDesktopFiles(currentUrl))
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                runOnUiThread {
+                    if (!sheet.isShowing) return@runOnUiThread
+                    openTabsBox.removeAllViews()
+                    filesResult.onFailure { err ->
+                        openTabsBox.addView(TextView(this).apply {
+                            text = "Desktop unreachable (${err.message ?: "offline"})."
+                            textSize = 12.5f
+                            setTextColor(UiTokens.color(UiTokens.ACCENT_AMBER))
+                            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+                            setPadding(dp(12), dp(10), dp(12), dp(10))
+                        })
+                    }.onSuccess { files ->
+                        if (files.isEmpty()) {
+                            openTabsBox.addView(TextView(this).apply {
+                                text = "No open tabs on Desktop right now."
+                                textSize = 12.5f
+                                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                                setPadding(dp(4), dp(6), dp(4), dp(6))
+                            })
+                        } else {
+                            for (f in files) {
+                                val sizeStr = if (f.sizeBytes > 0) String.format("%.1f MB", f.sizeBytes / (1024.0 * 1024.0)) else "PDF"
+                                val row = LinearLayout(this).apply {
+                                    orientation = LinearLayout.HORIZONTAL
+                                    gravity = Gravity.CENTER_VERTICAL
+                                    background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
+                                    setPadding(dp(14), dp(12), dp(14), dp(12))
+                                    layoutParams = LinearLayout.LayoutParams(
+                                        LinearLayout.LayoutParams.MATCH_PARENT,
+                                        LinearLayout.LayoutParams.WRAP_CONTENT
+                                    ).apply { setMargins(0, dp(4), 0, dp(4)) }
+                                    setOnClickListener {
+                                        Toast.makeText(this@MainActivity, "Pulling ${f.name} for offline reading…", Toast.LENGTH_SHORT).show()
+                                        sheet.dismiss()
+                                        bgExecutor.execute {
+                                            try {
+                                                val localUri = CompanionSync.pullDesktopFile(this@MainActivity, currentUrl, f)
+                                                runOnUiThread {
+                                                    Toast.makeText(this@MainActivity, "Saved ${f.name} offline!", Toast.LENGTH_SHORT).show()
+                                                    OfflinePdfActivity.launch(this@MainActivity, localUri)
+                                                }
+                                            } catch (e: Exception) {
+                                                runOnUiThread {
+                                                    Toast.makeText(this@MainActivity, "Pull failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                val col = LinearLayout(this).apply {
+                                    orientation = LinearLayout.VERTICAL
+                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                                }
+                                col.addView(TextView(this).apply {
+                                    text = f.name
+                                    textSize = 14f
+                                    setTypeface(null, Typeface.BOLD)
+                                    setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+                                    maxLines = 1
+                                    ellipsize = TextUtils.TruncateAt.END
+                                })
+                                col.addView(TextView(this).apply {
+                                    text = "$sizeStr · Pull to phone"
+                                    textSize = 12f
+                                    setTextColor(UiTokens.color(UiTokens.ACCENT_BLUE))
+                                })
+                                row.addView(col)
+                                openTabsBox.addView(row)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sendUriToDesktop(uri: Uri) {
+        val url = savedServerUrl()
+        if (url.isNullOrBlank()) {
+            Toast.makeText(this, "Pair a ZPDF Desktop PC first (tap Desktop in the header).", Toast.LENGTH_LONG).show()
+            showDesktopHubSheet()
+            return
+        }
+        Toast.makeText(this, "Sending file to ZPDF Desktop…", Toast.LENGTH_SHORT).show()
+        bgExecutor.execute {
+            try {
+                val sentName = CompanionSync.sendFileToDesktop(this, url, uri)
+                runOnUiThread {
+                    Toast.makeText(this, "Opened \"$sentName\" on ZPDF Desktop!", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Send to Desktop failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     private fun showHomeScreen(statusText: String? = null) {
@@ -1304,25 +1636,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun promptServerUrl() {
-        val prefs = getPreferences(Context.MODE_PRIVATE)
+    fun promptServerUrl(prefillUrl: String? = null) {
         val input = EditText(this).apply {
-            hint = "http://192.168.1.20:8765/"
-            setText(savedServerUrl() ?: "")
+            hint = "http://192.168.1.20:8765/#token=..."
+            setText(prefillUrl ?: savedServerUrl() ?: "")
         }
         AlertDialog.Builder(this)
-            .setTitle("ZPDF Desktop LAN URL")
-            .setMessage("Enter your desktop ZPDF LAN address (e.g. http://192.168.1.20:8765/#token=...):")
+            .setTitle("Pair ZPDF Desktop LAN")
+            .setMessage("Enter or confirm your ZPDF Desktop LAN URL (include #token=... if enabled on Desktop):")
             .setView(input)
-            .setPositiveButton("Connect") { _, _ ->
+            .setPositiveButton("Save & Open") { _, _ ->
                 val url = input.text.toString().trim()
                 if (url.startsWith("http://") || url.startsWith("https://")) {
-                    prefs.edit().putString(KEY_SERVER_URL, url).apply()
-                    probeAndConnect(url, userInitiated = true)
+                    saveServerUrl(url)
+                    showHomeScreen("Paired with Desktop LAN.")
+                    showDesktopHubSheet()
                 }
             }
             .setNeutralButton("Clear") { _, _ ->
-                prefs.edit().remove(KEY_SERVER_URL).apply()
+                saveServerUrl(null)
                 showHomeScreen("Desktop LAN URL cleared.")
             }
             .setNegativeButton("Cancel", null)
@@ -1493,14 +1825,15 @@ class MainActivity : AppCompatActivity() {
             holder.card.setOnLongClickListener {
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle(doc.title)
-                    .setItems(arrayOf("Open", "Toggle Favorite", "Remove from Library")) { _, which ->
+                    .setItems(arrayOf("Open", "Send to Desktop", "Toggle Favorite", "Remove from Library")) { _, which ->
                         when (which) {
                             0 -> OfflinePdfActivity.launch(this@MainActivity, Uri.parse(doc.uri))
-                            1 -> {
+                            1 -> sendUriToDesktop(Uri.parse(doc.uri))
+                            2 -> {
                                 RecentDocsStore.toggleFavorite(this@MainActivity, doc.uri)
                                 refreshLibrary()
                             }
-                            2 -> {
+                            3 -> {
                                 RecentDocsStore.remove(this@MainActivity, doc.uri)
                                 refreshLibrary()
                                 Toast.makeText(this@MainActivity, "Removed from recent library", Toast.LENGTH_SHORT).show()
@@ -1519,7 +1852,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val KEY_SERVER_URL = "zpdf_server_url"
+        const val COMPANION_PREFS_NAME = "zpdf_companion_prefs"
+        const val KEY_SERVER_URL = "zpdf_server_url"
         private const val LEGACY_EMULATOR_URL = "http://10.0.2.2:8765/"
         private const val CONNECT_PROBE_TIMEOUT_MS = 2500
         private const val MAX_INTENT_PDF_BYTES = 32 * 1024 * 1024
