@@ -872,7 +872,7 @@ def make_server(port=0, desktop=False, open_paths=(), prefer=None, action=None, 
             if beacon.start():
                 server.lan_beacon = beacon
         except Exception as _exc:
-            _LOG.debug("lan_beacon start skipped: %s", _exc)
+            _log(f"lan_beacon start skipped: {_exc}")
     handler.allowed_hosts = {f"127.0.0.1:{real_port}", f"localhost:{real_port}"}
     url = f"http://127.0.0.1:{real_port}/#token={token}"
     if open_ids:

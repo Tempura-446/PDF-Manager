@@ -102,7 +102,10 @@ def test_download_standalone_release_verifies_sha256(tmp_path: Path, monkeypatch
         raise AssertionError(f"unexpected URL {url}")
 
     monkeypatch.setattr(update, "_open", fake_open)
-    res = update.download_standalone_release(dest_dir=tmp_path / "upd", platform_name="win32")
+    # Downgrade refusal (2.4.0 < current 2.5.1)
+    with pytest.raises(Exception, match="downgrade"):
+        update.download_standalone_release(dest_dir=tmp_path / "upd", platform_name="win32")
+    res = update.download_standalone_release(dest_dir=tmp_path / "upd", platform_name="win32", allow_downgrade=True)
     assert res["verified"] is True
     assert res["version"] == "2.4.0"
     assert res["sha256"] == digest
@@ -118,6 +121,7 @@ def test_companion_library_bookmark_sync_and_fast_search_http(tmp_path: Path, mo
     monkeypatch.setattr(appdata, "_data_dir", lambda: data_dir)
 
     book_pdf = _make_pdf(shelf_dir / "Contract_Alpha.pdf", ["Confidential Agreement Page One", "Signature Page Two"])
+    shelf_only = _make_pdf(shelf_dir / "Shelf_Book.pdf", ["Bookshelf Download Verification"])
     bookshelf.add_folder(str(shelf_dir))
 
     server, _ = gui.make_server(port=0)
@@ -128,11 +132,27 @@ def test_companion_library_bookmark_sync_and_fast_search_http(tmp_path: Path, mo
         base = f"http://127.0.0.1:{server.server_address[1]}"
         headers = {"X-Pdfm-Token": server.token}
 
-        # 1. /api/companion/library returns open tab
+        # 1. /api/companion/library returns both open tab and Bookshelf book
         req = urllib.request.Request(f"{base}/api/companion/library", headers=headers)
         with urllib.request.urlopen(req, timeout=5) as resp:
             lib = json.loads(resp.read().decode("utf-8"))
         assert any(f["name"] == "Contract_Alpha.pdf" for f in lib["files"])
+        shelf_entry = next(f for f in lib["files"] if f["name"] == "Shelf_Book.pdf")
+
+        # 1b. /api/companion/library/download streams Bookshelf PDF with HTTP 200 (no NameError)
+        req_dl = urllib.request.Request(
+            f"{base}/api/companion/library/download?id={shelf_entry['id']}",
+            headers=headers,
+        )
+        with urllib.request.urlopen(req_dl, timeout=5) as resp:
+            dl_bytes = resp.read()
+            assert dl_bytes.startswith(b"%PDF")
+            assert "attachment" in (resp.headers.get("Content-Disposition") or "")
+
+        # 1c. /mobile-drop serves text/html (not application/octet-stream)
+        with urllib.request.urlopen(f"{base}/mobile-drop", timeout=5) as resp:
+            ctype = resp.headers.get("Content-Type") or ""
+            assert ctype.startswith("text/html"), f"Expected text/html, got {ctype}"
 
         # 2. /api/companion/sync merges bookmarks & writes progress to Desktop Bookshelf
         sync_body = json.dumps({
@@ -170,6 +190,7 @@ def test_companion_library_bookmark_sync_and_fast_search_http(tmp_path: Path, mo
             sres = json.loads(resp.read().decode("utf-8"))
         assert sres["hit_pages"] == 1
         assert sres["hits"][0]["page"] == 2
+        assert shelf_only.is_file()
     finally:
         server.shutdown()
         server.server_close()
@@ -191,6 +212,8 @@ def test_android_v240_ocr_annotations_redaction_watermark_and_airdrop():
     # Track 1: AirDrop Live Sync
     assert "isAutoBeamScansEnabled" in sync_kt
     assert "/api/companion/library" in sync_kt
+    assert "/api/file/" in sync_kt
+    assert "/api/open/" not in sync_kt
     assert "zpdf_offline_bookmarks" in sync_kt
     assert "Auto-Beam Phone Scans to Desktop" in main_kt
 
@@ -225,4 +248,10 @@ def test_android_v240_ocr_annotations_redaction_watermark_and_airdrop():
     assert "PairedComputersStore.upsert" in main_kt
     assert "Scan QR Code" in main_kt
     assert "PAIRED COMPUTERS" in main_kt
+
+    # v2.5.1 Bug-Squash Hardening regressions
+    assert "PairedComputersStore.getActive" in offline_kt
+    assert "HorizontalScrollView" in offline_kt
+    assert "setChunkedStreamingMode" in sync_kt
+    assert "webView.destroy()" in main_kt
 

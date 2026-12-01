@@ -45,11 +45,14 @@ class QrPairScannerActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var torchBtn: TextView
     private var camera: Camera? = null
+    private var cameraProvider: ProcessCameraProvider? = null
     private var torchEnabled: Boolean = false
+    private var scannerInitialized: Boolean = false
     private val handled = AtomicBoolean(false)
     private val analyzerExecutor = Executors.newSingleThreadExecutor()
 
     private val barcodeScanner by lazy {
+        scannerInitialized = true
         val opts = BarcodeScannerOptions.Builder()
             .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
             .build()
@@ -169,6 +172,7 @@ class QrPairScannerActivity : AppCompatActivity() {
         future.addListener({
             try {
                 val provider = future.get()
+                cameraProvider = provider
                 val preview = Preview.Builder().build().also {
                     it.setSurfaceProvider(previewView.surfaceProvider)
                 }
@@ -176,7 +180,7 @@ class QrPairScannerActivity : AppCompatActivity() {
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(analyzerExecutor) { imageProxy ->
-                    if (handled.get()) {
+                    if (handled.get() || isFinishing || isDestroyed) {
                         imageProxy.close()
                         return@setAnalyzer
                     }
@@ -185,30 +189,34 @@ class QrPairScannerActivity : AppCompatActivity() {
                         imageProxy.close()
                         return@setAnalyzer
                     }
-                    val input = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
-                    barcodeScanner.process(input)
-                        .addOnSuccessListener { barcodes ->
-                            for (bc in barcodes) {
-                                val raw = bc.rawValue?.trim().orEmpty()
-                                if (raw.isEmpty()) continue
-                                val parsed = PairedComputersStore.parsePairingPayload(raw)
-                                if (parsed != null && handled.compareAndSet(false, true)) {
-                                    val (normUrl, name) = parsed
-                                    runOnUiThread {
-                                        val res = Intent().apply {
-                                            putExtra(EXTRA_SCANNED_URL, normUrl)
-                                            putExtra(EXTRA_SCANNED_NAME, name)
+                    try {
+                        val input = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+                        barcodeScanner.process(input)
+                            .addOnSuccessListener { barcodes ->
+                                for (bc in barcodes) {
+                                    val raw = bc.rawValue?.trim().orEmpty()
+                                    if (raw.isEmpty()) continue
+                                    val parsed = PairedComputersStore.parsePairingPayload(raw)
+                                    if (parsed != null && handled.compareAndSet(false, true)) {
+                                        val (normUrl, name) = parsed
+                                        runOnUiThread {
+                                            val res = Intent().apply {
+                                                putExtra(EXTRA_SCANNED_URL, normUrl)
+                                                putExtra(EXTRA_SCANNED_NAME, name)
+                                            }
+                                            setResult(RESULT_OK, res)
+                                            finish()
                                         }
-                                        setResult(RESULT_OK, res)
-                                        finish()
+                                        return@addOnSuccessListener
                                     }
-                                    return@addOnSuccessListener
                                 }
                             }
-                        }
-                        .addOnCompleteListener {
-                            imageProxy.close()
-                        }
+                            .addOnCompleteListener {
+                                imageProxy.close()
+                            }
+                    } catch (_: Exception) {
+                        imageProxy.close()
+                    }
                 }
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
@@ -223,8 +231,12 @@ class QrPairScannerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        try { barcodeScanner.close() } catch (_: Exception) {}
+        handled.set(true)
+        try { cameraProvider?.unbindAll() } catch (_: Exception) {}
         analyzerExecutor.shutdown()
+        if (scannerInitialized) {
+            try { barcodeScanner.close() } catch (_: Exception) {}
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

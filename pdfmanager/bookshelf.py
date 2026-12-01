@@ -298,23 +298,24 @@ def _render_cover_pil(path, max_w=240):
             return None
         import pypdfium2 as pdfium
 
-        doc = pdfium.PdfDocument(pdf_bytes)
-        try:
-            if len(doc) <= 0:
-                return None
-            page = doc[0]
+        with core.PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(pdf_bytes)
             try:
-                pw, _ = page.get_size()
-                scale = max(0.35, min(2.0, max_w / max(pw, 1.0)))
-                bm = page.render(scale=scale)
+                if len(doc) <= 0:
+                    return None
+                page = doc[0]
                 try:
-                    pil = bm.to_pil().convert("RGB")
+                    pw, _ = page.get_size()
+                    scale = max(0.35, min(2.0, max_w / max(pw, 1.0)))
+                    bm = page.render(scale=scale)
+                    try:
+                        pil = bm.to_pil().convert("RGB")
+                    finally:
+                        bm.close()
                 finally:
-                    bm.close()
+                    page.close()
             finally:
-                page.close()
-        finally:
-            doc.close()
+                doc.close()
     else:
         return None
 
@@ -362,7 +363,7 @@ def cover_thumbnail(path, max_w=240):
     pil.save(buf, format="JPEG", quality=82, optimize=True)
     raw = buf.getvalue()
     try:
-        part = cache_file.with_name(f"{cache_file.name}.{os.getpid()}.part")
+        part = cache_file.with_name(f"{cache_file.name}.{os.getpid()}.{threading.get_ident()}.part")
         part.write_bytes(raw)
         os.replace(part, cache_file)
     except OSError:

@@ -80,21 +80,27 @@ class CameraScannerActivity : AppCompatActivity() {
     private var boundCamera: Camera? = null
     private var imageCapture: ImageCapture? = null
 
+    @Volatile
     private var autoSnapEnabled = true
     private var torchEnabled = false
     @Volatile
     private var captureInFlight = false
     @Volatile
+    private var commitInFlight = false
+    @Volatile
     private var inReviewMode = false
 
     // Live edge smoothing & auto-snap stability state
+    @Volatile
     private var smoothedQuad: DocumentQuad? = null
+    @Volatile
     private var stableFrames = 0
     private var lastFrameMs = 0L
 
     // Captured & processed multi-page scan session
     private val processedPageUris = mutableListOf<Uri>()
     private var rawCapturedBitmap: Bitmap? = null
+    private var currentPageCommitted = false
     private var reviewQuad: DocumentQuad = DocumentQuad.defaultInset()
     private var activeFilter: ScanFilter = ScanFilter.MAGIC_COLOR
     private var reviewRotationDeg = 0
@@ -576,6 +582,7 @@ class CameraScannerActivity : AppCompatActivity() {
 
     private fun enterReviewMode(bmp: Bitmap, quad: DocumentQuad) {
         inReviewMode = true
+        currentPageCommitted = false
         rawCapturedBitmap?.recycle()
         rawCapturedBitmap = bmp
         reviewQuad = quad
@@ -635,13 +642,21 @@ class CameraScannerActivity : AppCompatActivity() {
     }
 
     private fun commitCurrentPage(finishAndSave: Boolean) {
-        val bmp = rawCapturedBitmap ?: return
+        if (commitInFlight) return
+        if (currentPageCommitted && finishAndSave && processedPageUris.isNotEmpty()) {
+            launchSaveMultiPagePdf()
+            return
+        }
+        val orig = rawCapturedBitmap ?: return
+        if (orig.isRecycled) return
+        val bmpCopy = orig.copy(orig.config ?: Bitmap.Config.ARGB_8888, false) ?: return
         val quad = cropView.currentQuad()
         val filter = activeFilter
+        commitInFlight = true
         Toast.makeText(this, "Straightening & enhancing page…", Toast.LENGTH_SHORT).show()
         workerExecutor.execute {
             try {
-                val dewarped = DocumentScannerEngine.perspectiveDewarp(bmp, quad, maxDim = 2200)
+                val dewarped = DocumentScannerEngine.perspectiveDewarp(bmpCopy, quad, maxDim = 2200)
                 val filtered = DocumentScannerEngine.applyScanFilter(dewarped, filter)
                 if (filtered !== dewarped) dewarped.recycle()
                 val scanDir = File(cacheDir, "pro_scans").apply { mkdirs() }
@@ -652,19 +667,28 @@ class CameraScannerActivity : AppCompatActivity() {
                 filtered.recycle()
                 val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", pageFile)
                 runOnUiThread {
+                    commitInFlight = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     processedPageUris.add(uri)
+                    currentPageCommitted = true
                     updatePageCounterUi()
                     if (finishAndSave) {
                         launchSaveMultiPagePdf()
                     } else {
+                        currentPageCommitted = false
                         exitReviewToCamera()
                         Toast.makeText(this, "Page ${processedPageUris.size} added! Point at next page.", Toast.LENGTH_SHORT).show()
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, "Processing failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    commitInFlight = false
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(this, "Processing failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
+            } finally {
+                if (!bmpCopy.isRecycled) bmpCopy.recycle()
             }
         }
     }

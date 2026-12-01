@@ -51,7 +51,8 @@ object PairedComputersStore {
             val uri = try { Uri.parse(trimmed) } catch (_: Exception) { null } ?: return null
             val u = uri.getQueryParameter("url")?.trim().orEmpty()
             if (u.isEmpty()) return null
-            targetUrl = u
+            val outerFrag = uri.fragment?.trim().orEmpty()
+            targetUrl = if (outerFrag.isNotEmpty() && !u.contains('#')) "$u#$outerFrag" else u
             extractedName = uri.getQueryParameter("name")?.trim().orEmpty()
         }
 
@@ -129,7 +130,8 @@ object PairedComputersStore {
 
         // One-time migration from legacy single server_url preference
         if (list.isEmpty()) {
-            val legacy = p.getString("server_url", null)?.trim()
+            val legacy = (p.getString(MainActivity.KEY_SERVER_URL, null)
+                ?: p.getString("server_url", null))?.trim()
             if (!legacy.isNullOrBlank() && legacy != "http://10.0.2.2:8765/") {
                 val parsed = parsePairingPayload(legacy)
                 val normUrl = parsed?.first ?: legacy
@@ -164,9 +166,11 @@ object PairedComputersStore {
         if (activeObj != null) {
             ed.putString(KEY_ACTIVE_ID, activeObj.id)
             ed.putString("server_url", activeObj.url)
+            ed.putString(MainActivity.KEY_SERVER_URL, activeObj.url)
         } else {
             ed.remove(KEY_ACTIVE_ID)
             ed.remove("server_url")
+            ed.remove(MainActivity.KEY_SERVER_URL)
         }
         ed.apply()
     }

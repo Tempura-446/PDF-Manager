@@ -22,24 +22,27 @@ _DOC_CACHE: OrderedDict[tuple[str, int, int], "FastDocSearchIndex"] = OrderedDic
 
 def _extract_pages_text(pdf_path: Path, password: str | None = None) -> list[str]:
     """Extract plain text for each 0-indexed page using pypdfium2 (fast) with pypdf fallback."""
+    from pdfmanager import core
+
     pages: list[str] = []
     try:
         import pypdfium2 as pdfium
 
-        doc = pdfium.PdfDocument(str(pdf_path), password=password or None)
-        try:
-            for i in range(len(doc)):
-                page = doc[i]
-                try:
-                    tp = page.get_textpage()
+        with core.PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(str(pdf_path), password=password or None)
+            try:
+                for i in range(len(doc)):
+                    page = doc[i]
                     try:
-                        pages.append(tp.get_text_range() or "")
+                        tp = page.get_textpage()
+                        try:
+                            pages.append(tp.get_text_range() or "")
+                        finally:
+                            tp.close()
                     finally:
-                        tp.close()
-                finally:
-                    page.close()
-        finally:
-            doc.close()
+                        page.close()
+            finally:
+                doc.close()
         return pages
     except Exception as exc:
         _LOG.debug("fast_search pypdfium2 fallback to pypdf: %s", exc)
@@ -163,14 +166,20 @@ class FastDocSearchIndex:
         return results
 
 
-def get_index(pdf_path: Path, password: str | None = None) -> FastDocSearchIndex:
+def get_index(
+    pdf_path: Path,
+    password: str | None = None,
+    *,
+    cache_key_path: Path | None = None,
+) -> FastDocSearchIndex:
     """Return a cached FastDocSearchIndex for ``pdf_path``, building it on first access."""
     resolved = Path(pdf_path).resolve()
+    key_source = Path(cache_key_path).resolve() if cache_key_path is not None else resolved
     try:
-        st = resolved.stat()
-        key = (str(resolved), int(st.st_mtime_ns), int(st.st_size))
+        st = key_source.stat()
+        key = (str(key_source), int(st.st_mtime_ns), int(st.st_size))
     except OSError:
-        key = (str(resolved), 0, 0)
+        key = (str(key_source), 0, 0)
 
     with _CACHE_LOCK:
         cached = _DOC_CACHE.get(key)
@@ -196,9 +205,10 @@ def search_document(
     password: str | None = None,
     case_sensitive: bool = False,
     max_results: int = 100,
+    cache_key_path: Path | None = None,
 ) -> dict[str, Any]:
     """Search ``pdf_path`` via the cached trigram index and return hits + metadata."""
-    idx = get_index(pdf_path, password=password)
+    idx = get_index(pdf_path, password=password, cache_key_path=cache_key_path)
     hits = idx.search(query, case_sensitive=case_sensitive, max_results=max_results)
     return {
         "query": query,

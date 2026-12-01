@@ -242,9 +242,11 @@ object MobilePdfTools {
         redactionsByPage: Map<Int, List<RedactionBox>>,
     ): Int {
         var boxCount = 0
-        val pfd = ParcelFileDescriptor.open(srcFile, ParcelFileDescriptor.MODE_READ_ONLY)
-        val renderer = PdfRenderer(pfd)
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
         try {
+            pfd = ParcelFileDescriptor.open(srcFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
             PDDocument.load(srcFile).use { srcDoc ->
                 PDDocument().use { dstDoc ->
                     val blackPaint = Paint().apply {
@@ -293,8 +295,8 @@ object MobilePdfTools {
                 }
             }
         } finally {
-            try { renderer.close() } catch (_: Exception) {}
-            try { pfd.close() } catch (_: Exception) {}
+            try { renderer?.close() } catch (_: Exception) {}
+            try { pfd?.close() } catch (_: Exception) {}
         }
         return boxCount
     }
@@ -789,9 +791,11 @@ object MobilePdfTools {
     ): Pair<Int, Int> {
         val tmpIn = copyToTemp(context, srcUri, "exp_in", ".pdf")
         try {
-            val pfd = ParcelFileDescriptor.open(tmpIn, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(pfd)
+            var pfd: ParcelFileDescriptor? = null
+            var renderer: PdfRenderer? = null
             try {
+                pfd = ParcelFileDescriptor.open(tmpIn, ParcelFileDescriptor.MODE_READ_ONLY)
+                renderer = PdfRenderer(pfd)
                 val safeIdx = pageIndex.coerceIn(0, (renderer.pageCount - 1).coerceAtLeast(0))
                 val page = renderer.openPage(safeIdx)
                 val ptW = page.width.toFloat().coerceAtLeast(72f)
@@ -813,8 +817,8 @@ object MobilePdfTools {
                 }
                 return Pair(bmpW, bmpH)
             } finally {
-                try { renderer.close() } catch (_: Exception) {}
-                try { pfd.close() } catch (_: Exception) {}
+                try { renderer?.close() } catch (_: Exception) {}
+                try { pfd?.close() } catch (_: Exception) {}
             }
         } finally {
             try { tmpIn.delete() } catch (_: Exception) {}

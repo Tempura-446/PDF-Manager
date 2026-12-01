@@ -1133,7 +1133,15 @@ class OfflinePdfActivity : AppCompatActivity() {
         })
         row2.addView(makeMiniPill("Done") { setAnnotateMode(false) })
 
-        bar.addView(row1)
+        val row1Scroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            addView(row1)
+        }
+        bar.addView(row1Scroll)
         bar.addView(row2)
         return bar
     }
@@ -1495,9 +1503,14 @@ class OfflinePdfActivity : AppCompatActivity() {
                             }
                         }
                     })
-                    runOnUiThread { speakCurrentPage() }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && !renderExecutor.isShutdown) {
+                            speakCurrentPage()
+                        }
+                    }
                 } else {
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         ttsBar.visibility = View.GONE
                         Toast.makeText(this, "Text-to-Speech engine unavailable on this device.", Toast.LENGTH_LONG).show()
                     }
@@ -1509,6 +1522,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     }
 
     private fun speakCurrentPage() {
+        if (isFinishing || isDestroyed || renderExecutor.isShutdown) return
         val doc = synchronized(docLock) { document } ?: return
         val targetPage = pageIndex
         ttsSpeaking = true
@@ -1547,21 +1561,24 @@ class OfflinePdfActivity : AppCompatActivity() {
 
     private fun sendCurrentDocToDesktop() {
         val uri = currentDocUri ?: return
-        val prefs = getSharedPreferences(MainActivity.COMPANION_PREFS_NAME, Context.MODE_PRIVATE)
-        val url = prefs.getString(MainActivity.KEY_SERVER_URL, null)?.trim()
+        val activePc = PairedComputersStore.getActive(this)
+        val url = activePc?.url?.trim()
         if (url.isNullOrBlank()) {
             Toast.makeText(this, "Pair ZPDF Desktop first from the Home screen Desktop button.", Toast.LENGTH_LONG).show()
             return
         }
-        Toast.makeText(this, "Sending document to ZPDF Desktop…", Toast.LENGTH_SHORT).show()
+        val targetLabel = activePc.name.ifBlank { "ZPDF Desktop" }
+        Toast.makeText(this, "Sending document to $targetLabel…", Toast.LENGTH_SHORT).show()
         renderExecutor.execute {
             try {
                 val sentName = CompanionSync.sendFileToDesktop(this, url, uri)
                 runOnUiThread {
-                    Toast.makeText(this, "Opened \"$sentName\" on ZPDF Desktop!", Toast.LENGTH_LONG).show()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, "Opened \"$sentName\" on $targetLabel!", Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(this, "Send to Desktop failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
@@ -1572,6 +1589,12 @@ class OfflinePdfActivity : AppCompatActivity() {
         annotateMode = enabled
         if (enabled) {
             stopReadAloud()
+            if (rotationDeg != 0 || cropMargins) {
+                rotationDeg = 0
+                cropMargins = false
+                bitmapCache.clear()
+                renderGen.incrementAndGet()
+            }
             verticalRecycler.visibility = View.GONE
             singlePageView.visibility = View.VISIBLE
             renderSinglePage(pageIndex)
@@ -1579,7 +1602,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             inkOverlay.visibility = View.VISIBLE
             bottomDock.visibility = View.GONE
             annotateBar.visibility = View.VISIBLE
-            Toast.makeText(this, "Draw, highlight, or tap Text / Date, then Save PDF.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Draw, highlight, pin notes, redact, or sign — then Save PDF.", Toast.LENGTH_SHORT).show()
         } else {
             inkOverlay.visibility = View.GONE
             annotateBar.visibility = View.GONE
