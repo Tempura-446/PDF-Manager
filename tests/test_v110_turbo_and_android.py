@@ -450,6 +450,16 @@ def test_v200_viewport_tiling_companion_sync_and_android(tmp_path):
     assert "Auto-Snap" in scanner_act_kt
     assert "CameraScannerActivity.launch" in main_kt
 
+    # v2.2.0 Hybrid Neural (ML Kit) + Flawless Built-In CameraX Scanner
+    assert "play-services-mlkit-document-scanner" in gradle_kts
+    assert "GmsDocumentScanning" in main_kt
+    assert "launchNeuralDocumentScanner" in main_kt
+    assert "removeShadowsIlluminationNorm" in scanner_engine_kt
+    assert "bestComponent" in scanner_engine_kt
+    assert "FocusMeteringAction" in scanner_act_kt
+    assert "loupeClip" in scanner_act_kt
+    assert "showFocusRing" in scanner_act_kt
+
 
 
 

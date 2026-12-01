@@ -11,8 +11,8 @@ android {
         applicationId = "com.tempura446.zpdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2100
-        versionName = "2.1.0"
+        versionCode = 2200
+        versionName = "2.2.0"
     }
 
     buildTypes {
@@ -53,7 +53,10 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
-    // Pro Live Document Scanner (CameraX — auto edge detection, auto-snap, torch)
+    // Primary Neural Document Scanner (100% on-device ML Kit — shadow/finger removal, auto-snap, PDF export)
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
+
+    // Built-in Zero-GMS Pro Document Scanner fallback (CameraX — auto edge detection, auto-snap, torch)
     val cameraXVersion = "1.4.0"
     implementation("androidx.camera:camera-core:$cameraXVersion")
     implementation("androidx.camera:camera-camera2:$cameraXVersion")
