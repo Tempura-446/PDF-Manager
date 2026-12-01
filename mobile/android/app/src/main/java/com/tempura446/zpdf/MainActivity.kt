@@ -35,6 +35,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
@@ -43,6 +44,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -268,6 +272,59 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("Cancel", null)
                 .show()
         }
+
+    private val mlKitScanLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            if (result.resultCode != RESULT_OK || result.data == null) return@registerForActivityResult
+            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data) ?: return@registerForActivityResult
+            val pdfUri = scanResult.pdf?.uri ?: return@registerForActivityResult
+            val pageCount = scanResult.pdf?.pageCount ?: 1
+            Toast.makeText(this, "Saving $pageCount-page neural scan…", Toast.LENGTH_SHORT).show()
+            bgExecutor.execute {
+                try {
+                    val scanDir = File(filesDir, "scans").apply { mkdirs() }
+                    val outFile = File(scanDir, "ZPDF_Scan_${System.currentTimeMillis() / 1000}.pdf")
+                    contentResolver.openInputStream(pdfUri)?.use { input ->
+                        outFile.outputStream().use { output -> input.copyTo(output, bufferSize = 65536) }
+                    } ?: throw IllegalStateException("Cannot read scanned PDF")
+                    val persistedUri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", outFile)
+                    runOnUiThread {
+                        Toast.makeText(this, "Saved $pageCount-page scanned PDF!", Toast.LENGTH_SHORT).show()
+                        OfflinePdfActivity.launch(this, persistedUri)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Save scan failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+
+    private fun launchNeuralDocumentScanner() {
+        try {
+            val options = GmsDocumentScannerOptions.Builder()
+                .setGalleryImportAllowed(true)
+                .setPageLimit(50)
+                .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
+                .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                .build()
+            GmsDocumentScanning.getClient(options)
+                .getStartScanIntent(this)
+                .addOnSuccessListener { intentSender ->
+                    try {
+                        mlKitScanLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    } catch (_: Exception) {
+                        CameraScannerActivity.launch(this)
+                    }
+                }
+                .addOnFailureListener {
+                    // Graceful zero-GMS fallback (GrapheneOS / LineageOS / offline devices without Play Services)
+                    CameraScannerActivity.launch(this)
+                }
+        } catch (_: Exception) {
+            CameraScannerActivity.launch(this)
+        }
+    }
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -1280,9 +1337,17 @@ class MainActivity : AppCompatActivity() {
 
         addToolCard(
             R.drawable.ic_zpdf_camera,
-            "Pro Document Scanner",
-            "Live edge detection, auto-snap, 4-corner dewarp & B&W/Magic Color filters",
+            "Pro Neural Document Scanner",
+            "On-device AI edge detection, Auto-Snap, shadow/finger removal & multi-page PDF",
             UiTokens.BRAND_SOFT
+        ) {
+            launchNeuralDocumentScanner()
+        }
+        addToolCard(
+            R.drawable.ic_zpdf_camera,
+            "Built-In Offline Scanner (Zero-GMS)",
+            "CameraX live edges, Auto-Snap, 2.5x magnifier crop & shadow-free B&W filters",
+            UiTokens.ACCENT_BLUE
         ) {
             CameraScannerActivity.launch(this)
         }

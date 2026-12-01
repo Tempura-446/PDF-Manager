@@ -4,6 +4,19 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.2.0
+
+ZPDF Android Hybrid Neural + Flawless CameraX Document Scanner (Google ML Kit On-Device AI Scanner + Upgraded Zero-GMS CameraX Engine):
+
+- **Primary Engine — On-Device Neural Document Scanner (`MainActivity.kt`, `build.gradle.kts`, `proguard-rules.pro`).**
+  - Integrated Google ML Kit's 100% on-device neural Document Scanner (`GmsDocumentScanning`, `SCANNER_MODE_FULL`, `<200 KB` APK overhead): neural page segmentation (even on white-on-white desks), instant Auto-Snap, AI shadow/stain/finger removal, multi-page review, and direct PDF persistence into ZPDF's offline Bookshelf.
+  - Automatically falls back to the built-in CameraX scanner on de-Googled devices (GrapheneOS / LineageOS / devices without Play Services), and both scanners are directly accessible in the **Tools** sheet.
+- **Upgraded Built-In CameraX Scanner Engine (`DocumentScannerEngine.kt`, `CameraScannerActivity.kt`).**
+  - **Pixel-Accurate `FILL_CENTER` Mapping**: Transforms normalized sensor coordinates through the exact `PreviewView` `FILL_CENTER` crop/scale matrix so the live glowing quad aligns pixel-for-pixel on every phone aspect ratio (`16:9`, `19.5:9`, `20:9`).
+  - **Largest Connected-Component Blob Isolation**: Runs BFS flood-fill (preferring center-overlapping paper) so desk glare, coffee mugs, and table edges never pull the 4 corners off the document.
+  - **Local Illumination-Normalization Shadow Removal**: Estimates a smooth background lighting envelope and normalizes per-pixel luminance so harsh phone shadows vanish into crisp flatbed-white paper in both **B&W Scan** and **Magic Color** modes.
+  - **Floating 2.5× Corner Magnifier Loupe & Tap-to-Focus**: Shows a circular 2.5× magnified crosshair loupe whenever dragging any crop corner handle, plus hardware **Tap-to-Focus & Auto-Exposure** (`FocusMeteringAction`) with a visual focus ring.
+
 ## 2.1.0
 
 ZPDF Android Pro Live Document Scanner — Real-Time Edge Detection, Auto-Snap, Interactive 4-Corner Perspective Dewarp & Flatbed Scan Filters:

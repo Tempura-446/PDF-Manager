@@ -29,6 +29,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -150,6 +151,15 @@ class CameraScannerActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             scaleType = PreviewView.ScaleType.FILL_CENTER
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    val pt = meteringPointFactory.createPoint(event.x, event.y)
+                    val action = FocusMeteringAction.Builder(pt).build()
+                    try { boundCamera?.cameraControl?.startFocusAndMetering(action) } catch (_: Exception) {}
+                    liveOverlay.showFocusRing(event.x, event.y)
+                }
+                true
+            }
         }
         liveOverlay = LiveEdgeOverlayView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -431,12 +441,16 @@ class CameraScannerActivity : AppCompatActivity() {
             val bytes = ByteArray(buf.remaining())
             buf.get(bytes)
 
+            val rot = proxy.imageInfo.rotationDegrees
+            val uprightW = if (rot == 90 || rot == 270) proxy.height else proxy.width
+            val uprightH = if (rot == 90 || rot == 270) proxy.width else proxy.height
+
             val detected = DocumentScannerEngine.detectQuadFromLuma(
                 yBytes = bytes,
                 srcW = proxy.width,
                 srcH = proxy.height,
                 rowStride = plane.rowStride,
-                rotationDegrees = proxy.imageInfo.rotationDegrees,
+                rotationDegrees = rot,
             )
 
             if (detected == null) {
@@ -444,7 +458,7 @@ class CameraScannerActivity : AppCompatActivity() {
                 stableFrames = 0
                 runOnUiThread {
                     if (inReviewMode) return@runOnUiThread
-                    liveOverlay.updateQuad(null, 0f)
+                    liveOverlay.updateQuad(null, 0f, uprightW, uprightH)
                     statusPill.text = "Point at a document — auto-detecting edges…"
                 }
                 return
@@ -466,7 +480,7 @@ class CameraScannerActivity : AppCompatActivity() {
 
             runOnUiThread {
                 if (inReviewMode) return@runOnUiThread
-                liveOverlay.updateQuad(next, progress)
+                liveOverlay.updateQuad(next, progress, uprightW, uprightH)
                 statusPill.text = when {
                     !autoSnapEnabled -> "Edges locked — tap shutter to scan"
                     progress >= 0.85f -> "Snapping!"
@@ -702,11 +716,17 @@ class CameraScannerActivity : AppCompatActivity() {
 }
 
 /**
- * Translucent live document edge quad overlay with glowing border and Auto-Snap stability indicator.
+ * Translucent live document edge quad overlay with exact FILL_CENTER sensor-to-view mapping,
+ * Tap-to-Focus ring, and Auto-Snap stability indicator.
  */
 private class LiveEdgeOverlayView(context: Context) : View(context) {
     private var quad: DocumentQuad? = null
     private var snapProgress: Float = 0f
+    private var srcImgW: Int = 0
+    private var srcImgH: Int = 0
+    private var focusX: Float = -1f
+    private var focusY: Float = -1f
+    private var focusUntilMs: Long = 0L
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -715,22 +735,61 @@ private class LiveEdgeOverlayView(context: Context) : View(context) {
         strokeJoin = Paint.Join.ROUND
     }
     private val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FACC15")
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
     private val barBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#66000000") }
     private val barFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#22C55E") }
     private val path = Path()
 
-    fun updateQuad(newQuad: DocumentQuad?, progress: Float) {
+    fun updateQuad(newQuad: DocumentQuad?, progress: Float, imgW: Int = srcImgW, imgH: Int = srcImgH) {
         quad = newQuad
         snapProgress = progress
+        if (imgW > 0 && imgH > 0) {
+            srcImgW = imgW
+            srcImgH = imgH
+        }
         invalidate()
+    }
+
+    fun showFocusRing(x: Float, y: Float) {
+        focusX = x
+        focusY = y
+        focusUntilMs = System.currentTimeMillis() + 900L
+        invalidate()
+        postDelayed({ invalidate() }, 920L)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val q = quad ?: return
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
+
+        // Draw transient Tap-to-Focus ring
+        if (System.currentTimeMillis() < focusUntilMs && focusX >= 0f) {
+            canvas.drawCircle(focusX, focusY, 54f, focusPaint)
+        }
+
+        val q = quad ?: return
+
+        // Exact PreviewView FILL_CENTER transform so quad aligns pixel-for-pixel on every aspect ratio
+        val mapX: (Float) -> Float
+        val mapY: (Float) -> Float
+        if (srcImgW > 0 && srcImgH > 0) {
+            val scale = max(w / srcImgW.toFloat(), h / srcImgH.toFloat())
+            val drawnW = srcImgW * scale
+            val drawnH = srcImgH * scale
+            val dx = (w - drawnW) / 2f
+            val dy = (h - drawnH) / 2f
+            mapX = { nx -> dx + nx * drawnW }
+            mapY = { ny -> dy + ny * drawnH }
+        } else {
+            mapX = { nx -> nx * w }
+            mapY = { ny -> ny * h }
+        }
 
         val locked = snapProgress >= 0.25f
         val accent = if (locked) Color.parseColor("#22C55E") else Color.parseColor("#38BDF8")
@@ -739,17 +798,17 @@ private class LiveEdgeOverlayView(context: Context) : View(context) {
         cornerPaint.color = accent
 
         path.reset()
-        path.moveTo(q.tl.x * w, q.tl.y * h)
-        path.lineTo(q.tr.x * w, q.tr.y * h)
-        path.lineTo(q.br.x * w, q.br.y * h)
-        path.lineTo(q.bl.x * w, q.bl.y * h)
+        path.moveTo(mapX(q.tl.x), mapY(q.tl.y))
+        path.lineTo(mapX(q.tr.x), mapY(q.tr.y))
+        path.lineTo(mapX(q.br.x), mapY(q.br.y))
+        path.lineTo(mapX(q.bl.x), mapY(q.bl.y))
         path.close()
 
         canvas.drawPath(path, fillPaint)
         canvas.drawPath(path, strokePaint)
 
         for (pt in arrayOf(q.tl, q.tr, q.br, q.bl)) {
-            canvas.drawCircle(pt.x * w, pt.y * h, 14f, cornerPaint)
+            canvas.drawCircle(mapX(pt.x), mapY(pt.y), 14f, cornerPaint)
         }
 
         if (snapProgress > 0.02f) {
@@ -764,7 +823,8 @@ private class LiveEdgeOverlayView(context: Context) : View(context) {
 }
 
 /**
- * Interactive 4-corner perspective crop view with live scan-filter preview & 48dp draggable handles.
+ * Interactive 4-corner perspective crop view with live scan-filter preview, 48dp draggable handles,
+ * and a floating 2.5x Corner Magnifier Loupe so your thumb never covers the paper corner.
  */
 private class InteractiveQuadCropView(context: Context) : View(context) {
     private var displayBitmap: Bitmap? = null
@@ -784,7 +844,18 @@ private class InteractiveQuadCropView(context: Context) : View(context) {
     }
     private val handleOuter = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
     private val handleInner = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EA4335"); style = Paint.Style.FILL }
+    private val loupeBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#22C55E")
+        style = Paint.Style.STROKE
+        strokeWidth = 6f
+    }
+    private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#EA4335")
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+    }
     private val path = Path()
+    private val loupeClip = Path()
 
     fun setImageAndQuad(raw: Bitmap, quad: DocumentQuad, filter: ScanFilter) {
         displayBitmap?.recycle()
@@ -854,6 +925,36 @@ private class InteractiveQuadCropView(context: Context) : View(context) {
             canvas.drawCircle(cx, cy, 24f, handleOuter)
             canvas.drawCircle(cx, cy, 16f, handleInner)
         }
+
+        // Floating 2.5x Corner Magnifier Loupe while dragging a handle
+        if (draggingIndex in 0..3) {
+            val p = pts[draggingIndex]
+            val radius = (min(width, height) * 0.14f).coerceIn(96f, 150f)
+            val loupeCx = if (p.x < 0.5f) width - radius - 28f else radius + 28f
+            val loupeCy = radius + 28f
+
+            val bx = p.x * bmp.width
+            val by = p.y * bmp.height
+            val halfSrc = radius / 2.5f
+            val srcRect = android.graphics.Rect(
+                (bx - halfSrc).toInt().coerceIn(0, max(1, bmp.width - 1)),
+                (by - halfSrc).toInt().coerceIn(0, max(1, bmp.height - 1)),
+                (bx + halfSrc).toInt().coerceIn(1, bmp.width),
+                (by + halfSrc).toInt().coerceIn(1, bmp.height),
+            )
+            val dstRect = RectF(loupeCx - radius, loupeCy - radius, loupeCx + radius, loupeCy + radius)
+
+            canvas.save()
+            loupeClip.reset()
+            loupeClip.addCircle(loupeCx, loupeCy, radius, Path.Direction.CW)
+            canvas.clipPath(loupeClip)
+            canvas.drawColor(Color.BLACK)
+            canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+            canvas.drawLine(loupeCx - 24f, loupeCy, loupeCx + 24f, loupeCy, crossPaint)
+            canvas.drawLine(loupeCx, loupeCy - 24f, loupeCx, loupeCy + 24f, crossPaint)
+            canvas.restore()
+            canvas.drawCircle(loupeCx, loupeCy, radius, loupeBorder)
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -872,6 +973,7 @@ private class InteractiveQuadCropView(context: Context) : View(context) {
                     }
                 }
                 draggingIndex = bestIdx
+                if (draggingIndex >= 0) invalidate()
                 return draggingIndex >= 0
             }
             MotionEvent.ACTION_MOVE -> {
@@ -885,6 +987,7 @@ private class InteractiveQuadCropView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 draggingIndex = -1
+                invalidate()
             }
         }
         return super.onTouchEvent(event)

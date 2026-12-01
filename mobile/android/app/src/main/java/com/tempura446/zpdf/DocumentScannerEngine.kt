@@ -233,7 +233,49 @@ object DocumentScannerEngine {
         }
         if (fgCount < (w * h * 0.04f).toInt()) return null
 
-        // 3. Extract extreme 4 quadrilateral corners via (x+y) and (x-y) projections on boundary pixels
+        // 3. Isolate the largest connected foreground component (preferring center-overlapping paper)
+        // so bright desk glare, coffee mugs, or table edges never pull the 4 corners off the document.
+        val visited = BooleanArray(w * h)
+        val queue = IntArray(w * h)
+        var bestComponent: IntArray? = null
+        var bestScore = -1f
+        val cx = w / 2
+        val cy = h / 2
+
+        for (y in padY until h - padY) {
+            for (x in padX until w - padX) {
+                val startIdx = y * w + x
+                if (!mask[startIdx] || visited[startIdx]) continue
+                var head = 0
+                var tail = 0
+                queue[tail++] = startIdx
+                visited[startIdx] = true
+                var touchesCenter = false
+                while (head < tail) {
+                    val cur = queue[head++]
+                    val px = cur % w
+                    val py = cur / w
+                    if (abs(px - cx) <= w / 6 && abs(py - cy) <= h / 6) touchesCenter = true
+                    val n1 = cur - 1
+                    val n2 = cur + 1
+                    val n3 = cur - w
+                    val n4 = cur + w
+                    if (px > padX && mask[n1] && !visited[n1]) { visited[n1] = true; queue[tail++] = n1 }
+                    if (px < w - padX - 1 && mask[n2] && !visited[n2]) { visited[n2] = true; queue[tail++] = n2 }
+                    if (py > padY && mask[n3] && !visited[n3]) { visited[n3] = true; queue[tail++] = n3 }
+                    if (py < h - padY - 1 && mask[n4] && !visited[n4]) { visited[n4] = true; queue[tail++] = n4 }
+                }
+                if (tail < 36) continue
+                val score = tail.toFloat() * (if (touchesCenter) 2.5f else 1.0f)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestComponent = queue.copyOf(tail)
+                }
+            }
+        }
+        val comp = bestComponent ?: return null
+
+        // 4. Extract the 4 extreme corners strictly from the winning connected document blob
         var bestTL = Int.MAX_VALUE
         var bestBR = Int.MIN_VALUE
         var bestTR = Int.MIN_VALUE
@@ -242,30 +284,17 @@ object DocumentScannerEngine {
         var trX = 0; var trY = 0
         var brX = 0; var brY = 0
         var blX = 0; var blY = 0
-        var boundaryCount = 0
 
-        for (y in padY until h - padY) {
-            val row = y * w
-            for (x in padX until w - padX) {
-                if (!mask[row + x]) continue
-                // Require at least 1 neighbor pixel of the same mask to reject isolated noise specks
-                val neighbors = (if (mask[row + x - 1]) 1 else 0) +
-                    (if (mask[row + x + 1]) 1 else 0) +
-                    (if (mask[row - w + x]) 1 else 0) +
-                    (if (mask[row + w + x]) 1 else 0)
-                if (neighbors < 2) continue
-                if (brightPaper && neighbors == 4) continue // interior pixel, skip for speed
-
-                boundaryCount++
-                val sum = x + y
-                val diff = x - y
-                if (sum < bestTL) { bestTL = sum; tlX = x; tlY = y }
-                if (sum > bestBR) { bestBR = sum; brX = x; brY = y }
-                if (diff > bestTR) { bestTR = diff; trX = x; trY = y }
-                if (diff < bestBL) { bestBL = diff; blX = x; blY = y }
-            }
+        for (idx in comp) {
+            val x = idx % w
+            val y = idx / w
+            val sum = x + y
+            val diff = x - y
+            if (sum < bestTL) { bestTL = sum; tlX = x; tlY = y }
+            if (sum > bestBR) { bestBR = sum; brX = x; brY = y }
+            if (diff > bestTR) { bestTR = diff; trX = x; trY = y }
+            if (diff < bestBL) { bestBL = diff; blX = x; blY = y }
         }
-        if (boundaryCount < 24) return null
 
         val wf = (w - 1).toFloat()
         val hf = (h - 1).toFloat()
@@ -314,63 +343,98 @@ object DocumentScannerEngine {
     }
 
     /**
-     * Apply flatbed-grade document scan filter to a dewarped page bitmap.
+     * Apply flatbed-grade document scan filter with local illumination-normalization shadow removal.
      */
     fun applyScanFilter(src: Bitmap, filter: ScanFilter): Bitmap {
-        if (filter == ScanFilter.ORIGINAL) {
-            return src.copy(Bitmap.Config.ARGB_8888, false)
-        }
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val cm = when (filter) {
-            ScanFilter.MAGIC_COLOR -> {
-                // White-paper boost + crisp ink contrast + gentle saturation lift
-                val c = 1.28f
-                val t = (-0.5f * c + 0.5f) * 255f + 16f
-                ColorMatrix(
-                    floatArrayOf(
-                        c, 0f, 0f, 0f, t,
-                        0f, c, 0f, 0f, t,
-                        0f, 0f, c, 0f, t,
-                        0f, 0f, 0f, 1f, 0f,
-                    )
-                )
-            }
+        return when (filter) {
+            ScanFilter.ORIGINAL -> src.copy(Bitmap.Config.ARGB_8888, false)
+            ScanFilter.BW_DOCUMENT -> removeShadowsIlluminationNorm(src, bwMode = true)
+            ScanFilter.MAGIC_COLOR -> removeShadowsIlluminationNorm(src, bwMode = false)
             ScanFilter.GRAYSCALE -> {
+                val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
                 val gray = ColorMatrix().apply { setSaturation(0f) }
                 val c = 1.25f
                 val t = (-0.5f * c + 0.5f) * 255f + 14f
-                val contrast = ColorMatrix(
-                    floatArrayOf(
-                        c, 0f, 0f, 0f, t,
-                        0f, c, 0f, 0f, t,
-                        0f, 0f, c, 0f, t,
-                        0f, 0f, 0f, 1f, 0f,
+                gray.postConcat(
+                    ColorMatrix(
+                        floatArrayOf(
+                            c, 0f, 0f, 0f, t,
+                            0f, c, 0f, 0f, t,
+                            0f, 0f, c, 0f, t,
+                            0f, 0f, 0f, 1f, 0f,
+                        )
                     )
                 )
-                gray.postConcat(contrast)
-                gray
+                canvas.drawBitmap(src, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG).apply { colorFilter = ColorMatrixColorFilter(gray) })
+                out
             }
-            ScanFilter.BW_DOCUMENT -> {
-                // High-contrast flatbed B&W document mode (eliminates gray paper shadows)
-                val gray = ColorMatrix().apply { setSaturation(0f) }
-                val c = 2.35f
-                val t = (-0.5f * c + 0.5f) * 255f + 38f
-                val bw = ColorMatrix(
-                    floatArrayOf(
-                        c, 0f, 0f, 0f, t,
-                        0f, c, 0f, 0f, t,
-                        0f, 0f, c, 0f, t,
-                        0f, 0f, 0f, 1f, 0f,
-                    )
-                )
-                gray.postConcat(bw)
-                gray
-            }
-            ScanFilter.ORIGINAL -> ColorMatrix()
         }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { colorFilter = ColorMatrixColorFilter(cm) }
-        canvas.drawBitmap(src, 0f, 0f, paint)
+    }
+
+    /**
+     * Local Illumination-Normalization Shadow Removal:
+     * Estimates the smooth background paper lighting field via a low-frequency downsampled envelope,
+     * then divides each pixel by its local background so harsh phone shadows vanish into crisp white paper.
+     */
+    private fun removeShadowsIlluminationNorm(src: Bitmap, bwMode: Boolean): Bitmap {
+        val w = src.width
+        val h = src.height
+        val bgW = 32
+        val bgH = max(24, (bgW * h) / max(1, w)).coerceAtMost(48)
+        val tiny = Bitmap.createScaledBitmap(src, bgW, bgH, true)
+        val bgBmp = Bitmap.createScaledBitmap(tiny, w, h, true)
+        if (tiny !== src) tiny.recycle()
+
+        val srcPx = IntArray(w * h)
+        val bgPx = IntArray(w * h)
+        src.getPixels(srcPx, 0, w, 0, 0, w, h)
+        bgBmp.getPixels(bgPx, 0, w, 0, 0, w, h)
+        bgBmp.recycle()
+
+        val outPx = IntArray(w * h)
+        if (bwMode) {
+            for (i in srcPx.indices) {
+                val c = srcPx[i]
+                val b = bgPx[i]
+                val lum = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+                val bgLum = ((((b shr 16) and 0xFF) * 77 + ((b shr 8) and 0xFF) * 150 + (b and 0xFF) * 29) shr 8).coerceAtLeast(40)
+                val ratio = (lum * 255) / bgLum
+                // Crisp S-curve: pure white paper (>218), deep black ink (<140), smooth anti-aliased edges
+                val v = when {
+                    ratio >= 218 -> 255
+                    ratio <= 125 -> (ratio * 0.45f).toInt().coerceIn(0, 255)
+                    else -> (((ratio - 125) * 255) / 93).coerceIn(0, 255)
+                }
+                outPx[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+            }
+        } else {
+            for (i in srcPx.indices) {
+                val c = srcPx[i]
+                val b = bgPx[i]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val bl = c and 0xFF
+                val br = ((b shr 16) and 0xFF).coerceAtLeast(48)
+                val bg = ((b shr 8) and 0xFF).coerceAtLeast(48)
+                val bb = (b and 0xFF).coerceAtLeast(48)
+                var nr = (r * 252) / br
+                var ng = (g * 252) / bg
+                var nb = (bl * 252) / bb
+                // Gentle paper white snap + contrast lift
+                if (nr > 224 && ng > 224 && nb > 224) {
+                    nr = 255; ng = 255; nb = 255
+                } else {
+                    nr = (((nr - 128) * 1.18f) + 128f).toInt().coerceIn(0, 255)
+                    ng = (((ng - 128) * 1.18f) + 128f).toInt().coerceIn(0, 255)
+                    nb = (((nb - 128) * 1.18f) + 128f).toInt().coerceIn(0, 255)
+                }
+                outPx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+            }
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(outPx, 0, w, 0, 0, w, h)
         return out
     }
 }

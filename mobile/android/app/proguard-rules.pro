@@ -21,3 +21,8 @@
 # CameraX live viewfinder & Camera2 interop
 -keep class androidx.camera.** { *; }
 -dontwarn androidx.camera.**
+
+# Google ML Kit On-Device Document Scanner
+-keep class com.google.mlkit.vision.documentscanner.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
