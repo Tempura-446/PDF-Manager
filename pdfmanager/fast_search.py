@@ -8,11 +8,13 @@ multi-hundred-page PDFs resolve in milliseconds without re-parsing the PDF on ev
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+_LOG = logging.getLogger("zpdf")
 _CACHE_LOCK = threading.Lock()
 _MAX_CACHED_DOCS = 8
 _DOC_CACHE: OrderedDict[tuple[str, int, int], "FastDocSearchIndex"] = OrderedDict()
@@ -39,8 +41,8 @@ def _extract_pages_text(pdf_path: Path, password: str | None = None) -> list[str
         finally:
             doc.close()
         return pages
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.debug("fast_search pypdfium2 fallback to pypdf: %s", exc)
 
     from pypdf import PdfReader
 

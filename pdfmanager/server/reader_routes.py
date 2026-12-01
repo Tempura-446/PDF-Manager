@@ -896,8 +896,8 @@ class ReaderRoutesMixin:
                     "folder": str(b.get("folder") or "Bookshelf"),
                     "source": "library",
                 })
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError):
+            items = items
         return self._send(HTTPStatus.OK, {"files": items[:120]})
 
     def _companion_library_download(self):
@@ -953,8 +953,8 @@ class ReaderRoutesMixin:
                         "bookmarks": list(prev.get("bookmarks") or []) if prev else [],
                         "updated_at": updated_ms,
                     }
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError):
+            items = items
         return self._send(HTTPStatus.OK, {"items": list(items.values())})
 
     def _companion_sync_post(self, body):
@@ -1015,8 +1015,8 @@ class ReaderRoutesMixin:
                 if key in shelf_by_name:
                     try:
                         bookshelf.save_progress(shelf_by_name[key], page=page0 + 1, total=total)
-                    except Exception:
-                        pass
+                    except (OSError, ValueError, RuntimeError):
+                        shelf_by_name.pop(key, None)
             elif merged_bm != sorted(prev_bm):
                 prev["bookmarks"] = merged_bm
 
