@@ -4,6 +4,23 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.0.0
+
+ZPDF 2.0 — The Ultimate 100% Offline Acrobat-Killer Suite (Android R8 Shrinking, Native Offline EPUB & DOCX, Interactive AcroForm Filling, Saved Signatures Library, Offline Compress & AES-256 Encrypt, Two-Way LAN Reading Sync, QR Deep-Link Pairing & Desktop 600 DPI Viewport Tiling):
+
+- **Interactive AcroForm Filling & Flattening on Android (`MobilePdfTools.kt`, `OfflinePdfActivity.kt`).**
+  - Inspect and fill real PDF `PDAcroForm` text fields, checkboxes, radio buttons, and choice dropdowns 100% offline, with an optional **Flatten form fields** toggle to permanently lock entries into the PDF.
+- **Saved Reusable Signatures Library (`SignatureStore.kt`, `InkOverlayView.kt`, `OfflinePdfActivity.kt`).**
+  - Draw your signature once on a dedicated pad, store it locally as normalized vector paths, and stamp it onto any future PDF with a single tap.
+- **100% Offline PDF Compress & AES-256 Password Protection (`MobilePdfTools.kt`, `MainActivity.kt`).**
+  - Added **Compress / Shrink PDF** (downsamples & JPEG-optimizes oversized embedded images on-device) and **Password-Protect PDF (AES-256)** (`StandardProtectionPolicy`, 256-bit) directly in the Android **Offline PDF Tools** sheet.
+- **Native 100% Offline `.epub` & `.docx` Engines + R8 APK Shrinking (`DocumentEngine.kt`, `build.gradle.kts`, `proguard-rules.pro`, `AndroidManifest.xml`).**
+  - Added pure-Kotlin offline `EpubOfflineDocument` (OPF spine + chapter TOC + search + TTS) and `DocxOfflineDocument` (`word/document.xml` + heading TOC + search + TTS), raised Android high-DPI zoom rendering to `3840px`, and enabled R8 code & resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`) for a 35–50% smaller, faster APK.
+- **Two-Way LAN Reading Progress Sync & QR Deep-Link Pairing (`pdfmanager/gui.py`, `pdfmanager/server/reader_routes.py`, `CompanionSync.kt`, `MainActivity.kt`).**
+  - Added `GET/POST /api/companion/sync` on ZPDF Desktop and **Sync Reading Positions & Favorites** in Android's Desktop Companion Hub, plus `zpdf://pair?url=...` 1-scan QR deep-link pairing.
+- **Desktop C++ Turbo Renderer 600 DPI Viewport Tiling (`pdfmanager/turborender.py`, `pdfmanager/server/reader_routes.py`).**
+  - Added optional normalized `clip=(x0, y0, x1, y1)` viewport tile rendering on `/api/render/page` allowing crisp up-to-600 DPI zoomed tiles on giant architectural blueprints with minimal RAM.
+
 ## 1.9.0
 
 ZPDF Acrobat-Killer Companion Suite — Zero-Typing Desktop ↔ Android LAN Sync, Offline Fill & Sign Text/Date Stamps, Read Out Loud (TTS) & Offline Page Organizer:

@@ -36,6 +36,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -184,6 +185,37 @@ class OfflinePdfActivity : AppCompatActivity() {
             }
         }
 
+    private var pendingFormValues: Map<String, String>? = null
+    private var pendingFormFlatten: Boolean = false
+
+    private val saveFilledFormLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { destUri ->
+            val srcUri = currentDocUri
+            val vals = pendingFormValues
+            val flatten = pendingFormFlatten
+            pendingFormValues = null
+            if (srcUri == null || destUri == null || vals == null) return@registerForActivityResult
+            val pw = currentPassword
+            Toast.makeText(this, "Saving filled PDF form…", Toast.LENGTH_SHORT).show()
+            renderExecutor.execute {
+                try {
+                    val count = MobilePdfTools.fillFormFields(this, srcUri, destUri, vals, flatten, pw)
+                    runOnUiThread {
+                        Toast.makeText(
+                            this,
+                            "Saved $count filled field(s)${if (flatten) " (flattened)" else ""}!",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        openDocumentUri(destUri)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Form save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -240,7 +272,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             onCenterTap = { toggleBars() }
             onZoomSettled = { scale ->
                 if (scale > 1.75f && pageCount > 0) {
-                    val hiW = min(3000, (resources.displayMetrics.widthPixels * scale).toInt())
+                    val hiW = min(3840, (resources.displayMetrics.widthPixels * scale).toInt())
                     renderSinglePage(pageIndex, targetW = hiW)
                 }
             }
@@ -838,13 +870,22 @@ class OfflinePdfActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(8)) }
         }
-        actionsRow3.addView(sheetAction(R.drawable.ic_zpdf_edit, "Fill & Sign / Ink PDF", active = annotateMode) {
+        actionsRow3.addView(sheetAction(R.drawable.ic_zpdf_edit, "Fill & Sign / Ink", active = annotateMode) {
             sheet.dismiss()
             val fmt = synchronized(docLock) { document?.formatBadge }
             if (fmt != "PDF") {
                 Toast.makeText(this, "Fill & Sign and Ink saving are available for PDF files.", Toast.LENGTH_SHORT).show()
             } else {
                 setAnnotateMode(!annotateMode)
+            }
+        })
+        actionsRow3.addView(sheetAction(R.drawable.ic_zpdf_tools, "Fill PDF Form") {
+            sheet.dismiss()
+            val fmt = synchronized(docLock) { document?.formatBadge }
+            if (fmt != "PDF") {
+                Toast.makeText(this, "Interactive AcroForm filling is available for PDF files.", Toast.LENGTH_SHORT).show()
+            } else {
+                showFormFillSheet()
             }
         })
         container.addView(actionsRow3)
@@ -891,37 +932,58 @@ class OfflinePdfActivity : AppCompatActivity() {
         lateinit var penBtn: TextView
         lateinit var hiBtn: TextView
         lateinit var textBtn: TextView
+        lateinit var signBtn: TextView
         fun refreshModePills() {
-            val isText = inkOverlay.textStampMode
-            val isHi = !isText && inkOverlay.activeHighlighter
-            val isPen = !isText && !isHi
+            val isSig = inkOverlay.pendingSignature != null
+            val isText = !isSig && inkOverlay.textStampMode
+            val isHi = !isSig && !isText && inkOverlay.activeHighlighter
+            val isPen = !isSig && !isText && !isHi
             penBtn.background = UiTokens.rippleBg(this, if (isPen) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_ELEVATED, 10)
             hiBtn.background = UiTokens.rippleBg(this, if (isHi) "#D97706" else UiTokens.SURFACE_ELEVATED, 10)
             textBtn.background = UiTokens.rippleBg(this, if (isText) UiTokens.ACCENT_BLUE else UiTokens.SURFACE_ELEVATED, 10)
+            signBtn.background = UiTokens.rippleBg(this, if (isSig) UiTokens.ACCENT_GREEN else UiTokens.SURFACE_ELEVATED, 10)
+        }
+        inkOverlay.onSignatureStamped = {
+            refreshModePills()
+            Toast.makeText(this, "Signature placed! Tap Save PDF when ready.", Toast.LENGTH_SHORT).show()
         }
         penBtn = makeMiniPill("Pen") {
+            inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = false
             inkOverlay.activeHighlighter = false
             inkOverlay.activeColor = Color.parseColor("#EF4444")
             refreshModePills()
         }
         hiBtn = makeMiniPill("Highlight") {
+            inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = false
             inkOverlay.activeHighlighter = true
             inkOverlay.activeColor = Color.parseColor("#FACC15")
             refreshModePills()
         }
-        textBtn = makeMiniPill("Text / Date") {
+        textBtn = makeMiniPill("Text") {
+            inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = true
             inkOverlay.activeHighlighter = false
             inkOverlay.activeColor = Color.parseColor("#111827")
             refreshModePills()
             Toast.makeText(this, "Tap anywhere on the page to place typed text or today's date.", Toast.LENGTH_SHORT).show()
         }
+        signBtn = makeMiniPill("Sign") {
+            showSignatureLibrarySheet { sig ->
+                inkOverlay.textStampMode = false
+                inkOverlay.activeHighlighter = false
+                inkOverlay.activeColor = Color.parseColor("#111827")
+                inkOverlay.pendingSignature = sig
+                refreshModePills()
+                Toast.makeText(this, "Tap anywhere on the page to stamp \"${sig.name}\".", Toast.LENGTH_SHORT).show()
+            }
+        }
         refreshModePills()
         row1.addView(penBtn)
         row1.addView(hiBtn)
         row1.addView(textBtn)
+        row1.addView(signBtn)
 
         val colors = listOf(
             "#EF4444" to "Red",
@@ -1000,6 +1062,255 @@ class OfflinePdfActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun showSignatureLibrarySheet(onPick: (SavedSignature) -> Unit) {
+        val sheet = BottomSheetDialog(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
+            setPadding(dp(20), dp(16), dp(20), dp(24))
+        }
+        container.addView(TextView(this).apply {
+            text = "Saved Signatures"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setPadding(0, 0, 0, dp(4))
+        })
+        container.addView(TextView(this).apply {
+            text = "Draw your signature once and stamp it onto any PDF with one tap."
+            textSize = 12.5f
+            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setPadding(0, 0, 0, dp(12))
+        })
+
+        val newBtn = TextView(this).apply {
+            text = "+  Draw & Save New Signature"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(46)
+            background = UiTokens.rippleBg(this@OfflinePdfActivity, UiTokens.BRAND_PRIMARY, 10)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(12)) }
+            setOnClickListener {
+                sheet.dismiss()
+                showDrawSignatureDialog { created -> onPick(created) }
+            }
+        }
+        container.addView(newBtn)
+
+        val saved = SignatureStore.list(this)
+        if (saved.isEmpty()) {
+            container.addView(TextView(this).apply {
+                text = "No saved signatures yet. Tap above to draw and save your first signature."
+                textSize = 13f
+                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                setPadding(0, dp(4), 0, dp(8))
+            })
+        } else {
+            for (sig in saved) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = UiTokens.rippleBg(this@OfflinePdfActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
+                    setPadding(dp(14), dp(12), dp(10), dp(12))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(0, dp(4), 0, dp(4)) }
+                    setOnClickListener {
+                        sheet.dismiss()
+                        onPick(sig)
+                    }
+                }
+                row.addView(TextView(this).apply {
+                    text = "${sig.name}  (${sig.strokes.size} strokes)"
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                row.addView(makeMiniPill("Delete") {
+                    SignatureStore.delete(this@OfflinePdfActivity, sig.id)
+                    sheet.dismiss()
+                    showSignatureLibrarySheet(onPick)
+                })
+                container.addView(row)
+            }
+        }
+
+        sheet.setContentView(container)
+        sheet.show()
+    }
+
+    private fun showDrawSignatureDialog(onSaved: (SavedSignature) -> Unit) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
+        val nameInput = EditText(this).apply {
+            hint = "Signature label (e.g. Full Name, Initials)"
+            setText("My Signature")
+        }
+        val pad = InkOverlayView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            activeColor = Color.parseColor("#111827")
+            activeHighlighter = false
+            textStampMode = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(180)
+            ).apply { setMargins(0, dp(10), 0, dp(6)) }
+        }
+        box.addView(nameInput)
+        box.addView(pad)
+
+        AlertDialog.Builder(this)
+            .setTitle("Draw Signature")
+            .setMessage("Sign with your finger or stylus inside the white box:")
+            .setView(box)
+            .setPositiveButton("Save & Stamp") { _, _ ->
+                val raw = pad.getAllStrokes()[0]?.map { it.points } ?: emptyList()
+                val sig = SignatureStore.save(this, nameInput.text.toString(), raw)
+                if (sig != null) {
+                    onSaved(sig)
+                } else {
+                    Toast.makeText(this, "Draw your signature first.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton("Cancel", null)
+            .show()
+    }
+
+    private fun showFormFillSheet() {
+        val srcUri = currentDocUri ?: return
+        val pw = currentPassword
+        val sheet = BottomSheetDialog(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
+            setPadding(dp(18), dp(14), dp(18), dp(22))
+        }
+        container.addView(TextView(this).apply {
+            text = "Fill PDF Form (100% Offline)"
+            textSize = 17.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setPadding(0, 0, 0, dp(8))
+        })
+        val statusLbl = TextView(this).apply {
+            text = "Inspecting AcroForm fields…"
+            textSize = 13f
+            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setPadding(0, 0, 0, dp(10))
+        }
+        container.addView(statusLbl)
+
+        val fieldsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.50f).toInt()
+            )
+            addView(fieldsBox)
+        }
+        container.addView(scroll)
+
+        val flattenBox = CheckBox(this).apply {
+            text = "Flatten form fields (lock permanently into PDF)"
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            textSize = 13f
+            setPadding(0, dp(8), 0, dp(8))
+            visibility = View.GONE
+        }
+        container.addView(flattenBox)
+
+        val saveBtn = TextView(this).apply {
+            text = "Save Filled PDF"
+            textSize = 14.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            background = UiTokens.rippleBg(this@OfflinePdfActivity, UiTokens.BRAND_PRIMARY, 12)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(8), 0, 0) }
+        }
+        container.addView(saveBtn)
+
+        sheet.setContentView(container)
+        sheet.show()
+
+        renderExecutor.execute {
+            val fields = try {
+                MobilePdfTools.inspectFormFields(this, srcUri, pw)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (!sheet.isShowing) return@runOnUiThread
+                if (fields.isEmpty()) {
+                    statusLbl.text = "No interactive AcroForm fields found in this PDF. Tip: Use Fill & Sign → Text / Date to type on flat/scanned forms!"
+                    return@runOnUiThread
+                }
+                statusLbl.text = "Found ${fields.size} interactive field(s):"
+                flattenBox.visibility = View.VISIBLE
+                saveBtn.visibility = View.VISIBLE
+                val getters = LinkedHashMap<String, () -> String>()
+
+                for (f in fields) {
+                    if (f.fieldType == "checkbox") {
+                        val cb = CheckBox(this).apply {
+                            text = f.label
+                            isChecked = f.value == "true"
+                            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+                            textSize = 14f
+                            setPadding(dp(4), dp(8), dp(4), dp(8))
+                        }
+                        fieldsBox.addView(cb)
+                        getters[f.fullyQualifiedName] = { if (cb.isChecked) "true" else "false" }
+                    } else {
+                        fieldsBox.addView(TextView(this).apply {
+                            text = if (f.options.isNotEmpty()) "${f.label} (${f.options.joinToString(", ")})" else f.label
+                            textSize = 12.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                            setPadding(0, dp(8), 0, dp(4))
+                        })
+                        val ed = EditText(this).apply {
+                            setText(f.value)
+                            hint = f.label
+                            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+                            setHintTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                            textSize = 14f
+                            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+                            setPadding(dp(12), dp(10), dp(12), dp(10))
+                        }
+                        fieldsBox.addView(ed)
+                        getters[f.fullyQualifiedName] = { ed.text.toString() }
+                    }
+                }
+
+                saveBtn.setOnClickListener {
+                    val map = LinkedHashMap<String, String>()
+                    for ((k, fn) in getters) map[k] = fn()
+                    pendingFormValues = map
+                    pendingFormFlatten = flattenBox.isChecked
+                    sheet.dismiss()
+                    val base = titleView.text.toString().removeSuffix(".pdf").ifBlank { "document" }
+                    saveFilledFormLauncher.launch("${base}_filled.pdf")
+                }
+            }
+        }
     }
 
     private fun buildTtsBar(): LinearLayout {
@@ -1951,6 +2262,8 @@ class OfflinePdfActivity : AppCompatActivity() {
 
         val SUPPORTED_MIMES = arrayOf(
             "application/pdf",
+            "application/epub+zip",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/vnd.comicbook+zip",
             "application/x-cbz",
             "application/zip",

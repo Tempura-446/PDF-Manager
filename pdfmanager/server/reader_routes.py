@@ -855,6 +855,68 @@ class ReaderRoutesMixin:
                     continue
         return self._send(HTTPStatus.OK, {"files": files[-30:]})
 
+    def _companion_sync_get(self):
+        """Return synced reading progress & favorites for two-way Desktop <-> Android LAN sync."""
+        from pdfmanager import appdata
+
+        sync_file = appdata.data_dir() / "companion_sync.json"
+        items = {}
+        if sync_file.is_file():
+            try:
+                data = json.loads(sync_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    items = data
+            except Exception:
+                items = {}
+        return self._send(HTTPStatus.OK, {"items": list(items.values())})
+
+    def _companion_sync_post(self, body):
+        """Merge reading progress & favorites from Android companion with desktop state (last-write-wins)."""
+        from pdfmanager import appdata
+
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}")
+        except Exception:
+            raise UserError("invalid sync JSON payload")
+        incoming = payload.get("items") or []
+        if not isinstance(incoming, list):
+            raise UserError("items must be a list")
+
+        sync_file = appdata.data_dir() / "companion_sync.json"
+        existing: dict = {}
+        if sync_file.is_file():
+            try:
+                raw = json.loads(sync_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = raw
+            except Exception:
+                existing = {}
+
+        for it in incoming[:200]:
+            if not isinstance(it, dict):
+                continue
+            title = str(it.get("title") or "").strip()
+            if not title:
+                continue
+            key = title.lower()
+            updated_at = int(it.get("updated_at") or 0)
+            prev = existing.get(key)
+            if prev is None or updated_at >= int(prev.get("updated_at") or 0):
+                existing[key] = {
+                    "title": title,
+                    "page": max(0, int(it.get("page") or 0)),
+                    "total_pages": max(0, int(it.get("total_pages") or 0)),
+                    "favorite": bool(it.get("favorite", False)),
+                    "updated_at": updated_at,
+                }
+
+        try:
+            sync_file.parent.mkdir(parents=True, exist_ok=True)
+            sync_file.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+        return self._send(HTTPStatus.OK, {"ok": True, "items": list(existing.values())})
+
     def _redline_pdf(self, body):
         """Generate a Smart Redline PDF comparing an open/uploaded original PDF against a revised PDF."""
         from pdfmanager import redline
@@ -1025,8 +1087,9 @@ class ReaderRoutesMixin:
         fmt="webp",
         rotation="0",
         prefetch="1",
+        clip="",
     ):
-        """Render a single PDF page natively in C++ via PDFium with handle pool & prefetch."""
+        """Render a single PDF page (or normalized viewport tile) natively in C++ via PDFium."""
         from pdfmanager import turborender
 
         fid = str(file_id or "").strip()
@@ -1037,8 +1100,17 @@ class ReaderRoutesMixin:
             page_num = max(1, int(page or 1))
         except (TypeError, ValueError):
             page_num = 1
+        clip_tuple = None
+        if clip:
+            try:
+                parts = [float(x.strip()) for x in str(clip).split(",")]
+                if len(parts) == 4:
+                    clip_tuple = (parts[0], parts[1], parts[2], parts[3])
+            except (TypeError, ValueError):
+                clip_tuple = None
         try:
-            dpi_val = max(72, min(300, int(dpi or 144)))
+            max_dpi = 600 if clip_tuple is not None else 300
+            dpi_val = max(72, min(max_dpi, int(dpi or 144)))
         except (TypeError, ValueError):
             dpi_val = 144
         try:
@@ -1053,13 +1125,13 @@ class ReaderRoutesMixin:
             with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
                 src = _resolve_opened_pdf(opened_path, tmp)
                 info = turborender.render_page_info(
-                    src, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, pool=False,
+                    src, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, pool=False, clip=clip_tuple,
                 )
         else:
             info = turborender.render_page_info(
-                opened_path, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val,
+                opened_path, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, clip=clip_tuple,
             )
-            if str(prefetch or "1").strip() not in ("0", "false", "no"):
+            if clip_tuple is None and str(prefetch or "1").strip() not in ("0", "false", "no"):
                 turborender.prefetch_neighbors(
                     opened_path,
                     page_num,

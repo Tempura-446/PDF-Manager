@@ -126,6 +126,8 @@ object DocumentOpener {
         }
         return when {
             ext == "pdf" || mime == "application/pdf" -> "PDF"
+            ext == "epub" || mime == "application/epub+zip" -> "EPUB"
+            ext == "docx" || mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "DOCX"
             ext == "cbz" || mime.contains("comicbook") || mime.contains("cbz") -> "CBZ"
             ext in setOf("jpg", "jpeg", "png", "webp", "bmp", "gif") || mime.startsWith("image/") -> "IMG"
             ext in setOf("txt", "md", "markdown", "csv", "tsv", "json", "xml", "yaml", "yml", "log") ||
@@ -138,6 +140,8 @@ object DocumentOpener {
         val name = queryDisplayName(context, uri)
         val fmt = detectFormat(context, uri, name)
         return when (fmt) {
+            "EPUB" -> EpubOfflineDocument.open(context, uri, name)
+            "DOCX" -> DocxOfflineDocument.open(context, uri, name)
             "CBZ" -> CbzOfflineDocument.open(context, uri, name)
             "IMG" -> ImageOfflineDocument.open(context, uri, name)
             "TXT" -> TextOfflineDocument.open(context, uri, name)
@@ -251,10 +255,10 @@ class PdfOfflineDocument private constructor(
             if (index !in 0 until renderer.pageCount) return null
             val page = renderer.openPage(index)
             try {
-                val safeW = targetWidthPx.coerceIn(180, 3200)
+                val safeW = targetWidthPx.coerceIn(180, 3840)
                 val scale = safeW.toFloat() / max(1, page.width).toFloat()
                 val bmpW = max(1, (page.width * scale).toInt())
-                val bmpH = max(1, (page.height * scale).toInt()).coerceAtMost(4800)
+                val bmpH = max(1, (page.height * scale).toInt()).coerceAtMost(5400)
                 val out = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                 out.eraseColor(Color.WHITE)
                 page.render(out, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -604,6 +608,282 @@ class TextOfflineDocument private constructor(
             }
             if (chunks.isEmpty()) chunks.add("(Empty document)")
             return TextOfflineDocument(title, chunks)
+        }
+    }
+}
+
+/**
+ * 100% Offline EPUB e-book reader: parses container.xml -> OPF spine -> XHTML chapters
+ * into crisp paginated pages with real chapter Table of Contents, Full-Text Search, and Read Out Loud.
+ */
+class EpubOfflineDocument private constructor(
+    override val title: String,
+    private val pages: List<String>,
+    private val toc: List<TocEntry>,
+) : OfflineDocument {
+    override val formatBadge: String = "EPUB"
+    override val pageCount: Int = pages.size
+
+    override fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean, rotationDeg: Int): Bitmap? {
+        if (index !in pages.indices) return null
+        val w = targetWidthPx.coerceIn(360, 2200)
+        val h = (w * 1.414f).toInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.WHITE)
+        val canvas = Canvas(bmp)
+        val pad = (w * 0.075f).toInt()
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#111827")
+            textSize = (w * 0.030f).coerceIn(15f, 48f)
+        }
+        val contentW = max(100, w - pad * 2)
+        val layout = StaticLayout.Builder
+            .obtain(pages[index], 0, pages[index].length, paint, contentW)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(5f, 1.3f)
+            .build()
+        canvas.save()
+        canvas.translate(pad.toFloat(), pad.toFloat())
+        layout.draw(canvas)
+        canvas.restore()
+
+        val transformed = applyTransformations(bmp, cropMargins, rotationDeg)
+        if (transformed !== bmp) bmp.recycle()
+        return transformed
+    }
+
+    override fun extractPageText(index: Int): String = pages.getOrNull(index) ?: ""
+    override fun getTableOfContents(): List<TocEntry> = toc
+
+    override fun searchText(query: String, maxHits: Int): List<SearchHit> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val hits = ArrayList<SearchHit>()
+        for ((idx, content) in pages.withIndex()) {
+            if (hits.size >= maxHits) break
+            val pair = buildSnippet(content, q)
+            if (pair != null) hits.add(SearchHit(idx, pair.first, pair.second))
+        }
+        return hits
+    }
+
+    override fun close() {}
+
+    companion object {
+        private val TAG_RE = Regex("<[^>]+>")
+        private val BLOCK_RE = Regex("(?i)</?(p|div|br|h[1-6]|li|tr|blockquote)[^>]*>")
+        private val TITLE_RE = Regex("(?is)<h[1-3][^>]*>(.*?)</h[1-3]>|<title[^>]*>(.*?)</title>")
+
+        private fun stripHtml(html: String): String {
+            var s = html.replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
+            s = s.replace(BLOCK_RE, "\n")
+            s = s.replace(TAG_RE, "")
+            s = s.replace("&nbsp;", " ")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+            return s.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
+        }
+
+        private fun paginateText(text: String, charsPerPage: Int = 1550): List<String> {
+            val out = ArrayList<String>()
+            val sb = StringBuilder()
+            for (para in text.split("\n\n")) {
+                if (sb.isNotEmpty() && sb.length + para.length > charsPerPage) {
+                    out.add(sb.toString().trim())
+                    sb.clear()
+                }
+                if (para.length > charsPerPage) {
+                    var i = 0
+                    while (i < para.length) {
+                        val end = min(para.length, i + charsPerPage)
+                        out.add(para.substring(i, end).trim())
+                        i = end
+                    }
+                } else {
+                    if (sb.isNotEmpty()) sb.append("\n\n")
+                    sb.append(para)
+                }
+            }
+            if (sb.isNotEmpty()) out.add(sb.toString().trim())
+            return out
+        }
+
+        fun open(context: Context, uri: Uri, title: String): EpubOfflineDocument {
+            val tmp = File(context.cacheDir, "epub_${System.nanoTime()}.epub")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tmp).use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Cannot read EPUB file")
+
+                val pages = ArrayList<String>()
+                val toc = ArrayList<TocEntry>()
+                ZipFile(tmp).use { zip ->
+                    // 1. Find OPF path from META-INF/container.xml
+                    val containerEntry = zip.getEntry("META-INF/container.xml")
+                    val opfPath = if (containerEntry != null) {
+                        val xml = zip.getInputStream(containerEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        Regex("full-path\\s*=\\s*\"([^\"]+)\"").find(xml)?.groupValues?.get(1)
+                    } else null
+
+                    val chapterEntries = ArrayList<ZipEntry>()
+                    if (opfPath != null) {
+                        val opfEntry = zip.getEntry(opfPath)
+                        if (opfEntry != null) {
+                            val opfDir = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+                            val opfXml = zip.getInputStream(opfEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            val idToHref = HashMap<String, String>()
+                            for (m in Regex("<item\\s+[^>]*>").findAll(opfXml)) {
+                                val tag = m.value
+                                val id = Regex("id\\s*=\\s*\"([^\"]+)\"").find(tag)?.groupValues?.get(1) ?: continue
+                                val href = Regex("href\\s*=\\s*\"([^\"]+)\"").find(tag)?.groupValues?.get(1) ?: continue
+                                idToHref[id] = href
+                            }
+                            for (m in Regex("<itemref\\s+[^>]*idref\\s*=\\s*\"([^\"]+)\"").findAll(opfXml)) {
+                                val href = idToHref[m.groupValues[1]] ?: continue
+                                val e = zip.getEntry("$opfDir$href") ?: zip.getEntry(href)
+                                if (e != null) chapterEntries.add(e)
+                            }
+                        }
+                    }
+                    // Fallback: all .xhtml / .html files in archive order
+                    if (chapterEntries.isEmpty()) {
+                        val all = zip.entries().toList().filter {
+                            val n = it.name.lowercase()
+                            !it.isDirectory && (n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm"))
+                        }.sortedBy { it.name }
+                        chapterEntries.addAll(all)
+                    }
+
+                    for ((cIdx, entry) in chapterEntries.withIndex()) {
+                        val html = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val titleMatch = TITLE_RE.find(html)
+                        val chTitle = (titleMatch?.groupValues?.get(1)?.ifBlank { titleMatch.groupValues[2] } ?: "")
+                            .replace(TAG_RE, "").trim().ifBlank { "Chapter ${cIdx + 1}" }
+                        val plain = stripHtml(html)
+                        if (plain.isBlank()) continue
+                        toc.add(TocEntry(chTitle, pages.size, 0))
+                        pages.addAll(paginateText(plain))
+                    }
+                }
+                if (pages.isEmpty()) pages.add("(No readable chapters found in EPUB)")
+                return EpubOfflineDocument(title, pages, toc)
+            } finally {
+                try { tmp.delete() } catch (_: Exception) {}
+            }
+        }
+    }
+}
+
+/**
+ * 100% Offline Microsoft Word (.docx) reader: parses word/document.xml paragraphs & headings
+ * into crisp paginated pages with TOC, Full-Text Search, and Read Out Loud.
+ */
+class DocxOfflineDocument private constructor(
+    override val title: String,
+    private val pages: List<String>,
+    private val toc: List<TocEntry>,
+) : OfflineDocument {
+    override val formatBadge: String = "DOCX"
+    override val pageCount: Int = pages.size
+
+    override fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean, rotationDeg: Int): Bitmap? {
+        if (index !in pages.indices) return null
+        val w = targetWidthPx.coerceIn(360, 2200)
+        val h = (w * 1.414f).toInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.WHITE)
+        val canvas = Canvas(bmp)
+        val pad = (w * 0.075f).toInt()
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#111827")
+            textSize = (w * 0.029f).coerceIn(14f, 46f)
+        }
+        val contentW = max(100, w - pad * 2)
+        val layout = StaticLayout.Builder
+            .obtain(pages[index], 0, pages[index].length, paint, contentW)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(5f, 1.28f)
+            .build()
+        canvas.save()
+        canvas.translate(pad.toFloat(), pad.toFloat())
+        layout.draw(canvas)
+        canvas.restore()
+
+        val transformed = applyTransformations(bmp, cropMargins, rotationDeg)
+        if (transformed !== bmp) bmp.recycle()
+        return transformed
+    }
+
+    override fun extractPageText(index: Int): String = pages.getOrNull(index) ?: ""
+    override fun getTableOfContents(): List<TocEntry> = toc
+
+    override fun searchText(query: String, maxHits: Int): List<SearchHit> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val hits = ArrayList<SearchHit>()
+        for ((idx, content) in pages.withIndex()) {
+            if (hits.size >= maxHits) break
+            val pair = buildSnippet(content, q)
+            if (pair != null) hits.add(SearchHit(idx, pair.first, pair.second))
+        }
+        return hits
+    }
+
+    override fun close() {}
+
+    companion object {
+        private val PARA_RE = Regex("(?is)<w:p[\\s>].*?</w:p>")
+        private val TEXT_RE = Regex("(?is)<w:t[^>]*>(.*?)</w:t>")
+        private val HEADING_RE = Regex("(?i)pStyle[^>]*w:val\\s*=\\s*\"Heading([1-4])\"")
+
+        fun open(context: Context, uri: Uri, title: String): DocxOfflineDocument {
+            val tmp = File(context.cacheDir, "docx_${System.nanoTime()}.docx")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tmp).use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Cannot read DOCX file")
+
+                val pages = ArrayList<String>()
+                val toc = ArrayList<TocEntry>()
+                ZipFile(tmp).use { zip ->
+                    val docEntry = zip.getEntry("word/document.xml")
+                        ?: throw IllegalStateException("Invalid DOCX (missing word/document.xml)")
+                    val xml = zip.getInputStream(docEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val sb = StringBuilder()
+                    val charsPerPage = 1600
+                    for (pm in PARA_RE.findAll(xml)) {
+                        val pXml = pm.value
+                        val text = TEXT_RE.findAll(pXml).joinToString("") { it.groupValues[1] }
+                            .replace("&amp;", "&")
+                            .replace("&lt;", "<")
+                            .replace("&gt;", ">")
+                            .replace("&quot;", "\"")
+                            .replace("&apos;", "'")
+                            .trim()
+                        if (text.isEmpty()) continue
+                        if (sb.isNotEmpty() && sb.length + text.length > charsPerPage) {
+                            pages.add(sb.toString().trim())
+                            sb.clear()
+                        }
+                        val hm = HEADING_RE.find(pXml)
+                        if (hm != null) {
+                            val lvl = (hm.groupValues[1].toIntOrNull() ?: 1) - 1
+                            toc.add(TocEntry(text, pages.size, lvl.coerceIn(0, 3)))
+                        }
+                        if (sb.isNotEmpty()) sb.append("\n\n")
+                        sb.append(text)
+                    }
+                    if (sb.isNotEmpty()) pages.add(sb.toString().trim())
+                }
+                if (pages.isEmpty()) pages.add("(Empty Word document)")
+                return DocxOfflineDocument(title, pages, toc)
+            } finally {
+                try { tmp.delete() } catch (_: Exception) {}
+            }
         }
     }
 }

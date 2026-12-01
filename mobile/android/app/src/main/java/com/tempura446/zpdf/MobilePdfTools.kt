@@ -16,13 +16,31 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDChoice
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDRadioButton
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.min
+
+/**
+ * Metadata for an interactive PDF AcroForm field.
+ */
+data class PdfFormFieldInfo(
+    val fullyQualifiedName: String,
+    val label: String,
+    val fieldType: String, // "text", "checkbox", "choice", "radio"
+    val value: String,
+    val options: List<String> = emptyList(),
+)
 
 /**
  * Normalized [0..1] freehand stroke (pen, signature, or translucent highlighter)
@@ -364,6 +382,208 @@ object MobilePdfTools {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { colorFilter = ColorMatrixColorFilter(cm) }
         canvas.drawBitmap(src, 0f, 0f, paint)
         return out
+    }
+
+    /**
+     * Inspect interactive AcroForm fields in a PDF 100% offline.
+     */
+    fun inspectFormFields(context: Context, srcUri: Uri, password: String? = null): List<PdfFormFieldInfo> {
+        DocumentOpener.ensurePdfBox(context)
+        val tmpIn = copyToTemp(context, srcUri, "form_in", ".pdf")
+        try {
+            val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
+            doc.use { pd ->
+                val form = pd.documentCatalog?.acroForm ?: return emptyList()
+                val out = ArrayList<PdfFormFieldInfo>()
+                for (field in form.fieldTree) {
+                    val fqn = field.fullyQualifiedName ?: continue
+                    val label = field.alternateFieldName?.takeIf { it.isNotBlank() } ?: fqn
+                    when (field) {
+                        is PDTextField -> out.add(
+                            PdfFormFieldInfo(fqn, label, "text", field.valueAsString ?: "")
+                        )
+                        is PDCheckBox -> out.add(
+                            PdfFormFieldInfo(fqn, label, "checkbox", if (field.isChecked) "true" else "false")
+                        )
+                        is PDRadioButton -> out.add(
+                            PdfFormFieldInfo(
+                                fqn,
+                                label,
+                                "radio",
+                                field.valueAsString ?: "",
+                                field.onValues?.toList() ?: emptyList(),
+                            )
+                        )
+                        is PDChoice -> out.add(
+                            PdfFormFieldInfo(
+                                fqn,
+                                label,
+                                "choice",
+                                field.valueAsString ?: "",
+                                field.options ?: emptyList(),
+                            )
+                        )
+                    }
+                }
+                return out
+            }
+        } finally {
+            try { tmpIn.delete() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Fill interactive PDF AcroForm fields 100% offline, with optional flattening.
+     */
+    fun fillFormFields(
+        context: Context,
+        srcUri: Uri,
+        destUri: Uri,
+        values: Map<String, String>,
+        flatten: Boolean = false,
+        password: String? = null,
+    ): Int {
+        DocumentOpener.ensurePdfBox(context)
+        val tmpIn = copyToTemp(context, srcUri, "form_fill_in", ".pdf")
+        val tmpOut = File(context.cacheDir, "form_fill_out_${System.nanoTime()}.pdf")
+        var updated = 0
+        try {
+            val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
+            doc.use { pd ->
+                if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
+                val form = pd.documentCatalog?.acroForm ?: throw IllegalStateException("This PDF has no fillable form fields.")
+                for ((fqn, v) in values) {
+                    val field = form.getField(fqn) ?: continue
+                    try {
+                        when (field) {
+                            is PDCheckBox -> {
+                                if (v == "true" || v == "1" || v.equals("yes", ignoreCase = true)) field.check()
+                                else field.unCheck()
+                                updated++
+                            }
+                            is PDRadioButton -> {
+                                if (v.isNotBlank()) {
+                                    field.setValue(v)
+                                    updated++
+                                }
+                            }
+                            is PDChoice -> {
+                                if (v.isNotBlank()) {
+                                    field.setValue(v)
+                                    updated++
+                                }
+                            }
+                            is PDTextField -> {
+                                field.setValue(v)
+                                updated++
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Skip invalid field value while preserving others
+                    }
+                }
+                if (flatten) {
+                    try { form.flatten() } catch (_: Exception) {}
+                }
+                pd.save(tmpOut)
+            }
+            copyFileToUri(context, tmpOut, destUri)
+            return updated
+        } finally {
+            try { tmpIn.delete() } catch (_: Exception) {}
+            try { tmpOut.delete() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * 100% Offline PDF Compression: downsamples & JPEG-re-encodes oversized embedded images.
+     * Returns Pair(originalBytes, compressedBytes).
+     */
+    fun compressPdf(
+        context: Context,
+        srcUri: Uri,
+        destUri: Uri,
+        jpegQuality: Float = 0.62f,
+        maxImageDim: Int = 1400,
+        password: String? = null,
+    ): Pair<Long, Long> {
+        DocumentOpener.ensurePdfBox(context)
+        val tmpIn = copyToTemp(context, srcUri, "cmp_in", ".pdf")
+        val tmpOut = File(context.cacheDir, "cmp_out_${System.nanoTime()}.pdf")
+        try {
+            val origBytes = tmpIn.length()
+            val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
+            doc.use { pd ->
+                if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
+                for (page in pd.pages) {
+                    val res = page.resources ?: continue
+                    val names = res.xObjectNames?.toList() ?: continue
+                    for (name in names) {
+                        val xobj = try { res.getXObject(name) } catch (_: Exception) { null }
+                        if (xobj is PDImageXObject && xobj.width > 128 && xobj.height > 128) {
+                            val bmp = try { xobj.image } catch (_: Exception) { null } ?: continue
+                            try {
+                                val scaled = if (max(bmp.width, bmp.height) > maxImageDim) {
+                                    val ratio = maxImageDim.toFloat() / max(bmp.width, bmp.height).toFloat()
+                                    Bitmap.createScaledBitmap(
+                                        bmp,
+                                        max(1, (bmp.width * ratio).toInt()),
+                                        max(1, (bmp.height * ratio).toInt()),
+                                        true
+                                    )
+                                } else bmp
+                                val replacement = JPEGFactory.createFromImage(pd, scaled, jpegQuality)
+                                res.put(name, replacement)
+                                if (scaled !== bmp) scaled.recycle()
+                            } catch (_: Exception) {
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
+                    }
+                }
+                pd.save(tmpOut)
+            }
+            val newBytes = tmpOut.length()
+            copyFileToUri(context, tmpOut, destUri)
+            return Pair(origBytes, newBytes)
+        } finally {
+            try { tmpIn.delete() } catch (_: Exception) {}
+            try { tmpOut.delete() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * 100% Offline AES-256 PDF Password Protection.
+     */
+    fun protectPdf(
+        context: Context,
+        srcUri: Uri,
+        destUri: Uri,
+        userPassword: String,
+        ownerPassword: String = userPassword,
+        existingPassword: String? = null,
+    ) {
+        require(userPassword.isNotEmpty()) { "Password cannot be empty" }
+        DocumentOpener.ensurePdfBox(context)
+        val tmpIn = copyToTemp(context, srcUri, "enc_in", ".pdf")
+        val tmpOut = File(context.cacheDir, "enc_out_${System.nanoTime()}.pdf")
+        try {
+            val doc = if (!existingPassword.isNullOrEmpty()) PDDocument.load(tmpIn, existingPassword) else PDDocument.load(tmpIn)
+            doc.use { pd ->
+                if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
+                val ap = AccessPermission()
+                val spp = StandardProtectionPolicy(ownerPassword, userPassword, ap).apply {
+                    encryptionKeyLength = 256
+                }
+                pd.protect(spp)
+                pd.save(tmpOut)
+            }
+            copyFileToUri(context, tmpOut, destUri)
+        } finally {
+            try { tmpIn.delete() } catch (_: Exception) {}
+            try { tmpOut.delete() } catch (_: Exception) {}
+        }
     }
 
     private fun copyToTemp(context: Context, uri: Uri, prefix: String, ext: String): File {

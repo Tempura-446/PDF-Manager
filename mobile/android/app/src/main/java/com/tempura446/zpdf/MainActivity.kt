@@ -206,6 +206,69 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
 
+    private val pickCompressPdfLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { srcUri ->
+            if (srcUri == null) return@registerForActivityResult
+            pendingToolAction = { destUri ->
+                Toast.makeText(this, "Compressing PDF offline…", Toast.LENGTH_SHORT).show()
+                bgExecutor.execute {
+                    try {
+                        val (origB, newB) = MobilePdfTools.compressPdf(this, srcUri, destUri)
+                        val savedPct = if (origB > 0) (((origB - newB) * 100) / origB).coerceAtLeast(0) else 0
+                        runOnUiThread {
+                            Toast.makeText(
+                                this,
+                                "Compressed PDF (${savedPct}% smaller)!",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            OfflinePdfActivity.launch(this, destUri)
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "Compress failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            createToolOutputLauncher.launch("ZPDF_Compressed_${System.currentTimeMillis() / 1000}.pdf")
+        }
+
+    private val pickProtectPdfLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { srcUri ->
+            if (srcUri == null) return@registerForActivityResult
+            val input = EditText(this).apply {
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                hint = "Enter new AES-256 password"
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Password-Protect PDF (AES-256)")
+                .setMessage("Encrypt this PDF 100% offline with a password:")
+                .setView(input)
+                .setPositiveButton("Protect") { _, _ ->
+                    val pw = input.text.toString()
+                    if (pw.isEmpty()) return@setPositiveButton
+                    pendingToolAction = { destUri ->
+                        Toast.makeText(this, "Encrypting PDF with AES-256…", Toast.LENGTH_SHORT).show()
+                        bgExecutor.execute {
+                            try {
+                                MobilePdfTools.protectPdf(this, srcUri, destUri, userPassword = pw)
+                                runOnUiThread {
+                                    Toast.makeText(this, "Saved AES-256 encrypted PDF!", Toast.LENGTH_LONG).show()
+                                    OfflinePdfActivity.launch(this, destUri)
+                                }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    Toast.makeText(this, "Protect failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                    createToolOutputLauncher.launch("ZPDF_Protected_${System.currentTimeMillis() / 1000}.pdf")
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
@@ -549,8 +612,9 @@ class MainActivity : AppCompatActivity() {
         // Paint Native Home immediately (0ms black screen!)
         showHomeScreen(null)
 
-        // If launched by tapping a PDF/CBZ/Text file, open it immediately in OfflinePdfActivity
+        // Handle zpdf://pair?url=... QR / deep-link pairing or local file VIEW intents
         if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+            if (tryHandlePairDeepLink(intent.data!!)) return
             OfflinePdfActivity.launch(this, intent.data)
             return
         }
@@ -561,6 +625,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun tryHandlePairDeepLink(uri: Uri): Boolean {
+        if (uri.scheme == "zpdf" && uri.host == "pair") {
+            val target = uri.getQueryParameter("url")?.trim()
+            if (!target.isNullOrBlank() && (target.startsWith("http://") || target.startsWith("https://"))) {
+                saveServerUrl(target)
+                showHomeScreen("Paired with ZPDF Desktop via QR link!")
+                showDesktopHubSheet()
+                return true
+            }
+        }
+        return false
+    }
+
     override fun onResume() {
         super.onResume()
         refreshLibrary()
@@ -569,6 +646,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
+            if (tryHandlePairDeepLink(intent.data!!)) return
             if (companionContainer.visibility == View.VISIBLE) {
                 deliverPdfIntentToWebView(intent.data!!)
             } else {
@@ -779,6 +857,43 @@ class MainActivity : AppCompatActivity() {
             }
         })
         container.addView(quickRow)
+
+        if (currentUrl != null) {
+            container.addView(TextView(this).apply {
+                text = "Sync Reading Positions & Favorites with Desktop"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
+                gravity = Gravity.CENTER
+                minimumHeight = dp(44)
+                background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.ACCENT_GREEN)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(12)) }
+                setOnClickListener {
+                    Toast.makeText(this@MainActivity, "Syncing reading progress with Desktop…", Toast.LENGTH_SHORT).show()
+                    bgExecutor.execute {
+                        try {
+                            val updated = CompanionSync.syncReadingProgress(this@MainActivity, currentUrl)
+                            runOnUiThread {
+                                refreshLibrary()
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    if (updated > 0) "Synced $updated book(s) from Desktop!" else "Reading progress is up to date!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                Toast.makeText(this@MainActivity, "Sync failed: ${e.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            })
+        }
 
         // Section 1: Auto-Find Desktop on Wi-Fi (UDP Discovery)
         container.addView(TextView(this).apply {
@@ -1196,8 +1311,25 @@ class MainActivity : AppCompatActivity() {
         ) {
             pickSplitPdfLauncher.launch(arrayOf("application/pdf"))
         }
+        addToolCard(
+            R.drawable.ic_zpdf_tools,
+            "Compress / Shrink PDF",
+            "Reduce PDF file size 100% offline by optimizing images",
+            UiTokens.ACCENT_GREEN
+        ) {
+            pickCompressPdfLauncher.launch(arrayOf("application/pdf"))
+        }
+        addToolCard(
+            R.drawable.ic_zpdf_settings,
+            "Password-Protect PDF (AES-256)",
+            "Encrypt any PDF with a strong password on-device",
+            UiTokens.BRAND_SOFT
+        ) {
+            pickProtectPdfLauncher.launch(arrayOf("application/pdf"))
+        }
 
-        sheet.setContentView(container)
+        val scroll = ScrollView(this).apply { addView(container) }
+        sheet.setContentView(scroll)
         sheet.show()
     }
 

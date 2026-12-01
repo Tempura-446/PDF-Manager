@@ -188,6 +188,8 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
             })
         if path == "/api/companion/files":
             return self._companion_files()
+        if path == "/api/companion/sync":
+            return self._companion_sync_get()
         if path.startswith("/api/scan/"):
             try:
                 return self._scan_get(path[len("/api/scan/"):])
@@ -253,6 +255,7 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 fmt=qs.get("fmt", ["webp"])[0],
                 rotation=qs.get("rotation", ["0"])[0],
                 prefetch=qs.get("prefetch", ["1"])[0],
+                clip=qs.get("clip", [""])[0],
             )
         if path == "/api/render/text":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -464,6 +467,8 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 return self._translate_manga_batch(body)
             if path == "/api/companion/drop":
                 return self._companion_drop(body)
+            if path == "/api/companion/sync":
+                return self._companion_sync_post(body)
             if path == "/api/redline":
                 return self._redline_pdf(body)
             if path == "/api/study/export":

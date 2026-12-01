@@ -356,4 +356,85 @@ def test_v190_lan_discovery_beacon_udp():
         beacon.stop()
 
 
+def test_v200_viewport_tiling_companion_sync_and_android(tmp_path):
+    """Verify v2.0.0 Desktop viewport tiling (up to 600 DPI), /api/companion/sync round-trip, and Android v2.0.0 engine."""
+    pdf_path = tmp_path / "tile_test.pdf"
+    _make_pdf(pdf_path)
+
+    # 1. Desktop C++ viewport tile rendering (clip=[0.0, 0.0, 0.5, 0.5] at 300 DPI)
+    full = turborender.render_page_info(pdf_path, 1, dpi=150, fmt="webp", pool=False)
+    tile = turborender.render_page_info(pdf_path, 1, dpi=300, fmt="webp", pool=False, clip=(0.0, 0.0, 0.5, 0.5))
+    assert tile["bytes"][:4] == b"RIFF"
+    assert tile["width"] > 0 and tile["height"] > 0
+    # Half-page at 2x DPI should be roughly same pixel width as full page at 1x DPI
+    assert abs(tile["width"] - full["width"]) <= 6
+
+    # 2. Live /api/companion/sync GET/POST two-way reading progress round-trip
+    server, url = gui.make_server()
+    base, tok = url.split("#token=")
+    base = base.rstrip("/")
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        payload = json.dumps({
+            "items": [
+                {"title": "Blueprint.pdf", "page": 14, "total_pages": 40, "favorite": True, "updated_at": 1700000000}
+            ]
+        }).encode("utf-8")
+        req_post = urllib.request.Request(
+            f"{base}/api/companion/sync",
+            data=payload,
+            headers={"X-Pdfm-Token": tok, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_post, timeout=10) as resp:
+            post_res = json.loads(resp.read().decode("utf-8"))
+        assert post_res["ok"] is True
+        assert any(i["title"] == "Blueprint.pdf" and i["page"] == 14 for i in post_res["items"])
+
+        req_get = urllib.request.Request(
+            f"{base}/api/companion/sync",
+            headers={"X-Pdfm-Token": tok},
+        )
+        with urllib.request.urlopen(req_get, timeout=10) as resp:
+            get_res = json.loads(resp.read().decode("utf-8"))
+        assert any(i["title"] == "Blueprint.pdf" and i["favorite"] is True for i in get_res["items"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # 3. Android v2.0.0 engine & build optimizations
+    android_root = ROOT / "mobile" / "android" / "app"
+    gradle_kts = (android_root / "build.gradle.kts").read_text(encoding="utf-8")
+    assert "isMinifyEnabled = true" in gradle_kts
+    assert "isShrinkResources = true" in gradle_kts
+    assert (android_root / "proguard-rules.pro").is_file()
+
+    src_dir = android_root / "src" / "main" / "java" / "com" / "tempura446" / "zpdf"
+    engine_kt = (src_dir / "DocumentEngine.kt").read_text(encoding="utf-8")
+    tools_kt = (src_dir / "MobilePdfTools.kt").read_text(encoding="utf-8")
+    sig_kt = (src_dir / "SignatureStore.kt").read_text(encoding="utf-8")
+    sync_kt = (src_dir / "CompanionSync.kt").read_text(encoding="utf-8")
+    main_kt = (src_dir / "MainActivity.kt").read_text(encoding="utf-8")
+    offline_kt = (src_dir / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
+    manifest = (android_root / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
+
+    assert "EpubOfflineDocument" in engine_kt
+    assert "DocxOfflineDocument" in engine_kt
+    assert "inspectFormFields" in tools_kt
+    assert "fillFormFields" in tools_kt
+    assert "compressPdf" in tools_kt
+    assert "protectPdf" in tools_kt
+    assert "StandardProtectionPolicy" in tools_kt
+    assert "SavedSignature" in sig_kt
+    assert "syncReadingProgress" in sync_kt
+    assert "tryHandlePairDeepLink" in main_kt
+    assert "pickCompressPdfLauncher" in main_kt
+    assert "pickProtectPdfLauncher" in main_kt
+    assert "showFormFillSheet" in offline_kt
+    assert "showSignatureLibrarySheet" in offline_kt
+    assert 'android:scheme="zpdf"' in manifest
+
+
+
 
