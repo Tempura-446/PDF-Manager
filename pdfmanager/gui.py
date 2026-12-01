@@ -188,6 +188,10 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
             })
         if path == "/api/companion/files":
             return self._companion_files()
+        if path == "/api/companion/library":
+            return self._companion_library()
+        if path == "/api/companion/library/download":
+            return self._companion_library_download()
         if path == "/api/companion/sync":
             return self._companion_sync_get()
         if path.startswith("/api/scan/"):
@@ -613,8 +617,15 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                     return {"json": {"version": update.install(notes=notes), "note": " ".join(notes)}}
 
                 return self._job_or_now(install)
+            if path == "/api/update/download-standalone":
+                def dl_standalone():
+                    return {"json": update.download_standalone_release()}
+
+                return self._job_or_now(dl_standalone)
             if path == "/api/update/restart":
                 return self._restart()
+            if path == "/api/search/fast":
+                return self._fast_doc_search(body)
             if path == "/api/recipes/save":
                 data = json.loads(body or b"{}")
                 saved = recipes.save(data.get("name"), data.get("steps"))

@@ -9,7 +9,9 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -19,13 +21,17 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationText
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDChoice
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDRadioButton
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
+import com.tom_roush.pdfbox.util.Matrix
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.max
@@ -65,6 +71,25 @@ data class TextStamp(
 )
 
 /**
+ * Normalized [0..1] PDF sticky note comment (saved as standard PDF PDAnnotationText).
+ */
+data class StickyNote(
+    val xNorm: Float,
+    val yNorm: Float,
+    val text: String,
+)
+
+/**
+ * Normalized [0..1] permanent black-box redaction region.
+ */
+data class RedactionBox(
+    val leftNorm: Float,
+    val topNorm: Float,
+    val rightNorm: Float,
+    val bottomNorm: Float,
+)
+
+/**
  * Page organization operation (reorder, rotate, delete by omission).
  */
 data class PageOrganizeOp(
@@ -82,7 +107,8 @@ data class PageOrganizeOp(
 object MobilePdfTools {
 
     /**
-     * Permanently burn freehand ink / highlighter / signature strokes and typed text stamps into a PDF copy.
+     * Permanently burn freehand ink / highlighter / signature strokes, typed text stamps,
+     * real PDF Sticky Notes (`PDAnnotationText`), and permanent black-box redactions into a PDF copy.
      */
     fun burnInkAnnotations(
         context: Context,
@@ -91,21 +117,25 @@ object MobilePdfTools {
         strokesByPage: Map<Int, List<InkStroke>>,
         password: String? = null,
         textStampsByPage: Map<Int, List<TextStamp>> = emptyMap(),
+        stickyNotesByPage: Map<Int, List<StickyNote>> = emptyMap(),
+        redactionsByPage: Map<Int, List<RedactionBox>> = emptyMap(),
     ): Int {
         DocumentOpener.ensurePdfBox(context)
         val tmpIn = copyToTemp(context, srcUri, "ann_in", ".pdf")
+        val tmpMid = File(context.cacheDir, "ann_mid_${System.nanoTime()}.pdf")
         val tmpOut = File(context.cacheDir, "ann_out_${System.nanoTime()}.pdf")
         var totalDrawn = 0
         try {
             val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
             doc.use { pd ->
                 if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
-                val allPages = (strokesByPage.keys + textStampsByPage.keys).sorted()
+                val allPages = (strokesByPage.keys + textStampsByPage.keys + stickyNotesByPage.keys).sorted()
                 for (pageIdx in allPages) {
                     if (pageIdx !in 0 until pd.numberOfPages) continue
                     val strokes = strokesByPage[pageIdx].orEmpty()
                     val stamps = textStampsByPage[pageIdx].orEmpty()
-                    if (strokes.isEmpty() && stamps.isEmpty()) continue
+                    val notes = stickyNotesByPage[pageIdx].orEmpty()
+                    if (strokes.isEmpty() && stamps.isEmpty() && notes.isEmpty()) continue
                     val page = pd.getPage(pageIdx)
                     val box = page.cropBox ?: page.mediaBox
                     val pw = box.width
@@ -113,71 +143,160 @@ object MobilePdfTools {
                     val ox = box.lowerLeftX
                     val oy = box.lowerLeftY
 
-                    PDPageContentStream(
-                        pd,
-                        page,
-                        PDPageContentStream.AppendMode.APPEND,
-                        true,
-                        true
-                    ).use { cs ->
-                        for (stroke in strokes) {
-                            if (stroke.points.size < 2) continue
-                            cs.saveGraphicsState()
-                            if (stroke.isHighlighter) {
-                                val gs = PDExtendedGraphicsState().apply {
-                                    nonStrokingAlphaConstant = 0.36f
-                                    strokingAlphaConstant = 0.36f
+                    if (strokes.isNotEmpty() || stamps.isNotEmpty()) {
+                        PDPageContentStream(
+                            pd,
+                            page,
+                            PDPageContentStream.AppendMode.APPEND,
+                            true,
+                            true
+                        ).use { cs ->
+                            for (stroke in strokes) {
+                                if (stroke.points.size < 2) continue
+                                cs.saveGraphicsState()
+                                if (stroke.isHighlighter) {
+                                    val gs = PDExtendedGraphicsState().apply {
+                                        nonStrokingAlphaConstant = 0.36f
+                                        strokingAlphaConstant = 0.36f
+                                    }
+                                    cs.setGraphicsStateParameters(gs)
                                 }
-                                cs.setGraphicsStateParameters(gs)
-                            }
-                            cs.setStrokingColor(
-                                Color.red(stroke.colorInt),
-                                Color.green(stroke.colorInt),
-                                Color.blue(stroke.colorInt)
-                            )
-                            cs.setLineCapStyle(1)
-                            cs.setLineJoinStyle(1)
-                            cs.setLineWidth((stroke.widthNorm * pw).coerceIn(0.8f, 36f))
+                                cs.setStrokingColor(
+                                    Color.red(stroke.colorInt),
+                                    Color.green(stroke.colorInt),
+                                    Color.blue(stroke.colorInt)
+                                )
+                                cs.setLineCapStyle(1)
+                                cs.setLineJoinStyle(1)
+                                cs.setLineWidth((stroke.widthNorm * pw).coerceIn(0.8f, 36f))
 
-                            val first = stroke.points[0]
-                            cs.moveTo(ox + first.first * pw, oy + (1f - first.second) * ph)
-                            for (i in 1 until stroke.points.size) {
-                                val pt = stroke.points[i]
-                                cs.lineTo(ox + pt.first * pw, oy + (1f - pt.second) * ph)
+                                val first = stroke.points[0]
+                                cs.moveTo(ox + first.first * pw, oy + (1f - first.second) * ph)
+                                for (i in 1 until stroke.points.size) {
+                                    val pt = stroke.points[i]
+                                    cs.lineTo(ox + pt.first * pw, oy + (1f - pt.second) * ph)
+                                }
+                                cs.stroke()
+                                cs.restoreGraphicsState()
+                                totalDrawn++
                             }
-                            cs.stroke()
-                            cs.restoreGraphicsState()
-                            totalDrawn++
-                        }
 
-                        for (stamp in stamps) {
-                            val safe = stamp.text.replace(Regex("[^\\x20-\\x7E]"), "?").trim()
-                            if (safe.isEmpty()) continue
-                            val fontSize = (stamp.fontSizeNorm * pw).coerceIn(8f, 48f)
-                            cs.saveGraphicsState()
-                            cs.setNonStrokingColor(
-                                Color.red(stamp.colorInt),
-                                Color.green(stamp.colorInt),
-                                Color.blue(stamp.colorInt)
-                            )
-                            cs.beginText()
-                            cs.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
-                            cs.newLineAtOffset(ox + stamp.xNorm * pw, oy + (1f - stamp.yNorm) * ph)
-                            cs.showText(safe)
-                            cs.endText()
-                            cs.restoreGraphicsState()
-                            totalDrawn++
+                            for (stamp in stamps) {
+                                val safe = stamp.text.replace(Regex("[^\\x20-\\x7E]"), "?").trim()
+                                if (safe.isEmpty()) continue
+                                val fontSize = (stamp.fontSizeNorm * pw).coerceIn(8f, 48f)
+                                cs.saveGraphicsState()
+                                cs.setNonStrokingColor(
+                                    Color.red(stamp.colorInt),
+                                    Color.green(stamp.colorInt),
+                                    Color.blue(stamp.colorInt)
+                                )
+                                cs.beginText()
+                                cs.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
+                                cs.newLineAtOffset(ox + stamp.xNorm * pw, oy + (1f - stamp.yNorm) * ph)
+                                cs.showText(safe)
+                                cs.endText()
+                                cs.restoreGraphicsState()
+                                totalDrawn++
+                            }
                         }
                     }
+
+                    for (note in notes) {
+                        val ann = PDAnnotationText().apply {
+                            name = PDAnnotationText.NAME_COMMENT
+                            titlePopup = "ZPDF Note"
+                            contents = note.text
+                            color = PDColor(floatArrayOf(0.98f, 0.80f, 0.08f), PDDeviceRGB.INSTANCE)
+                            val nx = ox + note.xNorm * pw
+                            val ny = oy + (1f - note.yNorm) * ph
+                            rectangle = PDRectangle(nx - 10f, ny - 10f, 20f, 20f)
+                        }
+                        page.annotations.add(ann)
+                        totalDrawn++
+                    }
                 }
-                pd.save(tmpOut)
+                pd.save(if (redactionsByPage.isNotEmpty()) tmpMid else tmpOut)
+            }
+
+            if (redactionsByPage.isNotEmpty()) {
+                totalDrawn += flattenRedactedPages(tmpMid, tmpOut, redactionsByPage)
             }
             copyFileToUri(context, tmpOut, destUri)
         } finally {
             try { tmpIn.delete() } catch (_: Exception) {}
+            try { tmpMid.delete() } catch (_: Exception) {}
             try { tmpOut.delete() } catch (_: Exception) {}
         }
         return totalDrawn
+    }
+
+    /**
+     * Permanently destroy underlying text/graphics on pages with [RedactionBox] regions
+     * by rasterizing those pages at crisp 2.5x resolution, burning solid opaque #000000 boxes
+     * into the pixels, and replacing only the redacted pages while preserving all other pages.
+     */
+    private fun flattenRedactedPages(
+        srcFile: File,
+        outFile: File,
+        redactionsByPage: Map<Int, List<RedactionBox>>,
+    ): Int {
+        var boxCount = 0
+        val pfd = ParcelFileDescriptor.open(srcFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = PdfRenderer(pfd)
+        try {
+            PDDocument.load(srcFile).use { srcDoc ->
+                PDDocument().use { dstDoc ->
+                    val blackPaint = Paint().apply {
+                        color = Color.BLACK
+                        style = Paint.Style.FILL
+                    }
+                    for (i in 0 until srcDoc.numberOfPages) {
+                        val boxes = redactionsByPage[i].orEmpty()
+                        if (boxes.isEmpty() || i >= renderer.pageCount) {
+                            dstDoc.importPage(srcDoc.getPage(i))
+                            continue
+                        }
+                        val rPage = renderer.openPage(i)
+                        val ptW = rPage.width.toFloat().coerceAtLeast(72f)
+                        val ptH = rPage.height.toFloat().coerceAtLeast(72f)
+                        val scale = (2200f / max(ptW, ptH)).coerceIn(1.5f, 2.5f)
+                        val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
+                        val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
+                        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                        try {
+                            val c = Canvas(bmp)
+                            c.drawColor(Color.WHITE)
+                            rPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            for (rb in boxes) {
+                                c.drawRect(
+                                    rb.leftNorm * bmpW,
+                                    rb.topNorm * bmpH,
+                                    rb.rightNorm * bmpW,
+                                    rb.bottomNorm * bmpH,
+                                    blackPaint,
+                                )
+                                boxCount++
+                            }
+                        } finally {
+                            rPage.close()
+                        }
+                        val newPage = PDPage(PDRectangle(ptW, ptH))
+                        dstDoc.addPage(newPage)
+                        val imgObj = JPEGFactory.createFromImage(dstDoc, bmp, 0.92f)
+                        bmp.recycle()
+                        PDPageContentStream(dstDoc, newPage).use { cs ->
+                            cs.drawImage(imgObj, 0f, 0f, ptW, ptH)
+                        }
+                    }
+                    dstDoc.save(outFile)
+                }
+            }
+        } finally {
+            try { renderer.close() } catch (_: Exception) {}
+            try { pfd.close() } catch (_: Exception) {}
+        }
+        return boxCount
     }
 
     /**
@@ -583,6 +702,122 @@ object MobilePdfTools {
         } finally {
             try { tmpIn.delete() } catch (_: Exception) {}
             try { tmpOut.delete() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Stamp a clean 45-degree diagonal translucent text watermark across all pages 100% offline.
+     */
+    fun watermarkPdf(
+        context: Context,
+        srcUri: Uri,
+        destUri: Uri,
+        watermarkText: String,
+        opacity: Float = 0.22f,
+        colorInt: Int = Color.parseColor("#64748B"),
+        password: String? = null,
+    ): Int {
+        val safe = watermarkText.replace(Regex("[^\\x20-\\x7E]"), "").trim()
+        require(safe.isNotEmpty()) { "Watermark text cannot be empty" }
+        DocumentOpener.ensurePdfBox(context)
+        val tmpIn = copyToTemp(context, srcUri, "wm_in", ".pdf")
+        val tmpOut = File(context.cacheDir, "wm_out_${System.nanoTime()}.pdf")
+        var pageCount = 0
+        try {
+            val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
+            doc.use { pd ->
+                if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
+                pageCount = pd.numberOfPages
+                val font = PDType1Font.HELVETICA_BOLD
+                for (i in 0 until pd.numberOfPages) {
+                    val page = pd.getPage(i)
+                    val box = page.cropBox ?: page.mediaBox
+                    val pw = box.width
+                    val ph = box.height
+                    val ox = box.lowerLeftX
+                    val oy = box.lowerLeftY
+                    val targetW = pw * 0.68f
+                    val baseW = (font.getStringWidth(safe) / 1000f).coerceAtLeast(0.5f)
+                    val fontSize = (targetW / baseW).coerceIn(20f, 84f)
+                    val textW = baseW * fontSize
+                    val cx = ox + pw / 2f
+                    val cy = oy + ph / 2f
+                    val angle = Math.toRadians(38.0)
+
+                    PDPageContentStream(
+                        pd,
+                        page,
+                        PDPageContentStream.AppendMode.APPEND,
+                        true,
+                        true
+                    ).use { cs ->
+                        cs.saveGraphicsState()
+                        val gs = PDExtendedGraphicsState().apply {
+                            nonStrokingAlphaConstant = opacity.coerceIn(0.06f, 0.85f)
+                        }
+                        cs.setGraphicsStateParameters(gs)
+                        cs.setNonStrokingColor(Color.red(colorInt), Color.green(colorInt), Color.blue(colorInt))
+                        cs.beginText()
+                        cs.setFont(font, fontSize)
+                        val m = Matrix.getRotateInstance(angle, cx, cy)
+                        m.concatenate(Matrix.getTranslateInstance(-textW / 2f, -fontSize / 3f))
+                        cs.setTextMatrix(m)
+                        cs.showText(safe)
+                        cs.endText()
+                        cs.restoreGraphicsState()
+                    }
+                }
+                pd.save(tmpOut)
+            }
+            copyFileToUri(context, tmpOut, destUri)
+        } finally {
+            try { tmpIn.delete() } catch (_: Exception) {}
+            try { tmpOut.delete() } catch (_: Exception) {}
+        }
+        return pageCount
+    }
+
+    /**
+     * Render a single PDF page at crisp 2.5x resolution and save as PNG or JPEG 100% offline.
+     */
+    fun exportPageAsImage(
+        context: Context,
+        srcUri: Uri,
+        pageIndex: Int,
+        destUri: Uri,
+        format: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
+    ): Pair<Int, Int> {
+        val tmpIn = copyToTemp(context, srcUri, "exp_in", ".pdf")
+        try {
+            val pfd = ParcelFileDescriptor.open(tmpIn, ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = PdfRenderer(pfd)
+            try {
+                val safeIdx = pageIndex.coerceIn(0, (renderer.pageCount - 1).coerceAtLeast(0))
+                val page = renderer.openPage(safeIdx)
+                val ptW = page.width.toFloat().coerceAtLeast(72f)
+                val ptH = page.height.toFloat().coerceAtLeast(72f)
+                val scale = (2400f / max(ptW, ptH)).coerceIn(1.5f, 3.0f)
+                val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
+                val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
+                val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                try {
+                    Canvas(bmp).drawColor(Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                        bmp.compress(format, if (format == Bitmap.CompressFormat.PNG) 100 else 92, out)
+                        out.flush()
+                    } ?: throw IllegalStateException("Cannot write exported image")
+                } finally {
+                    bmp.recycle()
+                    page.close()
+                }
+                return Pair(bmpW, bmpH)
+            } finally {
+                try { renderer.close() } catch (_: Exception) {}
+                try { pfd.close() } catch (_: Exception) {}
+            }
+        } finally {
+            try { tmpIn.delete() } catch (_: Exception) {}
         }
     }
 

@@ -769,7 +769,10 @@ class ReaderRoutesMixin:
                 first_name = pdf_target.name
 
         if opened_ids and getattr(self, "events", None) is not None:
-            self.events.push({"open": opened_ids})
+            self.events.push({
+                "open": opened_ids,
+                "toast": f"Received from phone: {first_name}",
+            })
         return self._send(HTTPStatus.OK, {
             "ok": True,
             "ids": opened_ids,
@@ -855,12 +858,76 @@ class ReaderRoutesMixin:
                     continue
         return self._send(HTTPStatus.OK, {"files": files[-30:]})
 
+    def _companion_library(self):
+        """Return both open Desktop tabs and Bookshelf library documents for AirDrop-style pull on Android."""
+        from pdfmanager import bookshelf
+
+        items = []
+        seen_names = set()
+        if self.opened is not None:
+            with self.opened.lock:
+                snapshot = list(self.opened.items.items())
+            for fid, p in snapshot:
+                try:
+                    if p.is_file():
+                        seen_names.add(p.name.lower())
+                        items.append({
+                            "id": fid,
+                            "name": p.name,
+                            "size_bytes": int(p.stat().st_size),
+                            "ext": p.suffix.lstrip(".").upper(),
+                            "folder": "Open Tab",
+                            "source": "open",
+                        })
+                except OSError:
+                    continue
+        try:
+            shelf = bookshelf.scan_library(max_items=120)
+            for b in shelf.get("items") or []:
+                name = str(b.get("name") or "")
+                if not name or name.lower() in seen_names:
+                    continue
+                seen_names.add(name.lower())
+                items.append({
+                    "id": str(b.get("id") or ""),
+                    "name": name,
+                    "size_bytes": int(b.get("size_bytes") or 0),
+                    "ext": str(b.get("ext") or ""),
+                    "folder": str(b.get("folder") or "Bookshelf"),
+                    "source": "library",
+                })
+        except (OSError, ValueError, RuntimeError):
+            items = items
+        return self._send(HTTPStatus.OK, {"files": items[:120]})
+
+    def _companion_library_download(self):
+        """Stream a Desktop Bookshelf book to a paired Android device over local Wi-Fi."""
+        import urllib.parse
+
+        from pdfmanager import bookshelf
+
+        query = urllib.parse.parse_qs(self.path.partition("?")[2])
+        book_id = str((query.get("id") or [""])[0]).strip()
+        if not book_id:
+            raise UserError("missing book id")
+        book_path = bookshelf.find_by_id(book_id)
+        if book_path is None or not book_path.is_file():
+            raise UserError("book not found in Desktop Bookshelf")
+        raw = book_path.read_bytes()
+        ctype = "application/pdf" if book_path.suffix.lower() == ".pdf" else "application/octet-stream"
+        return self._send(
+            HTTPStatus.OK,
+            raw,
+            ctype,
+            {"Content-Disposition": _disposition(book_path.name)},
+        )
+
     def _companion_sync_get(self):
-        """Return synced reading progress & favorites for two-way Desktop <-> Android LAN sync."""
-        from pdfmanager import appdata
+        """Return synced reading progress, favorites & bookmarks for two-way Desktop <-> Android LAN sync."""
+        from pdfmanager import appdata, bookshelf
 
         sync_file = appdata.data_dir() / "companion_sync.json"
-        items = {}
+        items: dict = {}
         if sync_file.is_file():
             try:
                 data = json.loads(sync_file.read_text(encoding="utf-8"))
@@ -868,11 +935,31 @@ class ReaderRoutesMixin:
                     items = data
             except Exception:
                 items = {}
+        # Also blend in Desktop Bookshelf recent reading progress if newer
+        try:
+            for prog in bookshelf.list_recent_progress(limit=40):
+                name = str(prog.get("name") or "").strip()
+                if not name:
+                    continue
+                key = name.lower()
+                updated_ms = int(float(prog.get("updated") or 0) * 1000)
+                prev = items.get(key)
+                if prev is None or updated_ms > int(prev.get("updated_at") or 0):
+                    items[key] = {
+                        "title": name,
+                        "page": max(0, int(prog.get("page") or 1) - 1),
+                        "total_pages": max(0, int(prog.get("total") or 0)),
+                        "favorite": bool(prev.get("favorite", False)) if prev else False,
+                        "bookmarks": list(prev.get("bookmarks") or []) if prev else [],
+                        "updated_at": updated_ms,
+                    }
+        except (OSError, ValueError, RuntimeError):
+            items = items
         return self._send(HTTPStatus.OK, {"items": list(items.values())})
 
     def _companion_sync_post(self, body):
-        """Merge reading progress & favorites from Android companion with desktop state (last-write-wins)."""
-        from pdfmanager import appdata
+        """Merge reading progress, favorites & bookmarks from Android companion with desktop state."""
+        from pdfmanager import appdata, bookshelf
 
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
@@ -892,6 +979,16 @@ class ReaderRoutesMixin:
             except Exception:
                 existing = {}
 
+        # Index Desktop Bookshelf books by filename so phone progress updates Desktop Continue Reading
+        shelf_by_name: dict = {}
+        try:
+            for b in (bookshelf.scan_library(max_items=300).get("items") or []):
+                n = str(b.get("name") or "").lower()
+                if n and b.get("path"):
+                    shelf_by_name[n] = Path(b["path"])
+        except Exception:
+            shelf_by_name = {}
+
         for it in incoming[:200]:
             if not isinstance(it, dict):
                 continue
@@ -901,14 +998,27 @@ class ReaderRoutesMixin:
             key = title.lower()
             updated_at = int(it.get("updated_at") or 0)
             prev = existing.get(key)
+            prev_bm = set(int(x) for x in (prev.get("bookmarks") or []) if isinstance(x, (int, float)) and int(x) >= 0) if prev else set()
+            inc_bm = set(int(x) for x in (it.get("bookmarks") or []) if isinstance(x, (int, float)) and int(x) >= 0)
+            merged_bm = sorted(prev_bm | inc_bm)[:100]
             if prev is None or updated_at >= int(prev.get("updated_at") or 0):
+                page0 = max(0, int(it.get("page") or 0))
+                total = max(0, int(it.get("total_pages") or 0))
                 existing[key] = {
                     "title": title,
-                    "page": max(0, int(it.get("page") or 0)),
-                    "total_pages": max(0, int(it.get("total_pages") or 0)),
+                    "page": page0,
+                    "total_pages": total,
                     "favorite": bool(it.get("favorite", False)),
+                    "bookmarks": merged_bm,
                     "updated_at": updated_at,
                 }
+                if key in shelf_by_name:
+                    try:
+                        bookshelf.save_progress(shelf_by_name[key], page=page0 + 1, total=total)
+                    except (OSError, ValueError, RuntimeError):
+                        shelf_by_name.pop(key, None)
+            elif merged_bm != sorted(prev_bm):
+                prev["bookmarks"] = merged_bm
 
         try:
             sync_file.parent.mkdir(parents=True, exist_ok=True)
@@ -916,6 +1026,33 @@ class ReaderRoutesMixin:
         except OSError:
             pass
         return self._send(HTTPStatus.OK, {"ok": True, "items": list(existing.values())})
+
+    def _fast_doc_search(self, body):
+        """Instant trigram-indexed full-text search across an open PDF document (<5ms on repeat queries)."""
+        from pdfmanager import fast_search
+
+        try:
+            data = json.loads(body.decode("utf-8") or "{}")
+        except Exception:
+            raise UserError("invalid search JSON")
+        file_id = str(data.get("id") or data.get("file_id") or "").strip()
+        query = str(data.get("query") or "").strip()
+        case_sensitive = bool(data.get("case_sensitive", False))
+        password = data.get("password") or None
+        if not file_id or self.opened is None:
+            raise UserError("no file specified")
+        opened_path = self.opened.get(file_id)
+        if opened_path is None or not opened_path.is_file():
+            raise UserError("file not found")
+        with tempfile.TemporaryDirectory(prefix="pdfm-fsearch-") as tmp:
+            pdf_path = _resolve_opened_pdf(opened_path, tmp)
+            res = fast_search.search_document(
+                pdf_path,
+                query,
+                password=password,
+                case_sensitive=case_sensitive,
+            )
+        return self._send(HTTPStatus.OK, res)
 
     def _redline_pdf(self, body):
         """Generate a Smart Redline PDF comparing an open/uploaded original PDF against a revised PDF."""

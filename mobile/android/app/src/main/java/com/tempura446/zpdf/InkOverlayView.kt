@@ -20,20 +20,29 @@ class InkOverlayView(context: Context) : View(context) {
     var activeColor: Int = Color.parseColor("#EF4444")
     var activeHighlighter: Boolean = false
     var textStampMode: Boolean = false
+    var stickyNoteMode: Boolean = false
+    var redactMode: Boolean = false
     var pendingSignature: SavedSignature? = null
     var activeWidthNorm: Float = 0.0055f
 
     var pageRectProvider: (() -> RectF?)? = null
     var onStrokesChanged: (() -> Unit)? = null
     var onRequestTextStamp: ((Float, Float) -> Unit)? = null
+    var onRequestStickyNote: ((Float, Float) -> Unit)? = null
     var onSignatureStamped: (() -> Unit)? = null
 
     private val strokesByPage = LinkedHashMap<Int, MutableList<InkStroke>>()
     private val stampsByPage = LinkedHashMap<Int, MutableList<TextStamp>>()
-    private val undoStack = ArrayList<Pair<Int, Boolean>>() // (pageIdx, isStamp)
+    private val notesByPage = LinkedHashMap<Int, MutableList<StickyNote>>()
+    private val redactionsByPage = LinkedHashMap<Int, MutableList<RedactionBox>>()
+    // Undo kind: 0 = stroke, 1 = text stamp, 2 = sticky note, 3 = redaction box
+    private val undoStack = ArrayList<Pair<Int, Int>>()
     private var currentPage: Int = 0
 
     private var activePoints: MutableList<Pair<Float, Float>>? = null
+    private var activeRedactStart: Pair<Float, Float>? = null
+    private var activeRedactEnd: Pair<Float, Float>? = null
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -42,11 +51,31 @@ class InkOverlayView(context: Context) : View(context) {
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
+    private val noteFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.parseColor("#FACC15")
+    }
+    private val noteBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        color = Color.parseColor("#A16207")
+    }
+    private val redactFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.BLACK
+    }
+    private val redactBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+        color = Color.parseColor("#EF4444")
+    }
     private val path = Path()
 
     fun setCurrentPage(pageIdx: Int) {
         currentPage = pageIdx
         activePoints = null
+        activeRedactStart = null
+        activeRedactEnd = null
         invalidate()
     }
 
@@ -55,7 +84,17 @@ class InkOverlayView(context: Context) : View(context) {
         if (clean.isEmpty()) return
         val stamp = TextStamp(xNorm, yNorm, clean, activeColor)
         stampsByPage.getOrPut(currentPage) { mutableListOf() }.add(stamp)
-        undoStack.add(currentPage to true)
+        undoStack.add(currentPage to 1)
+        invalidate()
+        onStrokesChanged?.invoke()
+    }
+
+    fun addStickyNote(xNorm: Float, yNorm: Float, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val note = StickyNote(xNorm, yNorm, clean)
+        notesByPage.getOrPut(currentPage) { mutableListOf() }.add(note)
+        undoStack.add(currentPage to 2)
         invalidate()
         onStrokesChanged?.invoke()
     }
@@ -77,7 +116,7 @@ class InkOverlayView(context: Context) : View(context) {
                     isHighlighter = false,
                 )
             )
-            undoStack.add(currentPage to false)
+            undoStack.add(currentPage to 0)
         }
         invalidate()
         onStrokesChanged?.invoke()
@@ -89,19 +128,27 @@ class InkOverlayView(context: Context) : View(context) {
     fun getAllTextStamps(): Map<Int, List<TextStamp>> =
         stampsByPage.filterValues { it.isNotEmpty() }.mapValues { it.value.toList() }
 
+    fun getAllStickyNotes(): Map<Int, List<StickyNote>> =
+        notesByPage.filterValues { it.isNotEmpty() }.mapValues { it.value.toList() }
+
+    fun getAllRedactions(): Map<Int, List<RedactionBox>> =
+        redactionsByPage.filterValues { it.isNotEmpty() }.mapValues { it.value.toList() }
+
     fun hasAnyStrokes(): Boolean =
-        strokesByPage.values.any { it.isNotEmpty() } || stampsByPage.values.any { it.isNotEmpty() }
+        strokesByPage.values.any { it.isNotEmpty() } ||
+            stampsByPage.values.any { it.isNotEmpty() } ||
+            notesByPage.values.any { it.isNotEmpty() } ||
+            redactionsByPage.values.any { it.isNotEmpty() }
 
     fun undoLastStroke(): Boolean {
         val idx = undoStack.indexOfLast { it.first == currentPage }
         if (idx >= 0) {
-            val (_, isStamp) = undoStack.removeAt(idx)
-            if (isStamp) {
-                val list = stampsByPage[currentPage]
-                if (!list.isNullOrEmpty()) list.removeAt(list.size - 1)
-            } else {
-                val list = strokesByPage[currentPage]
-                if (!list.isNullOrEmpty()) list.removeAt(list.size - 1)
+            val (_, kind) = undoStack.removeAt(idx)
+            when (kind) {
+                0 -> strokesByPage[currentPage]?.let { if (it.isNotEmpty()) it.removeAt(it.size - 1) }
+                1 -> stampsByPage[currentPage]?.let { if (it.isNotEmpty()) it.removeAt(it.size - 1) }
+                2 -> notesByPage[currentPage]?.let { if (it.isNotEmpty()) it.removeAt(it.size - 1) }
+                3 -> redactionsByPage[currentPage]?.let { if (it.isNotEmpty()) it.removeAt(it.size - 1) }
             }
             invalidate()
             onStrokesChanged?.invoke()
@@ -113,8 +160,12 @@ class InkOverlayView(context: Context) : View(context) {
     fun clearCurrentPage() {
         strokesByPage[currentPage]?.clear()
         stampsByPage[currentPage]?.clear()
+        notesByPage[currentPage]?.clear()
+        redactionsByPage[currentPage]?.clear()
         undoStack.removeAll { it.first == currentPage }
         activePoints = null
+        activeRedactStart = null
+        activeRedactEnd = null
         invalidate()
         onStrokesChanged?.invoke()
     }
@@ -122,8 +173,12 @@ class InkOverlayView(context: Context) : View(context) {
     fun clearAll() {
         strokesByPage.clear()
         stampsByPage.clear()
+        notesByPage.clear()
+        redactionsByPage.clear()
         undoStack.clear()
         activePoints = null
+        activeRedactStart = null
+        activeRedactEnd = null
         invalidate()
         onStrokesChanged?.invoke()
     }
@@ -152,11 +207,54 @@ class InkOverlayView(context: Context) : View(context) {
             return true
         }
 
+        if (stickyNoteMode) {
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                onRequestStickyNote?.invoke(nx, ny)
+            }
+            return true
+        }
+
         if (textStampMode) {
             if (event.actionMasked == MotionEvent.ACTION_UP) {
                 onRequestTextStamp?.invoke(nx, ny)
             }
             return true
+        }
+
+        if (redactMode) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activeRedactStart = nx to ny
+                    activeRedactEnd = nx to ny
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    activeRedactEnd = nx to ny
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val s = activeRedactStart
+                    val e = activeRedactEnd
+                    activeRedactStart = null
+                    activeRedactEnd = null
+                    if (s != null && e != null) {
+                        val l = minOf(s.first, e.first)
+                        val t = minOf(s.second, e.second)
+                        val r = maxOf(s.first, e.first)
+                        val b = maxOf(s.second, e.second)
+                        if ((r - l) > 0.015f && (b - t) > 0.01f) {
+                            redactionsByPage.getOrPut(currentPage) { mutableListOf() }
+                                .add(RedactionBox(l, t, r, b))
+                            undoStack.add(currentPage to 3)
+                            onStrokesChanged?.invoke()
+                        }
+                    }
+                    invalidate()
+                    return true
+                }
+            }
         }
 
         when (event.actionMasked) {
@@ -181,7 +279,7 @@ class InkOverlayView(context: Context) : View(context) {
                         isHighlighter = activeHighlighter,
                     )
                     strokesByPage.getOrPut(currentPage) { mutableListOf() }.add(stroke)
-                    undoStack.add(currentPage to false)
+                    undoStack.add(currentPage to 0)
                     onStrokesChanged?.invoke()
                 }
                 invalidate()
@@ -217,6 +315,39 @@ class InkOverlayView(context: Context) : View(context) {
                 rect.top + st.yNorm * rect.height(),
                 textPaint,
             )
+        }
+        notesByPage[currentPage]?.forEach { note ->
+            val cx = rect.left + note.xNorm * rect.width()
+            val cy = rect.top + note.yNorm * rect.height()
+            val sz = (rect.width() * 0.042f).coerceIn(22f, 44f)
+            val box = RectF(cx - sz / 2f, cy - sz / 2f, cx + sz / 2f, cy + sz / 2f)
+            canvas.drawRoundRect(box, 6f, 6f, noteFillPaint)
+            canvas.drawRoundRect(box, 6f, 6f, noteBorderPaint)
+            textPaint.color = Color.parseColor("#713F12")
+            textPaint.textSize = sz * 0.52f
+            canvas.drawText("N", cx - sz * 0.18f, cy + sz * 0.18f, textPaint)
+        }
+        redactionsByPage[currentPage]?.forEach { rb ->
+            val box = RectF(
+                rect.left + rb.leftNorm * rect.width(),
+                rect.top + rb.topNorm * rect.height(),
+                rect.left + rb.rightNorm * rect.width(),
+                rect.top + rb.bottomNorm * rect.height(),
+            )
+            canvas.drawRect(box, redactFillPaint)
+            canvas.drawRect(box, redactBorderPaint)
+        }
+        val rs = activeRedactStart
+        val re = activeRedactEnd
+        if (rs != null && re != null) {
+            val box = RectF(
+                rect.left + minOf(rs.first, re.first) * rect.width(),
+                rect.top + minOf(rs.second, re.second) * rect.height(),
+                rect.left + maxOf(rs.first, re.first) * rect.width(),
+                rect.top + maxOf(rs.second, re.second) * rect.height(),
+            )
+            canvas.drawRect(box, redactFillPaint)
+            canvas.drawRect(box, redactBorderPaint)
         }
     }
 

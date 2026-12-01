@@ -295,6 +295,68 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
 
+    private val pickOcrPdfLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { srcUri ->
+            if (srcUri == null) return@registerForActivityResult
+            pendingToolAction = { destUri ->
+                Toast.makeText(this, "Running on-device OCR (100% offline)…", Toast.LENGTH_LONG).show()
+                bgExecutor.execute {
+                    try {
+                        val (pages, lines) = OfflineOcrEngine.ocrPdfToSearchablePdf(this, srcUri, destUri)
+                        runOnUiThread {
+                            Toast.makeText(
+                                this,
+                                "Searchable PDF saved ($pages pages, $lines OCR lines)!",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            OfflinePdfActivity.launch(this, destUri)
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "OCR failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            createToolOutputLauncher.launch("ZPDF_Searchable_${System.currentTimeMillis() / 1000}.pdf")
+        }
+
+    private val pickWatermarkPdfLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { srcUri ->
+            if (srcUri == null) return@registerForActivityResult
+            val input = EditText(this).apply {
+                hint = "CONFIDENTIAL"
+                setText("CONFIDENTIAL")
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Add Diagonal Watermark")
+                .setMessage("Stamp a translucent watermark across every page offline:")
+                .setView(input)
+                .setPositiveButton("Apply") { _, _ ->
+                    val label = input.text.toString().trim()
+                    if (label.isEmpty()) return@setPositiveButton
+                    pendingToolAction = { destUri ->
+                        Toast.makeText(this, "Applying watermark offline…", Toast.LENGTH_SHORT).show()
+                        bgExecutor.execute {
+                            try {
+                                val pages = MobilePdfTools.watermarkPdf(this, srcUri, destUri, label)
+                                runOnUiThread {
+                                    Toast.makeText(this, "Watermarked $pages page(s)!", Toast.LENGTH_LONG).show()
+                                    OfflinePdfActivity.launch(this, destUri)
+                                }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    Toast.makeText(this, "Watermark failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                    createToolOutputLauncher.launch("ZPDF_Watermarked_${System.currentTimeMillis() / 1000}.pdf")
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
     private val mlKitScanLauncher =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
             if (result.resultCode != RESULT_OK || result.data == null) return@registerForActivityResult
@@ -310,8 +372,23 @@ class MainActivity : AppCompatActivity() {
                         outFile.outputStream().use { output -> input.copyTo(output, bufferSize = 65536) }
                     } ?: throw IllegalStateException("Cannot read scanned PDF")
                     val persistedUri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", outFile)
+                    val desktopUrl = savedServerUrl()
+                    var beamed = false
+                    if (desktopUrl != null && CompanionSync.isAutoBeamScansEnabled(this)) {
+                        try {
+                            CompanionSync.sendFileToDesktop(this, desktopUrl, persistedUri)
+                            beamed = true
+                        } catch (_: Exception) {
+                            // Desktop offline; local scan is still saved
+                        }
+                    }
                     runOnUiThread {
-                        Toast.makeText(this, "Saved $pageCount-page scanned PDF!", Toast.LENGTH_SHORT).show()
+                        val msg = if (beamed) {
+                            "Saved $pageCount-page scan & beamed to ZPDF Desktop!"
+                        } else {
+                            "Saved $pageCount-page scanned PDF!"
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                         OfflinePdfActivity.launch(this, persistedUri)
                     }
                 } catch (e: Exception) {
@@ -939,7 +1016,7 @@ class MainActivity : AppCompatActivity() {
 
         if (currentUrl != null) {
             container.addView(TextView(this).apply {
-                text = "Sync Reading Positions & Favorites with Desktop"
+                text = "Sync Progress, Favorites & Bookmarks with Desktop"
                 textSize = 13f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
@@ -950,9 +1027,9 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, dp(12)) }
+                ).apply { setMargins(0, 0, 0, dp(8)) }
                 setOnClickListener {
-                    Toast.makeText(this@MainActivity, "Syncing reading progress with Desktop…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Syncing progress & bookmarks with Desktop…", Toast.LENGTH_SHORT).show()
                     bgExecutor.execute {
                         try {
                             val updated = CompanionSync.syncReadingProgress(this@MainActivity, currentUrl)
@@ -960,7 +1037,7 @@ class MainActivity : AppCompatActivity() {
                                 refreshLibrary()
                                 Toast.makeText(
                                     this@MainActivity,
-                                    if (updated > 0) "Synced $updated book(s) from Desktop!" else "Reading progress is up to date!",
+                                    if (updated > 0) "Synced $updated book(s) from Desktop!" else "Progress & bookmarks are up to date!",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
@@ -970,6 +1047,34 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
+                }
+            })
+
+            container.addView(TextView(this).apply {
+                var beamOn = CompanionSync.isAutoBeamScansEnabled(this@MainActivity)
+                fun syncBeamUi() {
+                    text = if (beamOn) {
+                        "Auto-Beam Phone Scans to Desktop: ON"
+                    } else {
+                        "Auto-Beam Phone Scans to Desktop: OFF"
+                    }
+                    setTextColor(UiTokens.color(if (beamOn) UiTokens.BRAND_SOFT else UiTokens.TEXT_SECONDARY))
+                }
+                syncBeamUi()
+                textSize = 12.5f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                minimumHeight = dp(42)
+                background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(12)) }
+                setOnClickListener {
+                    beamOn = !beamOn
+                    CompanionSync.setAutoBeamScansEnabled(this@MainActivity, beamOn)
+                    syncBeamUi()
                 }
             })
         }
@@ -997,20 +1102,20 @@ class MainActivity : AppCompatActivity() {
         })
         container.addView(discoveredBox)
 
-        // Section 2: Open Desktop Tabs (Pull Offline)
+        // Section 2: Open Desktop Tabs & Bookshelf Library (Pull Offline)
         val openTabsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         if (currentUrl != null) {
             container.addView(TextView(this).apply {
-                text = "OPEN TABS ON DESKTOP (TAP TO PULL OFFLINE)"
+                text = "DESKTOP TABS & BOOKSHELF (TAP TO PULL OFFLINE)"
                 textSize = 11.5f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
                 setPadding(0, dp(4), 0, dp(6))
             })
             openTabsBox.addView(TextView(this).apply {
-                text = "Loading open tabs from Desktop…"
+                text = "Loading open tabs & Bookshelf from Desktop…"
                 textSize = 13f
                 setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
                 setPadding(dp(4), dp(6), dp(4), dp(6))
@@ -1412,6 +1517,22 @@ class MainActivity : AppCompatActivity() {
             UiTokens.BRAND_SOFT
         ) {
             pickProtectPdfLauncher.launch(arrayOf("application/pdf"))
+        }
+        addToolCard(
+            R.drawable.ic_zpdf_search,
+            "Make Searchable (On-Device OCR)",
+            "Embed invisible selectable text layer into scanned PDFs 100% offline",
+            UiTokens.ACCENT_GREEN
+        ) {
+            pickOcrPdfLauncher.launch(arrayOf("application/pdf"))
+        }
+        addToolCard(
+            R.drawable.ic_zpdf_edit,
+            "Add Diagonal Watermark",
+            "Stamp CONFIDENTIAL / DRAFT watermark across all pages offline",
+            UiTokens.ACCENT_AMBER
+        ) {
+            pickWatermarkPdfLauncher.launch(arrayOf("application/pdf"))
         }
 
         val scroll = ScrollView(this).apply { addView(container) }
