@@ -666,25 +666,29 @@ $("set-check-now").addEventListener("click", async () => {
 $("update-btn").addEventListener("click", () => {
   const info = updateInfo;
   if (!info) return;
+  const canDownload = info.how === "pip" || info.how === "frozen";
   $("update-text").textContent = info.how === "pip"
     ? `Version ${info.latest} is available (you have ${info.current}). It's downloaded from GitHub and installed, then ZPDF starts again. Save your work in the reader first.`
     : info.how === "source" ? `Version ${info.latest} is available (you have ${info.current}). This copy runs from a source folder: update it with git pull.`
-    : `Version ${info.latest} is available (you have ${info.current}). Download the new standalone app from GitHub to update.`;
-  $("update-go").hidden = info.how !== "pip";
+    : `Version ${info.latest} is available (you have ${info.current}). ZPDF can download and SHA-256 verify the standalone installer directly from GitHub.`;
+  $("update-go").hidden = !canDownload;
+  $("update-go").textContent = info.how === "frozen" ? "Download & Verify" : "Update now";
   $("update-go").disabled = false;
-  $("update-later").textContent = info.how === "pip" ? "Later" : "Close";
+  $("update-later").textContent = canDownload ? "Later" : "Close";
   $("update-progress").hidden = true;
   updateStatus("update-status", "");
   $("update-dialog").showModal();
 });
 $("update-later").addEventListener("click", () => $("update-dialog").close());
 $("update-go").addEventListener("click", async () => {
-  if (reader && reader.hasUnsavedChanges() && await appAsk("Update with unsaved changes?", "The reader has changes that haven't been saved: updating restarts ZPDF and they'd be lost.",
+  const isStandalone = updateInfo && updateInfo.how === "frozen";
+  if (!isStandalone && reader && reader.hasUnsavedChanges() && await appAsk("Update with unsaved changes?", "The reader has changes that haven't been saved: updating restarts ZPDF and they'd be lost.",
     [["cancel", "Cancel"], ["update", "Update anyway", true]]) !== "update") return;
   const go = $("update-go"), bar = $("update-progress");
   go.disabled = true; $("update-later").disabled = true; bar.hidden = false;
   try {
-    const { job } = await (await api("/api/update/install", { method: "POST", headers: { "X-Pdfm-Async": "1" } })).json();
+    const endpoint = isStandalone ? "/api/update/download-standalone" : "/api/update/install";
+    const { job } = await (await api(endpoint, { method: "POST", headers: { "X-Pdfm-Async": "1" } })).json();
     let state;
     for (let wait = 300; ; wait = Math.min(wait * 1.4, 1000)) {
       await new Promise((r) => setTimeout(r, wait));
@@ -693,8 +697,14 @@ $("update-go").addEventListener("click", async () => {
       bar.firstElementChild.style.width = `${Math.max(8, Math.round(state.fraction * 100))}%`;
       if (state.state !== "running") break;
     }
-    const { version, note } = await (await api(`/api/job/${job}/result`)).json();  // throws with the error if it failed
+    const res = await (await api(`/api/job/${job}/result`)).json();  // throws with the error if it failed
     bar.firstElementChild.style.width = "100%";
+    if (isStandalone) {
+      updateStatus("update-status", `Verified v${res.version} (${res.asset}) saved to: ${res.path}`);
+      $("update-later").disabled = false; $("update-later").textContent = "Close"; go.hidden = true;
+      return;
+    }
+    const { version, note } = res;
     const said = note ? ` ${note}` : "";
     if (!updateInfo.can_restart) {
       updateStatus("update-status", `Version ${version} is installed.${said} Close ZPDF and open it again to use it.`);
@@ -743,6 +753,7 @@ async function listen() {
       try { sessionStorage.setItem(seen, String(after)); } catch (e) { /* not kept */ }
       for (const event of data.events) {
         if (event.open && event.open.length) await openInReaderById(event.open);
+        if (event.toast && typeof toast === "function") toast(event.toast);
         if (event.action) runAction(event.action);  // (not awaited: its files are still arriving)
       }
     } catch (e) { await new Promise((r) => setTimeout(r, 3000)); }

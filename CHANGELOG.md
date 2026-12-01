@@ -4,6 +4,27 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.4.0
+
+ZPDF v2.4.0 Mega-Release — Desktop ↔ Android Live AirDrop Sync, Android On-Device ML Kit OCR & PDF Sticky Notes, Mobile Permanent Redaction / Watermark / PNG Export, and Desktop Standalone Auto-Updater + Instant Trigram Search:
+
+- **Desktop ↔ Android Live Sync ("AirDrop for PDFs") (`reader_routes.py`, `gui.py`, `settings.js`, `CompanionSync.kt`, `MainActivity.kt`).**
+  - **Auto-Beam Phone Scans to Desktop**: Enable **Auto-Beam Phone Scans to Desktop** in the Companion Hub — every scan taken on Android automatically beams over local Wi-Fi and pops open in a live ZPDF Desktop tab in `<1s` with a live toast notification.
+  - **Desktop Bookshelf Library Pull**: Added `GET /api/companion/library` & `GET /api/companion/library/download` so Android can browse and pull *both* open Desktop tabs and your entire Desktop Bookshelf library onto your phone for 100% offline reading.
+  - **Bidirectional Bookmarks & Progress Sync**: `/api/companion/sync` now merges per-document bookmarks (`zpdf_offline_bookmarks`) and writes synced phone reading progress directly into Desktop's Bookshelf Continue Reading store.
+- **Android 100% On-Device OCR & Real PDF Sticky Notes (`OfflineOcrEngine.kt`, `MobilePdfTools.kt`, `InkOverlayView.kt`, `OfflinePdfActivity.kt`, `MainActivity.kt`).**
+  - Integrated Google ML Kit Text Recognition (`com.google.mlkit:text-recognition:16.0.1`, bundled offline Latin model — works in Airplane Mode):
+    - **Make Searchable (On-Device OCR)** in the Tools sheet converts any scanned/image-only PDF into a 100% searchable, selectable PDF by embedding an invisible aligned PDF text layer (`RenderingMode.NEITHER`).
+    - **Automatic OCR Fallback in Reader**: Tapping **Copy Text / OCR Page Text** on a scanned page automatically runs on-device OCR so you can copy or share text from any scan with zero extra taps.
+  - **Real PDF Sticky Notes (`PDAnnotationText`)**: Pin yellow sticky note comments anywhere on a page in the annotation toolbar, saved as standard PDF comment annotations compatible with Desktop ZPDF and Adobe Acrobat.
+- **Android Mobile Redaction, Watermark & High-Res Export Studio (`MobilePdfTools.kt`, `InkOverlayView.kt`, `OfflinePdfActivity.kt`, `MainActivity.kt`).**
+  - **Permanent Black-Box Redaction**: Drag opaque black redaction boxes over sensitive regions in the reader toolbar; saving permanently rasterizes and destroys the underlying text & pixels on redacted pages (not a removable overlay).
+  - **Diagonal Text Watermark**: Stamp translucent 38° diagonal watermarks (`CONFIDENTIAL`, `DRAFT`, custom text) across all pages 100% offline.
+  - **High-Res Page PNG Export**: Export any PDF page at crisp 2.5× resolution directly as PNG from the reader menu.
+- **Desktop Verified Standalone Auto-Updater & Instant Trigram Full-Text Search (`update.py`, `fast_search.py`, `reader_routes.py`, `gui.py`, `settings.js`).**
+  - **One-Click Verified Standalone Updates**: Added `update.download_standalone_release()` + `POST /api/update/download-standalone` so standalone Windows/macOS/Linux builds can download and cryptographically SHA-256 verify the latest OS installer right inside ZPDF's Update dialog.
+  - **Instant Trigram Full-Text Search (`fast_search.py`, `POST /api/search/fast`)**: In-memory LRU-cached 3-gram inverted index resolves multi-term full-text PDF searches across hundreds of pages in milliseconds with contextual snippets.
+
 ## 2.3.0
 
 ZPDF Android Seamless In-Place Updates — Permanent Release Signing, R8-Optimized Release APK & Native In-App APK Installer:

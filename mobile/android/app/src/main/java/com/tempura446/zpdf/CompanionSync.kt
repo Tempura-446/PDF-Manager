@@ -28,18 +28,35 @@ data class DesktopOpenFile(
     val id: String,
     val name: String,
     val sizeBytes: Long,
+    val source: String = "open", // "open" | "library"
+    val folder: String = "Open Tab",
 )
 
 /**
- * ZPDF Desktop <-> Android Instant LAN Companion Engine.
+ * ZPDF Desktop <-> Android Instant LAN Companion Engine ("AirDrop for PDFs").
  *
  * - Zero-typing UDP LAN Auto-Discovery (finds ZPDF Desktop on Wi-Fi in <600ms)
- * - Pull live open Desktop tabs directly onto Android for 100% offline reading
- * - Beam any local Android PDF / scan / annotated doc straight into a live ZPDF Desktop tab
+ * - Pull live open Desktop tabs AND Desktop Bookshelf library books onto Android for 100% offline reading
+ * - Auto-Beam freshly scanned PDFs straight into a live ZPDF Desktop tab in <1s
+ * - Two-way reading progress, favorites & bookmarks sync over local Wi-Fi
  */
 object CompanionSync {
     private const val DISCOVERY_PORT = 48765
     private const val PROBE_MAGIC = "ZPDF_DISCOVER_V1"
+    private const val KEY_AUTO_BEAM_SCANS = "auto_beam_scans"
+
+    fun isAutoBeamScansEnabled(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(MainActivity.COMPANION_PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_BEAM_SCANS, false)
+
+    fun setAutoBeamScansEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(MainActivity.COMPANION_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_BEAM_SCANS, enabled)
+            .apply()
+    }
 
     fun parseBaseAndToken(rawUrl: String): Pair<String, String> {
         val trimmed = rawUrl.trim()
@@ -105,43 +122,61 @@ object CompanionSync {
     }
 
     /**
-     * Fetch the list of documents currently open on the paired ZPDF Desktop PC.
+     * Fetch open tabs AND Desktop Bookshelf library books from the paired ZPDF Desktop PC.
+     * Falls back seamlessly to `/api/companion/files` on older Desktop versions.
      */
     fun fetchDesktopFiles(serverUrl: String): List<DesktopOpenFile> {
         val (base, token) = parseBaseAndToken(serverUrl)
-        val conn = (URL("$base/api/companion/files").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 3500
-            readTimeout = 4500
-            requestMethod = "GET"
-            if (token.isNotEmpty()) setRequestProperty("X-Pdfm-Token", token)
-        }
-        try {
-            if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("Desktop returned HTTP ${conn.responseCode} (check LAN token)")
+        fun requestList(endpoint: String): List<DesktopOpenFile>? {
+            val conn = (URL("$base$endpoint").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3500
+                readTimeout = 4500
+                requestMethod = "GET"
+                if (token.isNotEmpty()) setRequestProperty("X-Pdfm-Token", token)
             }
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val arr = JSONObject(body).optJSONArray("files") ?: return emptyList()
-            val out = ArrayList<DesktopOpenFile>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("id", "")
-                val name = o.optString("name", "document.pdf")
-                if (id.isNotBlank()) {
-                    out.add(DesktopOpenFile(id, name, o.optLong("size_bytes", 0L)))
+            try {
+                if (conn.responseCode == 404) return null
+                if (conn.responseCode !in 200..299) {
+                    throw IllegalStateException("Desktop returned HTTP ${conn.responseCode} (check LAN token)")
                 }
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val arr = JSONObject(body).optJSONArray("files") ?: return emptyList()
+                val out = ArrayList<DesktopOpenFile>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "")
+                    val name = o.optString("name", "document.pdf")
+                    if (id.isNotBlank()) {
+                        out.add(
+                            DesktopOpenFile(
+                                id = id,
+                                name = name,
+                                sizeBytes = o.optLong("size_bytes", 0L),
+                                source = o.optString("source", "open"),
+                                folder = o.optString("folder", "Open Tab"),
+                            )
+                        )
+                    }
+                }
+                return out
+            } finally {
+                conn.disconnect()
             }
-            return out
-        } finally {
-            conn.disconnect()
         }
+        return requestList("/api/companion/library") ?: requestList("/api/companion/files") ?: emptyList()
     }
 
     /**
-     * Download an open document from ZPDF Desktop into local storage for 100% offline reading.
+     * Download an open tab OR Desktop Bookshelf library book into local storage for 100% offline reading.
      */
     fun pullDesktopFile(context: Context, serverUrl: String, file: DesktopOpenFile): Uri {
         val (base, token) = parseBaseAndToken(serverUrl)
-        val conn = (URL("$base/api/open/${file.id}").openConnection() as HttpURLConnection).apply {
+        val endpoint = if (file.source == "library") {
+            "$base/api/companion/library/download?id=${android.net.Uri.encode(file.id)}"
+        } else {
+            "$base/api/open/${file.id}"
+        }
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             connectTimeout = 4000
             readTimeout = 20000
             requestMethod = "GET"
@@ -206,20 +241,25 @@ object CompanionSync {
     }
 
     /**
-     * Two-way reading position & favorite sync between Android RecentDocsStore and ZPDF Desktop.
+     * Two-way reading position, favorites & bookmarks sync between Android and ZPDF Desktop.
      * Returns the number of local documents updated from Desktop.
      */
     fun syncReadingProgress(context: Context, serverUrl: String): Int {
         val (base, token) = parseBaseAndToken(serverUrl)
         val localDocs = RecentDocsStore.list(context)
+        val bmPrefs = context.getSharedPreferences("zpdf_offline_bookmarks", Context.MODE_PRIVATE)
         val itemsArr = org.json.JSONArray()
         for (doc in localDocs) {
+            val bmRaw = bmPrefs.getStringSet(doc.uri, emptySet()) ?: emptySet()
+            val bmArr = org.json.JSONArray()
+            bmRaw.mapNotNull { it.toIntOrNull() }.sorted().forEach { bmArr.put(it) }
             itemsArr.put(
                 JSONObject()
                     .put("title", doc.title)
                     .put("page", doc.currentPage)
                     .put("total_pages", doc.totalPages)
                     .put("favorite", doc.favorite)
+                    .put("bookmarks", bmArr)
                     .put("updated_at", doc.lastOpenedMs)
             )
         }
@@ -250,11 +290,26 @@ object CompanionSync {
                 val remotePage = o.optInt("page", local.currentPage)
                 val remoteTotal = o.optInt("total_pages", local.totalPages)
                 val remoteUpdated = o.optLong("updated_at", 0L)
+                var changed = false
                 if (remoteUpdated > local.lastOpenedMs && remotePage != local.currentPage) {
                     posPrefs.edit().putInt(local.uri, remotePage).apply()
                     RecentDocsStore.updateProgress(context, local.uri, remotePage, maxOf(local.totalPages, remoteTotal))
-                    updatedCount++
+                    changed = true
                 }
+                val remoteBms = o.optJSONArray("bookmarks")
+                if (remoteBms != null && remoteBms.length() > 0) {
+                    val curSet = (bmPrefs.getStringSet(local.uri, emptySet()) ?: emptySet()).toMutableSet()
+                    val beforeSize = curSet.size
+                    for (j in 0 until remoteBms.length()) {
+                        val p = remoteBms.optInt(j, -1)
+                        if (p >= 0) curSet.add(p.toString())
+                    }
+                    if (curSet.size > beforeSize) {
+                        bmPrefs.edit().putStringSet(local.uri, curSet).apply()
+                        changed = true
+                    }
+                }
+                if (changed) updatedCount++
             }
             return updatedCount
         } finally {

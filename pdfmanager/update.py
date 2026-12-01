@@ -376,6 +376,83 @@ def install(python=None, notes=None, *, allow_downgrade=False):
     return version
 
 
+def select_standalone_asset(version, assets, platform_name=None):
+    """Choose the best standalone installer asset for the current OS from a release assets dict."""
+    plat = platform_name or sys.platform
+    if plat == "win32":
+        candidates = [f"ZPDF-{version}-windows-standalone.zip", f"ZPDF-{version}-windows.zip"]
+    elif plat == "darwin":
+        candidates = [f"ZPDF-{version}-macos.dmg", f"ZPDF-{version}-macos.zip"]
+    elif plat.startswith("linux"):
+        candidates = [f"zpdf_{version}_amd64.deb", f"ZPDF-{version}-linux.zip"]
+    else:
+        candidates = [f"ZPDF-{version}-windows-standalone.zip", f"ZPDF-{version}-linux.zip"]
+    for name in candidates:
+        if assets.get(name) and assets.get(name + ".sha256"):
+            return name
+    return None
+
+
+def download_standalone_release(dest_dir=None, platform_name=None):
+    """Download and cryptographically verify the latest standalone installer for this OS.
+
+    Returns ``{"version", "asset", "path", "sha256", "size_bytes", "verified": True}``.
+    """
+    import hashlib
+
+    from pdfmanager import policy, relsign
+
+    try:
+        policy.check_updates_allowed()
+    except policy.PolicyError as exc:
+        raise core.PdfManagerError(str(exc)) from None
+
+    progress.say("Finding the newest standalone release…")
+    with _open(_request(f"/repos/{_repo()}/releases/latest")) as res:
+        release = json.load(res)
+    version = str(release.get("tag_name") or "").lstrip("vV")
+    if not parse_version(version):
+        raise core.PdfManagerError("the newest release on GitHub has no version number")
+
+    assets = {a.get("name"): a.get("url") for a in release.get("assets") or ()}
+    chosen = select_standalone_asset(version, assets, platform_name=platform_name)
+    if not chosen:
+        raise core.PdfManagerError(f"no verified standalone installer found for {platform_name or sys.platform} in v{version}")
+
+    progress.say(f"Downloading {chosen}…")
+    progress.check()
+    with _open(_request(assets[chosen], accept="application/octet-stream")) as res:
+        data = res.read()
+    with _open(_request(assets[chosen + ".sha256"], accept="application/octet-stream")) as res:
+        sha_bytes = res.read()
+    sig_bytes = None
+    if assets.get(chosen + ".sig"):
+        with _open(_request(assets[chosen + ".sig"], accept="application/octet-stream")) as res:
+            sig_bytes = res.read()
+
+    progress.say("Verifying SHA-256 checksum…")
+    try:
+        relsign.verify_release(data, sha_bytes, sig_bytes, version=version)
+    except ValueError as exc:
+        raise core.PdfManagerError(str(exc)) from None
+
+    out_dir = Path(dest_dir) if dest_dir else (data_dir() / "updates")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = (out_dir / chosen).resolve()
+    if out_dir.resolve() not in out_path.parents:
+        raise core.PdfManagerError("unsafe update filename")
+    out_path.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    return {
+        "version": version,
+        "asset": chosen,
+        "path": str(out_path),
+        "sha256": digest,
+        "size_bytes": len(data),
+        "verified": True,
+    }
+
+
 def _pip_install(python, target):
     return subprocess.run(
         [python or sys.executable, "-I", "-m", "pip", "install", "--upgrade", "--disable-pip-version-check",

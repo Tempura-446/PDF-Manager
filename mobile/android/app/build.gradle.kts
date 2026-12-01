@@ -11,8 +11,8 @@ android {
         applicationId = "com.tempura446.zpdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2300
-        versionName = "2.3.0"
+        versionCode = 2400
+        versionName = "2.4.0"
     }
 
     signingConfigs {
@@ -73,6 +73,9 @@ dependencies {
 
     // Primary Neural Document Scanner (100% on-device ML Kit — shadow/finger removal, auto-snap, PDF export)
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
+
+    // 100% On-Device Offline OCR (ML Kit Text Recognition — instant searchable PDFs & copyable scan text)
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 
     // Built-in Zero-GMS Pro Document Scanner fallback (CameraX — auto edge detection, auto-snap, torch)
     val cameraXVersion = "1.4.0"

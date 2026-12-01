@@ -142,12 +142,29 @@ class OfflinePdfActivity : AppCompatActivity() {
             if (destUri == null) return@registerForActivityResult
             val strokes = inkOverlay.getAllStrokes()
             val stamps = inkOverlay.getAllTextStamps()
-            if (strokes.isEmpty() && stamps.isEmpty()) return@registerForActivityResult
+            val notes = inkOverlay.getAllStickyNotes()
+            val redactions = inkOverlay.getAllRedactions()
+            if (strokes.isEmpty() && stamps.isEmpty() && notes.isEmpty() && redactions.isEmpty()) {
+                return@registerForActivityResult
+            }
             val pw = currentPassword
-            Toast.makeText(this, "Saving annotated PDF…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                if (redactions.isNotEmpty()) "Applying permanent redactions & annotations…" else "Saving annotated PDF…",
+                Toast.LENGTH_SHORT
+            ).show()
             renderExecutor.execute {
                 try {
-                    val count = MobilePdfTools.burnInkAnnotations(this, srcUri, destUri, strokes, pw, stamps)
+                    val count = MobilePdfTools.burnInkAnnotations(
+                        this,
+                        srcUri,
+                        destUri,
+                        strokes,
+                        pw,
+                        stamps,
+                        notes,
+                        redactions,
+                    )
                     runOnUiThread {
                         inkOverlay.clearAll()
                         setAnnotateMode(false)
@@ -157,6 +174,32 @@ class OfflinePdfActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     runOnUiThread {
                         Toast.makeText(this, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+
+    private val exportPagePngLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { destUri ->
+            val srcUri = currentDocUri ?: return@registerForActivityResult
+            if (destUri == null) return@registerForActivityResult
+            val targetPage = pageIndex
+            Toast.makeText(this, "Exporting page ${targetPage + 1} as high-res PNG…", Toast.LENGTH_SHORT).show()
+            renderExecutor.execute {
+                try {
+                    val (w, h) = MobilePdfTools.exportPageAsImage(
+                        this,
+                        srcUri,
+                        targetPage,
+                        destUri,
+                        Bitmap.CompressFormat.PNG,
+                    )
+                    runOnUiThread {
+                        Toast.makeText(this, "Exported page ${targetPage + 1} (${w}x${h} PNG)!", Toast.LENGTH_LONG).show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "PNG export failed: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -438,6 +481,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             visibility = View.GONE
             pageRectProvider = { singlePageView.getDisplayedPageRect() }
             onRequestTextStamp = { nx, ny -> promptTextStamp(nx, ny) }
+            onRequestStickyNote = { nx, ny -> promptStickyNote(nx, ny) }
         }
         annotateBar = buildAnnotateBar()
         ttsBar = buildTtsBar()
@@ -863,6 +907,26 @@ class OfflinePdfActivity : AppCompatActivity() {
         })
         container.addView(actionsRow2)
 
+        val isPdfDoc = synchronized(docLock) { document?.formatBadge == "PDF" }
+        if (isPdfDoc) {
+            val actionsRowExport = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(8)) }
+            }
+            actionsRowExport.addView(sheetAction(R.drawable.ic_zpdf_tools, "Export Page PNG") {
+                sheet.dismiss()
+                exportPagePngLauncher.launch("ZPDF_Page_${pageIndex + 1}.png")
+            })
+            actionsRowExport.addView(sheetAction(R.drawable.ic_zpdf_text, "OCR Page Text") {
+                sheet.dismiss()
+                showPageTextSheet()
+            })
+            container.addView(actionsRowExport)
+        }
+
         val actionsRow3 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -932,15 +996,21 @@ class OfflinePdfActivity : AppCompatActivity() {
         lateinit var penBtn: TextView
         lateinit var hiBtn: TextView
         lateinit var textBtn: TextView
+        lateinit var noteBtn: TextView
+        lateinit var redactBtn: TextView
         lateinit var signBtn: TextView
         fun refreshModePills() {
             val isSig = inkOverlay.pendingSignature != null
-            val isText = !isSig && inkOverlay.textStampMode
-            val isHi = !isSig && !isText && inkOverlay.activeHighlighter
-            val isPen = !isSig && !isText && !isHi
+            val isRedact = !isSig && inkOverlay.redactMode
+            val isNote = !isSig && !isRedact && inkOverlay.stickyNoteMode
+            val isText = !isSig && !isRedact && !isNote && inkOverlay.textStampMode
+            val isHi = !isSig && !isRedact && !isNote && !isText && inkOverlay.activeHighlighter
+            val isPen = !isSig && !isRedact && !isNote && !isText && !isHi
             penBtn.background = UiTokens.rippleBg(this, if (isPen) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_ELEVATED, 10)
             hiBtn.background = UiTokens.rippleBg(this, if (isHi) "#D97706" else UiTokens.SURFACE_ELEVATED, 10)
             textBtn.background = UiTokens.rippleBg(this, if (isText) UiTokens.ACCENT_BLUE else UiTokens.SURFACE_ELEVATED, 10)
+            noteBtn.background = UiTokens.rippleBg(this, if (isNote) "#CA8A04" else UiTokens.SURFACE_ELEVATED, 10)
+            redactBtn.background = UiTokens.rippleBg(this, if (isRedact) "#DC2626" else UiTokens.SURFACE_ELEVATED, 10)
             signBtn.background = UiTokens.rippleBg(this, if (isSig) UiTokens.ACCENT_GREEN else UiTokens.SURFACE_ELEVATED, 10)
         }
         inkOverlay.onSignatureStamped = {
@@ -950,6 +1020,8 @@ class OfflinePdfActivity : AppCompatActivity() {
         penBtn = makeMiniPill("Pen") {
             inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = false
+            inkOverlay.stickyNoteMode = false
+            inkOverlay.redactMode = false
             inkOverlay.activeHighlighter = false
             inkOverlay.activeColor = Color.parseColor("#EF4444")
             refreshModePills()
@@ -957,6 +1029,8 @@ class OfflinePdfActivity : AppCompatActivity() {
         hiBtn = makeMiniPill("Highlight") {
             inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = false
+            inkOverlay.stickyNoteMode = false
+            inkOverlay.redactMode = false
             inkOverlay.activeHighlighter = true
             inkOverlay.activeColor = Color.parseColor("#FACC15")
             refreshModePills()
@@ -964,14 +1038,36 @@ class OfflinePdfActivity : AppCompatActivity() {
         textBtn = makeMiniPill("Text") {
             inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = true
+            inkOverlay.stickyNoteMode = false
+            inkOverlay.redactMode = false
             inkOverlay.activeHighlighter = false
             inkOverlay.activeColor = Color.parseColor("#111827")
             refreshModePills()
             Toast.makeText(this, "Tap anywhere on the page to place typed text or today's date.", Toast.LENGTH_SHORT).show()
         }
+        noteBtn = makeMiniPill("Note") {
+            inkOverlay.pendingSignature = null
+            inkOverlay.textStampMode = false
+            inkOverlay.stickyNoteMode = true
+            inkOverlay.redactMode = false
+            inkOverlay.activeHighlighter = false
+            refreshModePills()
+            Toast.makeText(this, "Tap anywhere on the page to pin a PDF Sticky Note.", Toast.LENGTH_SHORT).show()
+        }
+        redactBtn = makeMiniPill("Redact") {
+            inkOverlay.pendingSignature = null
+            inkOverlay.textStampMode = false
+            inkOverlay.stickyNoteMode = false
+            inkOverlay.redactMode = true
+            inkOverlay.activeHighlighter = false
+            refreshModePills()
+            Toast.makeText(this, "Drag a box over sensitive content to permanently redact on Save.", Toast.LENGTH_LONG).show()
+        }
         signBtn = makeMiniPill("Sign") {
             showSignatureLibrarySheet { sig ->
                 inkOverlay.textStampMode = false
+                inkOverlay.stickyNoteMode = false
+                inkOverlay.redactMode = false
                 inkOverlay.activeHighlighter = false
                 inkOverlay.activeColor = Color.parseColor("#111827")
                 inkOverlay.pendingSignature = sig
@@ -983,6 +1079,8 @@ class OfflinePdfActivity : AppCompatActivity() {
         row1.addView(penBtn)
         row1.addView(hiBtn)
         row1.addView(textBtn)
+        row1.addView(noteBtn)
+        row1.addView(redactBtn)
         row1.addView(signBtn)
 
         val colors = listOf(
@@ -1059,6 +1157,25 @@ class OfflinePdfActivity : AppCompatActivity() {
             }
             .setNeutralButton("Today ($today)") { _, _ ->
                 inkOverlay.addTextStamp(nx, ny, today)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun promptStickyNote(nx: Float, ny: Float) {
+        val input = EditText(this).apply {
+            hint = "Enter sticky note comment…"
+            minLines = 2
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Pin PDF Sticky Note")
+            .setMessage("Saved as a standard PDF comment annotation (PDAnnotationText):")
+            .setView(input)
+            .setPositiveButton("Pin Note") { _, _ ->
+                val txt = input.text.toString().trim()
+                if (txt.isNotEmpty()) {
+                    inkOverlay.addStickyNote(nx, ny, txt)
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -1770,16 +1887,40 @@ class OfflinePdfActivity : AppCompatActivity() {
         sheet.show()
 
         renderExecutor.execute {
-            val txt = try {
+            var txt = try {
                 doc.extractPageText(curPage)
             } catch (_: Exception) {
                 ""
             }
+            var usedOcr = false
+            if (txt.isBlank()) {
+                runOnUiThread {
+                    if (sheet.isShowing) {
+                        textView.text = "No embedded text — running on-device OCR (100% offline)…"
+                    }
+                }
+                try {
+                    val bmp = synchronized(docLock) {
+                        doc.renderPage(curPage, 1600, false, 0)
+                    }
+                    if (bmp != null) {
+                        try {
+                            txt = OfflineOcrEngine.recognizeBitmap(bmp).fullText
+                            if (txt.isNotBlank()) usedOcr = true
+                        } finally {
+                            bmp.recycle()
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
             runOnUiThread {
                 if (!sheet.isShowing) return@runOnUiThread
                 extracted = txt
-                textView.text = txt.ifBlank {
-                    "(No embedded text found on this page — it may be a scanned image.)"
+                textView.text = when {
+                    txt.isNotBlank() && usedOcr -> "[On-Device OCR]\n\n$txt"
+                    txt.isNotBlank() -> txt
+                    else -> "(No text detected on this page.)"
                 }
             }
         }
