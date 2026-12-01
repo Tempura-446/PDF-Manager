@@ -4,6 +4,17 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.5.0
+
+ZPDF Android Native QR Code Pairing & Unlimited Multi-Computer Companion Support:
+
+- **Native In-App QR Code Pairing Scanner (`QrPairScannerActivity.kt`, `build.gradle.kts`, `proguard-rules.pro`, `AndroidManifest.xml`, `gui.py`).**
+  - Added a full-screen CameraX + on-device Google ML Kit Barcode/QR scanner (`com.google.mlkit:barcode-scanning:17.3.0`) launched right from **Desktop Companion Hub → Scan QR Code** (with flashlight toggle and glowing QR reticle).
+  - Desktop `/api/companion/qr` and `/api/companion/info` now embed the computer's hostname (`&name=...`) so scanning the QR code in **ZPDF Desktop → Connect Phone** automatically names and pairs the computer in under a second.
+- **Unlimited Multi-Computer Pairing & 1-Tap Switching (`PairedComputersStore.kt`, `MainActivity.kt`).**
+  - Replaced single-PC pairing with a persistent multi-computer registry (`PairedComputersStore`) supporting **unlimited paired Desktop PCs** (Work PC, Home Desktop, MacBook, Linux Workstation) with automatic migration from previous single-PC setups.
+  - Added a **Paired Computers** switcher inside the Desktop Companion Hub to switch the active PC in one tap, rename any computer, or remove individual PCs without affecting the rest.
+
 ## 2.4.0
 
 ZPDF v2.4.0 Mega-Release — Desktop ↔ Android Live AirDrop Sync, Android On-Device ML Kit OCR & PDF Sticky Notes, Mobile Permanent Redaction / Watermark / PNG Export, and Desktop Standalone Auto-Updater + Instant Trigram Search:

@@ -1,0 +1,247 @@
+// Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
+package com.tempura446.zpdf
+
+import android.content.Context
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLDecoder
+import java.util.UUID
+
+data class PairedComputer(
+    val id: String,
+    val name: String,
+    val url: String,
+    val lastConnectedMs: Long,
+) {
+    val displayHost: String
+        get() = CompanionSync.parseBaseAndToken(url).first
+            .removePrefix("http://")
+            .removePrefix("https://")
+}
+
+/**
+ * Multi-computer LAN pairing registry for ZPDF Android.
+ *
+ * Allows pairing an unlimited number of ZPDF Desktop computers (Home PC, Work Laptop, Mac, Linux),
+ * switching the active target PC in one tap, renaming, and forgetting individual PCs.
+ * Automatically migrates legacy single-PC `server_url` preferences on first read.
+ */
+object PairedComputersStore {
+    private const val KEY_COMPUTERS_JSON = "paired_computers_json_v1"
+    private const val KEY_ACTIVE_ID = "paired_active_computer_id_v1"
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(MainActivity.COMPANION_PREFS_NAME, Context.MODE_PRIVATE)
+
+    /**
+     * Parse any ZPDF Desktop QR code or pairing link into `(normalizedUrl, suggestedName)`:
+     * - `http://192.168.1.10:8765/mobile-drop#token=abc&name=Work-PC`
+     * - `http://192.168.1.10:8765/#token=abc`
+     * - `zpdf://pair?url=http://192.168.1.10:8765/#token=abc&name=MacBook`
+     */
+    fun parsePairingPayload(raw: String): Pair<String, String>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+
+        var targetUrl = trimmed
+        var extractedName = ""
+
+        if (trimmed.startsWith("zpdf://", ignoreCase = true)) {
+            val uri = try { Uri.parse(trimmed) } catch (_: Exception) { null } ?: return null
+            val u = uri.getQueryParameter("url")?.trim().orEmpty()
+            if (u.isEmpty()) return null
+            targetUrl = u
+            extractedName = uri.getQueryParameter("name")?.trim().orEmpty()
+        }
+
+        if (!targetUrl.startsWith("http://", ignoreCase = true) &&
+            !targetUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+
+        val hashIdx = targetUrl.indexOf('#')
+        val beforeHash = if (hashIdx >= 0) targetUrl.substring(0, hashIdx) else targetUrl
+        val frag = if (hashIdx >= 0) targetUrl.substring(hashIdx + 1) else ""
+
+        var token = ""
+        if (frag.isNotEmpty()) {
+            for (part in frag.split("&")) {
+                when {
+                    part.startsWith("token=") -> token = part.removePrefix("token=").trim()
+                    part.startsWith("name=") && extractedName.isEmpty() -> {
+                        val enc = part.removePrefix("name=").trim()
+                        extractedName = try {
+                            URLDecoder.decode(enc, "UTF-8").trim()
+                        } catch (_: Exception) {
+                            enc
+                        }
+                    }
+                }
+            }
+        }
+
+        // Normalize `/mobile-drop` to root `/` so API calls & Web Companion both work cleanly
+        val cleanBase = beforeHash
+            .removeSuffix("/")
+            .removeSuffix("/mobile-drop")
+            .trimEnd('/')
+        if (cleanBase.isEmpty()) return null
+
+        val normalizedUrl = if (token.isNotEmpty()) "$cleanBase/#token=$token" else "$cleanBase/"
+        val fallbackName = cleanBase.removePrefix("http://").removePrefix("https://")
+        val finalName = extractedName.ifBlank { fallbackName }
+        return Pair(normalizedUrl, finalName)
+    }
+
+    private fun loadRaw(context: Context): MutableList<PairedComputer> {
+        val p = prefs(context)
+        val raw = p.getString(KEY_COMPUTERS_JSON, null)
+        val list = ArrayList<PairedComputer>()
+        if (!raw.isNullOrBlank()) {
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").ifBlank { UUID.randomUUID().toString() }
+                    val url = o.optString("url", "").trim()
+                    val name = o.optString("name", "").trim()
+                    val last = o.optLong("last_connected_ms", 0L)
+                    if (url.isNotEmpty()) {
+                        list.add(
+                            PairedComputer(
+                                id = id,
+                                name = name.ifBlank {
+                                    CompanionSync.parseBaseAndToken(url).first
+                                        .removePrefix("http://")
+                                        .removePrefix("https://")
+                                },
+                                url = url,
+                                lastConnectedMs = last,
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // One-time migration from legacy single server_url preference
+        if (list.isEmpty()) {
+            val legacy = p.getString("server_url", null)?.trim()
+            if (!legacy.isNullOrBlank() && legacy != "http://10.0.2.2:8765/") {
+                val parsed = parsePairingPayload(legacy)
+                val normUrl = parsed?.first ?: legacy
+                val normName = parsed?.second ?: CompanionSync.parseBaseAndToken(legacy).first
+                val migrated = PairedComputer(
+                    id = UUID.randomUUID().toString(),
+                    name = normName,
+                    url = normUrl,
+                    lastConnectedMs = System.currentTimeMillis(),
+                )
+                list.add(migrated)
+                saveRaw(context, list, migrated.id)
+            }
+        }
+        return list
+    }
+
+    private fun saveRaw(context: Context, list: List<PairedComputer>, activeId: String?) {
+        val arr = JSONArray()
+        for (c in list) {
+            arr.put(
+                JSONObject()
+                    .put("id", c.id)
+                    .put("name", c.name)
+                    .put("url", c.url)
+                    .put("last_connected_ms", c.lastConnectedMs)
+            )
+        }
+        val activeObj = list.firstOrNull { it.id == activeId } ?: list.firstOrNull()
+        val ed = prefs(context).edit()
+            .putString(KEY_COMPUTERS_JSON, arr.toString())
+        if (activeObj != null) {
+            ed.putString(KEY_ACTIVE_ID, activeObj.id)
+            ed.putString("server_url", activeObj.url)
+        } else {
+            ed.remove(KEY_ACTIVE_ID)
+            ed.remove("server_url")
+        }
+        ed.apply()
+    }
+
+    fun list(context: Context): List<PairedComputer> =
+        loadRaw(context).sortedByDescending { it.lastConnectedMs }
+
+    fun getActive(context: Context): PairedComputer? {
+        val all = loadRaw(context)
+        if (all.isEmpty()) return null
+        val activeId = prefs(context).getString(KEY_ACTIVE_ID, null)
+        return all.firstOrNull { it.id == activeId } ?: all.maxByOrNull { it.lastConnectedMs }
+    }
+
+    /**
+     * Add a new computer or update an existing one matching the same `host:port` (keeps unlimited PCs).
+     * Automatically sets it as the active computer.
+     */
+    fun upsert(context: Context, rawUrl: String, customName: String? = null): PairedComputer {
+        val parsed = parsePairingPayload(rawUrl)
+        val normUrl = parsed?.first ?: rawUrl.trim()
+        val suggestedName = customName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: parsed?.second
+            ?: CompanionSync.parseBaseAndToken(normUrl).first.removePrefix("http://").removePrefix("https://")
+        val targetBase = CompanionSync.parseBaseAndToken(normUrl).first.lowercase()
+
+        val all = loadRaw(context)
+        val now = System.currentTimeMillis()
+        val idx = all.indexOfFirst {
+            CompanionSync.parseBaseAndToken(it.url).first.lowercase() == targetBase
+        }
+        val saved = if (idx >= 0) {
+            val prev = all[idx]
+            val keepName = if (!customName.isNullOrBlank()) customName.trim()
+            else if (prev.name.isNotBlank() && prev.name != prev.displayHost) prev.name
+            else suggestedName
+            prev.copy(name = keepName, url = normUrl, lastConnectedMs = now).also { all[idx] = it }
+        } else {
+            PairedComputer(
+                id = UUID.randomUUID().toString(),
+                name = suggestedName,
+                url = normUrl,
+                lastConnectedMs = now,
+            ).also { all.add(it) }
+        }
+        saveRaw(context, all, saved.id)
+        return saved
+    }
+
+    fun setActive(context: Context, id: String): PairedComputer? {
+        val all = loadRaw(context)
+        val idx = all.indexOfFirst { it.id == id }
+        if (idx < 0) return null
+        val updated = all[idx].copy(lastConnectedMs = System.currentTimeMillis())
+        all[idx] = updated
+        saveRaw(context, all, updated.id)
+        return updated
+    }
+
+    fun rename(context: Context, id: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        val all = loadRaw(context)
+        val idx = all.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        all[idx] = all[idx].copy(name = clean)
+        val activeId = prefs(context).getString(KEY_ACTIVE_ID, null)
+        saveRaw(context, all, activeId)
+    }
+
+    fun remove(context: Context, id: String) {
+        val all = loadRaw(context)
+        all.removeAll { it.id == id }
+        val activeId = prefs(context).getString(KEY_ACTIVE_ID, null)
+        val nextActive = if (activeId == id) all.maxByOrNull { it.lastConnectedMs }?.id else activeId
+        saveRaw(context, all, nextActive)
+    }
+}

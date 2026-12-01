@@ -212,3 +212,17 @@ def test_android_v240_ocr_annotations_redaction_watermark_and_airdrop():
     assert "pickOcrPdfLauncher" in main_kt
     assert "pickWatermarkPdfLauncher" in main_kt
     assert "exportPagePngLauncher" in offline_kt
+
+    # v2.5.0 Native QR Code Pairing + Unlimited Multi-Computer Support
+    manifest = (root / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    qr_act_kt = (src / "QrPairScannerActivity.kt").read_text(encoding="utf-8")
+    store_kt = (src / "PairedComputersStore.kt").read_text(encoding="utf-8")
+    assert "com.google.mlkit:barcode-scanning:17.3.0" in gradle_kts
+    assert "com.google.mlkit.vision.barcode.**" in proguard
+    assert "QrPairScannerActivity" in manifest
+    assert "BarcodeScanning.getClient" in qr_act_kt
+    assert "parsePairingPayload" in store_kt
+    assert "PairedComputersStore.upsert" in main_kt
+    assert "Scan QR Code" in main_kt
+    assert "PAIRED COMPUTERS" in main_kt
+

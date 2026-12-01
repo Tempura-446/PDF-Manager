@@ -11,8 +11,8 @@ android {
         applicationId = "com.tempura446.zpdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2400
-        versionName = "2.4.0"
+        versionCode = 2500
+        versionName = "2.5.0"
     }
 
     signingConfigs {
@@ -76,6 +76,9 @@ dependencies {
 
     // 100% On-Device Offline OCR (ML Kit Text Recognition — instant searchable PDFs & copyable scan text)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // 100% On-Device QR Code Pairing Scanner (multi-computer instant LAN pairing)
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
 
     // Built-in Zero-GMS Pro Document Scanner fallback (CameraX — auto edge detection, auto-snap, torch)
     val cameraXVersion = "1.4.0"
