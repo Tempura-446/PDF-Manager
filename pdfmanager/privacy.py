@@ -59,6 +59,9 @@ ONLINE = [
     {"what": "Vision-LLM OCR & visual page translation",
      "when": "only when you explicitly run Vision-LLM OCR/translation using your configured local or BYOK endpoint",
      "sends": "the rendered image of the selected page to the endpoint you configured (defaults to localhost)"},
+    {"what": "Local Wi-Fi Companion discovery (Android app pairing)",
+     "when": "only when you explicitly start ZPDF Desktop in LAN Companion mode (lan=True)",
+     "sends": "nothing beyond your local Wi-Fi: replies to local UDP discovery probes with hostname, LAN IP, port, and version (never your session token)"},
 ]
 
 _lock = threading.Lock()
