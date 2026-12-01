@@ -204,9 +204,10 @@ object UpdateChecker {
                     out.flush()
                 }
             }
-            if (partFile.length() < 100_000L) {
+            val actualLen = partFile.length()
+            if (actualLen < 100_000L) {
                 partFile.delete()
-                throw IllegalStateException("Downloaded APK is unexpectedly small (${partFile.length()} bytes)")
+                throw IllegalStateException("Downloaded APK is unexpectedly small ($actualLen bytes)")
             }
             if (finalFile.exists()) finalFile.delete()
             if (!partFile.renameTo(finalFile)) {

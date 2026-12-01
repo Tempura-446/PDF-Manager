@@ -99,11 +99,14 @@ object OfflineOcrEngine {
                 FileOutputStream(tmpIn).use { out -> input.copyTo(out, 65536) }
             } ?: throw IllegalStateException("Cannot read input PDF")
 
-            val pfd = ParcelFileDescriptor.open(tmpIn, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(pfd)
+            var pfd: ParcelFileDescriptor? = null
+            var renderer: PdfRenderer? = null
             var totalLines = 0
-            val pageCount = renderer.pageCount
+            var pageCount = 0
             try {
+                pfd = ParcelFileDescriptor.open(tmpIn, ParcelFileDescriptor.MODE_READ_ONLY)
+                renderer = PdfRenderer(pfd)
+                pageCount = renderer.pageCount
                 PDDocument().use { outDoc ->
                     for (i in 0 until pageCount) {
                         onProgress?.invoke(i + 1, pageCount)
@@ -168,8 +171,8 @@ object OfflineOcrEngine {
                     outDoc.save(tmpOut)
                 }
             } finally {
-                try { renderer.close() } catch (_: Exception) {}
-                try { pfd.close() } catch (_: Exception) {}
+                try { renderer?.close() } catch (_: Exception) {}
+                try { pfd?.close() } catch (_: Exception) {}
             }
 
             context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->

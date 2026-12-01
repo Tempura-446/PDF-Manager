@@ -4,6 +4,22 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.5.1
+
+Full-Codebase Bug-Squash & Reliability Hardening (20+ Desktop & Android Fixes):
+
+- **Desktop Backend & Companion Fixes (`reader_routes.py`, `common.py`, `gui.py`, `fast_search.py`, `bookshelf.py`, `update.py`, `mobile-drop.html`).**
+  - Fixed `NameError` (`_disposition` → `_download_headers`) in `GET /api/companion/library/download` so Android pulls Desktop Bookshelf books cleanly.
+  - Fixed `NameError` (missing `io`/`re`/`zipfile` imports) in multi-chapter `_translate_manga_batch` and `_LOG` → `_log` in `gui.py` LAN beacon startup.
+  - Added `.html` to `STATIC_TYPES` in `common.py` so `GET /mobile-drop` renders in mobile browsers instead of downloading as binary, and enabled `/api/events` whenever `lan_enabled=True` so beamed phone scans auto-open + toast in browser/app-window modes too.
+  - Fixed two-way Bookshelf reading progress sync in both `GET` and `POST /api/companion/sync` to read nested `progress.updated_at`/`page`/`total` fields and blend Desktop progress before returning merged items.
+  - Added `core.PDFIUM_LOCK` guards in `fast_search.py` and `bookshelf.py` convertible cover rendering, per-thread unique `.part` thumbnail filenames, `cache_key_path` for non-PDF fast search caching, downgrade protection in `update.download_standalone_release()`, and `X-Pdfm-Filename` support in `mobile-drop.html`.
+- **Android Companion, Scanner, Reader & Lifecycle Fixes (`CompanionSync.kt`, `PairedComputersStore.kt`, `MainActivity.kt`, `OfflinePdfActivity.kt`, `CameraScannerActivity.kt`, `QrPairScannerActivity.kt`, `OfflineOcrEngine.kt`, `MobilePdfTools.kt`, `UpdateChecker.kt`).**
+  - Fixed open-tab pull URL (`/api/open/<id>` → `/api/file/<id>`) and upgraded `sendFileToDesktop()` to 64 KB chunked UTF-8 streaming (prevents OOM on large PDFs and preserves non-ASCII filenames).
+  - Fixed reader **Send to Desktop** to read active PC from `PairedComputersStore.getActive()`, preserved outer fragments on unencoded `zpdf://pair?url=...` URIs, and stopped removed legacy PCs from resurrecting.
+  - Wrapped the reader annotation toolbar in a `HorizontalScrollView` so **Sign** and all 5 ink colors are reachable on portrait phones, and auto-reset reader rotation/auto-crop when entering annotate mode for accurate ink alignment.
+  - Fixed `CameraScannerActivity` recycled-bitmap & duplicate-page races (`commitInFlight`, `currentPageCommitted`, immutable bitmap snapshot, `@Volatile` fields), `OfflinePdfActivity` TTS init destroy race, `QrPairScannerActivity` `ImageProxy` / ML Kit teardown races, `MainActivity` `WebView` destroy cleanup, `ParcelFileDescriptor` leaks in `OfflineOcrEngine` & `MobilePdfTools`, and `UpdateChecker` error-size logging.
+
 ## 2.5.0
 
 ZPDF Android Native QR Code Pairing & Unlimited Multi-Computer Companion Support:

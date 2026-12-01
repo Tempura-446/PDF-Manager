@@ -393,7 +393,7 @@ def select_standalone_asset(version, assets, platform_name=None):
     return None
 
 
-def download_standalone_release(dest_dir=None, platform_name=None):
+def download_standalone_release(dest_dir=None, platform_name=None, *, allow_downgrade=False):
     """Download and cryptographically verify the latest standalone installer for this OS.
 
     Returns ``{"version", "asset", "path", "sha256", "size_bytes", "verified": True}``.
@@ -413,6 +413,10 @@ def download_standalone_release(dest_dir=None, platform_name=None):
     version = str(release.get("tag_name") or "").lstrip("vV")
     if not parse_version(version):
         raise core.PdfManagerError("the newest release on GitHub has no version number")
+    if not allow_downgrade and parse_version(version) < parse_version(__version__):
+        raise core.PdfManagerError(
+            f"refusing to downgrade from {__version__} to older version {version}"
+        )
 
     assets = {a.get("name"): a.get("url") for a in release.get("assets") or ()}
     chosen = select_standalone_asset(version, assets, platform_name=platform_name)

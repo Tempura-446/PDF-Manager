@@ -33,6 +33,7 @@ MARKUPS_IN_HEADER = 16000   # characters of markups sent along with a change (mo
 
 _STATIC_CACHE = {}  # static path -> (bytes, ETag)
 STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
     ".mjs": "text/javascript", ".js": "text/javascript", ".css": "text/css",
     ".svg": "image/svg+xml", ".gif": "image/gif", ".png": "image/png",
     ".wasm": "application/wasm", ".json": "application/json",
@@ -941,8 +942,8 @@ class HandlerBase(BaseHTTPRequestHandler):
         except ValueError:
             after = 0
         mode = type(self).instance_mode
-        if mode is not None and mode != "desktop":
-            # Only the app's own window gets events; other kinds open a new
+        if mode is not None and mode != "desktop" and not getattr(self, "lan_enabled", False):
+            # Only the app's own window (or LAN companion mode) gets events; other kinds open a new
             # window instead. Answer at once so the page stops asking (a
             # browser allows few connections per site).
             return self._send(HTTPStatus.OK, {"events": [], "last": after, "none": True})

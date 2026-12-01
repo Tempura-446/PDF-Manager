@@ -902,9 +902,12 @@ class MainActivity : AppCompatActivity() {
     private fun savedServerUrl(): String? {
         val active = PairedComputersStore.getActive(this)?.url?.trim()
         if (!active.isNullOrBlank() && active != LEGACY_EMULATOR_URL) return active
-        val legacy = getPreferences(Context.MODE_PRIVATE).getString(KEY_SERVER_URL, null)?.trim()
+        val legacyPrefs = getPreferences(Context.MODE_PRIVATE)
+        val legacy = legacyPrefs.getString(KEY_SERVER_URL, null)?.trim()
         if (!legacy.isNullOrBlank() && legacy != LEGACY_EMULATOR_URL) {
-            return PairedComputersStore.upsert(this, legacy).url
+            val migrated = PairedComputersStore.upsert(this, legacy).url
+            legacyPrefs.edit().remove(KEY_SERVER_URL).apply()
+            return migrated
         }
         return null
     }
@@ -2418,6 +2421,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (::webView.isInitialized) {
+            try {
+                webView.removeJavascriptInterface("ZpdfAndroid")
+                webView.stopLoading()
+                webView.destroy()
+            } catch (_: Exception) {
+            }
+        }
         bgExecutor.shutdown()
     }
 

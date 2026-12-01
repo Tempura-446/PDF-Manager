@@ -174,7 +174,7 @@ object CompanionSync {
         val endpoint = if (file.source == "library") {
             "$base/api/companion/library/download?id=${android.net.Uri.encode(file.id)}"
         } else {
-            "$base/api/open/${file.id}"
+            "$base/api/file/${android.net.Uri.encode(file.id)}"
         }
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             connectTimeout = 4000
@@ -202,34 +202,42 @@ object CompanionSync {
 
     /**
      * Beam a local Android file (PDF, scan, annotated doc, CBZ, etc.) straight to ZPDF Desktop,
-     * where it opens automatically in a new Desktop tab.
+     * where it opens automatically in a new Desktop tab. Streams in 64 KB chunks to prevent OOM.
      */
     fun sendFileToDesktop(context: Context, serverUrl: String, uri: Uri): String {
         val (base, token) = parseBaseAndToken(serverUrl)
         val name = DocumentOpener.queryDisplayName(context, uri)
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("Cannot read local file")
+        val safeFilename = name.replace(Regex("[\r\n\"\\\\]"), "_").ifBlank { "document.pdf" }
 
         val boundary = "----ZpdfBoundary${UUID.randomUUID().toString().replace("-", "")}"
+        val headerBytes = buildString {
+            append("--$boundary\r\n")
+            append("Content-Disposition: form-data; name=\"mode\"\r\n\r\nopen\r\n")
+            append("--$boundary\r\n")
+            append("Content-Disposition: form-data; name=\"file\"; filename=\"$safeFilename\"\r\n")
+            append("Content-Type: application/octet-stream\r\n\r\n")
+        }.toByteArray(Charsets.UTF_8)
+        val footerBytes = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+
         val conn = (URL("$base/api/companion/drop").openConnection() as HttpURLConnection).apply {
             connectTimeout = 4000
-            readTimeout = 20000
+            readTimeout = 30000
             requestMethod = "POST"
             doOutput = true
+            setChunkedStreamingMode(65536)
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             if (token.isNotEmpty()) setRequestProperty("X-Pdfm-Token", token)
         }
         try {
-            DataOutputStream(conn.outputStream).use { out ->
-                out.writeBytes("--$boundary\r\n")
-                out.writeBytes("Content-Disposition: form-data; name=\"mode\"\r\n\r\nopen\r\n")
-                out.writeBytes("--$boundary\r\n")
-                val safeFilename = name.replace("\"", "_")
-                out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$safeFilename\"\r\n")
-                out.writeBytes("Content-Type: application/octet-stream\r\n\r\n")
-                out.write(bytes)
-                out.writeBytes("\r\n--$boundary--\r\n")
-                out.flush()
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Cannot read local file")
+            input.use { src ->
+                conn.outputStream.use { out ->
+                    out.write(headerBytes)
+                    src.copyTo(out, bufferSize = 65536)
+                    out.write(footerBytes)
+                    out.flush()
+                }
             }
             if (conn.responseCode !in 200..299) {
                 throw IllegalStateException("Desktop rejected file (HTTP ${conn.responseCode})")

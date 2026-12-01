@@ -200,15 +200,17 @@
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
+      const hdrName = res.headers.get("X-Pdfm-Filename");
+      const dlName = (hdrName && hdrName.trim()) || file.name || "document.pdf";
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = file.name || "document.pdf";
+      a.download = dlName;
       document.body.append(a);
       a.click();
       a.remove();
       setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 15000);
-      setStatus(`Downloaded “${file.name}”.`, "ok");
+      setStatus(`Downloaded “${dlName}”.`, "ok");
     } catch (err) {
       setStatus(`Download failed: ${err?.message || err}`, "err");
     }

@@ -702,6 +702,10 @@ class ReaderRoutesMixin:
                     HTTPStatus.OK, raw_out, mime,
                     {"X-Pdfm-Filename": urllib.parse.quote(outs[0].name)},
                 )
+            import io
+            import re
+            import zipfile
+
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 for p in outs:
@@ -919,30 +923,23 @@ class ReaderRoutesMixin:
             HTTPStatus.OK,
             raw,
             ctype,
-            {"Content-Disposition": _disposition(book_path.name)},
+            _download_headers(book_path.name),
         )
 
-    def _companion_sync_get(self):
-        """Return synced reading progress, favorites & bookmarks for two-way Desktop <-> Android LAN sync."""
-        from pdfmanager import appdata, bookshelf
+    @staticmethod
+    def _blend_desktop_bookshelf_progress(items: dict):
+        """Blend newer Desktop Bookshelf reading progress into companion sync map."""
+        from pdfmanager import bookshelf
 
-        sync_file = appdata.data_dir() / "companion_sync.json"
-        items: dict = {}
-        if sync_file.is_file():
-            try:
-                data = json.loads(sync_file.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    items = data
-            except Exception:
-                items = {}
-        # Also blend in Desktop Bookshelf recent reading progress if newer
         try:
-            for prog in bookshelf.list_recent_progress(limit=40):
-                name = str(prog.get("name") or "").strip()
-                if not name:
+            for entry in bookshelf.list_recent_progress(limit=40):
+                name = str(entry.get("name") or "").strip()
+                prog = entry.get("progress") if isinstance(entry.get("progress"), dict) else entry
+                if not name or not isinstance(prog, dict):
                     continue
                 key = name.lower()
-                updated_ms = int(float(prog.get("updated") or 0) * 1000)
+                raw_ts = prog.get("updated_at") if prog.get("updated_at") is not None else prog.get("updated")
+                updated_ms = int(float(raw_ts or 0) * 1000)
                 prev = items.get(key)
                 if prev is None or updated_ms > int(prev.get("updated_at") or 0):
                     items[key] = {
@@ -955,6 +952,21 @@ class ReaderRoutesMixin:
                     }
         except (OSError, ValueError, RuntimeError):
             items = items
+
+    def _companion_sync_get(self):
+        """Return synced reading progress, favorites & bookmarks for two-way Desktop <-> Android LAN sync."""
+        from pdfmanager import appdata
+
+        sync_file = appdata.data_dir() / "companion_sync.json"
+        items: dict = {}
+        if sync_file.is_file():
+            try:
+                data = json.loads(sync_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    items = data
+            except Exception:
+                items = {}
+        self._blend_desktop_bookshelf_progress(items)
         return self._send(HTTPStatus.OK, {"items": list(items.values())})
 
     def _companion_sync_post(self, body):
@@ -978,6 +990,8 @@ class ReaderRoutesMixin:
                     existing = raw
             except Exception:
                 existing = {}
+        # Blend latest Desktop Bookshelf progress BEFORE merging incoming Android updates
+        self._blend_desktop_bookshelf_progress(existing)
 
         # Index Desktop Bookshelf books by filename so phone progress updates Desktop Continue Reading
         shelf_by_name: dict = {}
@@ -1051,6 +1065,7 @@ class ReaderRoutesMixin:
                 query,
                 password=password,
                 case_sensitive=case_sensitive,
+                cache_key_path=opened_path,
             )
         return self._send(HTTPStatus.OK, res)
 
