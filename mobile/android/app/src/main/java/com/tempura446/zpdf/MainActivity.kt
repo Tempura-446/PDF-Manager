@@ -10,8 +10,10 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -72,6 +74,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var emptyStateCard: LinearLayout
     private lateinit var openFab: TextView
     private var latestUpdateInfo: UpdateInfo? = null
+    private var pendingInstallApk: File? = null
+    @Volatile
+    private var isDownloadingUpdate: Boolean = false
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -88,6 +93,23 @@ class MainActivity : AppCompatActivity() {
     private var activeFilter: String = FILTER_ALL
     private var searchQuery: String = ""
     private var shelfAdapter: BookshelfAdapter? = null
+
+    private val unknownSourcesLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val apk = pendingInstallApk
+            if (apk != null && apk.isFile) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                    pendingInstallApk = null
+                    launchApkInstaller(apk)
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Enable 'Install unknown apps' for ZPDF to install updates in-app.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
 
     private val openDocLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1444,11 +1466,12 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
         })
-        textCol.addView(TextView(this).apply {
-            text = "Installed v${info.currentVersion} · Tap to download APK"
+        val subText = TextView(this).apply {
+            text = "Installed v${info.currentVersion} · Tap to install update"
             textSize = 12f
             setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-        })
+        }
+        textCol.addView(subText)
         val dlBtn = TextView(this).apply {
             text = "Update"
             textSize = 13f
@@ -1458,7 +1481,7 @@ class MainActivity : AppCompatActivity() {
             minimumHeight = dp(40)
             background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 10)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            setOnClickListener { openExternalUrl(info.apkDownloadUrl ?: info.releasePageUrl) }
+            setOnClickListener { downloadAndInstallUpdate(info, subText) }
         }
         val dismissBtn = TextView(this).apply {
             text = "Later"
@@ -1476,6 +1499,83 @@ class MainActivity : AppCompatActivity() {
         updateBanner.addView(dlBtn)
         updateBanner.addView(dismissBtn)
         updateBanner.visibility = View.VISIBLE
+    }
+
+    private fun downloadAndInstallUpdate(info: UpdateInfo, statusView: TextView? = null) {
+        val url = info.apkDownloadUrl
+        if (url.isNullOrBlank()) {
+            openExternalUrl(info.releasePageUrl)
+            return
+        }
+        if (isDownloadingUpdate) {
+            Toast.makeText(this, "Update download already in progress…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isDownloadingUpdate = true
+        statusView?.text = "Downloading ZPDF v${info.latestVersion}…"
+        Toast.makeText(this, "Downloading ZPDF v${info.latestVersion}…", Toast.LENGTH_SHORT).show()
+        bgExecutor.execute {
+            try {
+                val apkFile = UpdateChecker.downloadApk(this, url, info.latestVersion) { pct ->
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            statusView?.text = "Downloading ZPDF v${info.latestVersion}… $pct%"
+                        }
+                    }
+                }
+                runOnUiThread {
+                    isDownloadingUpdate = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    statusView?.text = "Downloaded v${info.latestVersion} · Opening installer…"
+                    launchApkInstaller(apkFile)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    isDownloadingUpdate = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    statusView?.text = "In-app download failed — opening browser…"
+                    Toast.makeText(
+                        this,
+                        "In-app download failed (${e.message ?: "network error"}) — opening browser.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    openExternalUrl(url)
+                }
+            }
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                pendingInstallApk = apkFile
+                Toast.makeText(
+                    this,
+                    "Allow ZPDF to install updates, then press Back to continue.",
+                    Toast.LENGTH_LONG
+                ).show()
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                )
+                unknownSourcesLauncher.launch(settingsIntent)
+                return
+            }
+            val apkUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Unable to launch installer (${e.message ?: "error"}) — opening release page.",
+                Toast.LENGTH_LONG
+            ).show()
+            openExternalUrl(latestUpdateInfo?.apkDownloadUrl ?: UpdateChecker.RELEASES_WEB_URL)
+        }
     }
 
     private fun openExternalUrl(url: String) {
@@ -1549,6 +1649,25 @@ class MainActivity : AppCompatActivity() {
         val updateBtnsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
+        val releasesBtn = TextView(this).apply {
+            text = if (latestUpdateInfo?.isUpdateAvailable == true) "Install Update" else "Releases"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_CARD, 10, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                val info = latestUpdateInfo
+                if (info != null && info.isUpdateAvailable) {
+                    downloadAndInstallUpdate(info, verStatus)
+                } else {
+                    openExternalUrl(UpdateChecker.RELEASES_WEB_URL)
+                }
+            }
+        }
         val checkBtn = TextView(this).apply {
             text = "Check for Updates"
             textSize = 13f
@@ -1567,27 +1686,16 @@ class MainActivity : AppCompatActivity() {
                     if (!sheet.isShowing) return@checkUpdatesAsync
                     verStatus.text = when {
                         info == null -> "Offline or unreachable — try again when connected."
-                        info.isUpdateAvailable -> "Update available: v${info.latestVersion} — tap Releases / Download!"
+                        info.isUpdateAvailable -> "Update available: v${info.latestVersion} — tap Install Update!"
                         else -> "Up to date (v${info.currentVersion})."
                     }
+                    verStatus.setTextColor(
+                        UiTokens.color(
+                            if (info?.isUpdateAvailable == true) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY
+                        )
+                    )
+                    releasesBtn.text = if (info?.isUpdateAvailable == true) "Install Update" else "Releases"
                 }
-            }
-        }
-        val releasesBtn = TextView(this).apply {
-            text = if (latestUpdateInfo?.isUpdateAvailable == true) "Download APK" else "Releases"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            gravity = Gravity.CENTER
-            minimumHeight = dp(44)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_CARD, 10, UiTokens.BORDER_SUBTLE)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                val target = latestUpdateInfo?.takeIf { it.isUpdateAvailable }?.let {
-                    it.apkDownloadUrl ?: it.releasePageUrl
-                } ?: UpdateChecker.RELEASES_WEB_URL
-                openExternalUrl(target)
             }
         }
         updateBtnsRow.addView(checkBtn)

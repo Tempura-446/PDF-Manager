@@ -132,6 +132,93 @@ object UpdateChecker {
         }
     }
 
+    /**
+     * Download the release APK into app cache (`cacheDir/updates/`) with redirect handling and progress callback.
+     * Call from a background thread.
+     */
+    fun downloadApk(
+        context: Context,
+        downloadUrl: String,
+        version: String,
+        onProgress: ((Int) -> Unit)? = null,
+    ): File {
+        val updatesDir = File(context.applicationContext.cacheDir, "updates").apply { mkdirs() }
+        updatesDir.listFiles()?.forEach { old ->
+            try { old.delete() } catch (_: Exception) {}
+        }
+        val safeVer = version.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val partFile = File(updatesDir, "ZPDF-$safeVer-android.apk.part")
+        val finalFile = File(updatesDir, "ZPDF-$safeVer-android.apk")
+
+        var currentUrl = downloadUrl
+        var redirects = 0
+        var conn: HttpURLConnection? = null
+        try {
+            while (true) {
+                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 30_000
+                    instanceFollowRedirects = false
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "ZPDF-Android/${currentVersionName(context)}")
+                }
+                val code = c.responseCode
+                if (code in 301..303 || code == 307 || code == 308) {
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    if (loc.isNullOrBlank() || redirects >= 6) {
+                        throw IllegalStateException("Too many redirects while downloading APK")
+                    }
+                    currentUrl = URL(URL(currentUrl), loc).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    c.disconnect()
+                    throw IllegalStateException("Download failed (HTTP $code)")
+                }
+                conn = c
+                break
+            }
+
+            val activeConn = conn ?: throw IllegalStateException("No connection")
+            val totalBytes = activeConn.contentLengthLong
+            var downloaded = 0L
+            var lastPct = -1
+            activeConn.inputStream.use { input ->
+                partFile.outputStream().use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        downloaded += n
+                        if (totalBytes > 0L) {
+                            val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress?.invoke(pct)
+                            }
+                        }
+                    }
+                    out.flush()
+                }
+            }
+            if (partFile.length() < 100_000L) {
+                partFile.delete()
+                throw IllegalStateException("Downloaded APK is unexpectedly small (${partFile.length()} bytes)")
+            }
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            return finalFile
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun computeCacheBytes(context: Context): Long {
         fun dirSize(f: File?): Long {
             if (f == null || !f.exists()) return 0L

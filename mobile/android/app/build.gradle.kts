@@ -11,12 +11,30 @@ android {
         applicationId = "com.tempura446.zpdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2200
-        versionName = "2.2.0"
+        versionCode = 2300
+        versionName = "2.3.0"
+    }
+
+    signingConfigs {
+        val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+        val ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.trim().orEmpty()
+        val ksAlias = System.getenv("ANDROID_KEY_ALIAS")?.trim().orEmpty()
+        val ksKeyPass = System.getenv("ANDROID_KEY_PASSWORD")?.trim().orEmpty()
+        if (ksPath.isNotEmpty() && file(ksPath).isFile && ksPass.isNotEmpty() && ksAlias.isNotEmpty()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass.ifEmpty { ksPass }
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

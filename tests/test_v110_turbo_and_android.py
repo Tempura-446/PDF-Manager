@@ -460,6 +460,16 @@ def test_v200_viewport_tiling_companion_sync_and_android(tmp_path):
     assert "loupeClip" in scanner_act_kt
     assert "showFocusRing" in scanner_act_kt
 
-
-
-
+    # v2.3.0 Permanent Release Signing + True In-App APK Installer
+    build_wf = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "build-app.yml").read_text(encoding="utf-8")
+    updater_kt = (src_dir / "UpdateChecker.kt").read_text(encoding="utf-8")
+    assert "signingConfigs" in gradle_kts
+    assert "ANDROID_KEYSTORE_PATH" in gradle_kts
+    assert "assembleRelease" in build_wf
+    assert "ANDROID_KEYSTORE_B64" in build_wf
+    assert "app-release.apk" in build_wf
+    assert "android.permission.REQUEST_INSTALL_PACKAGES" in manifest
+    assert "fun downloadApk(" in updater_kt
+    assert "downloadAndInstallUpdate" in main_kt
+    assert "launchApkInstaller" in main_kt
+    assert "application/vnd.android.package-archive" in main_kt

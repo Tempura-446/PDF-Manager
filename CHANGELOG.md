@@ -4,6 +4,17 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.3.0
+
+ZPDF Android Seamless In-Place Updates — Permanent Release Signing, R8-Optimized Release APK & Native In-App APK Installer:
+
+- **Permanent Android Release Signing & R8 Optimization (`build.gradle.kts`, `.github/workflows/build-app.yml`).**
+  - Switched Android release builds from ephemeral CI `assembleDebug` (which generated a brand-new random debug signing certificate on every release and caused Android to reject in-place upgrades with a signature mismatch) to **`assembleRelease`** signed with a permanent 25-year RSA-2048 release keystore stored securely in GitHub Actions Secrets.
+  - Activates full R8 code shrinking and resource stripping on the published APK, dramatically reducing download size while preserving all PDFBox, CameraX, and ML Kit reflection rules.
+  - **One-time upgrade note:** If you are upgrading from `v2.2.0` or earlier (which used ephemeral debug signing), uninstall the old APK **one last time** before installing `v2.3.0`. Every future update (`v2.4.0+`) will install smoothly in-place without uninstalling or losing any app data.
+- **True In-App APK Downloader & Native PackageInstaller Handoff (`UpdateChecker.kt`, `MainActivity.kt`, `AndroidManifest.xml`).**
+  - Added `REQUEST_INSTALL_PACKAGES` permission, in-app APK streaming with redirect handling and live download percentage progress (`UpdateChecker.downloadApk`), automatic Android 8+ "Install unknown apps" permission flow, and direct `FileProvider` handoff (`application/vnd.android.package-archive`) to Android's native PackageInstaller — with automatic browser fallback if offline or interrupted.
+
 ## 2.2.0
 
 ZPDF Android Hybrid Neural + Flawless CameraX Document Scanner (Google ML Kit On-Device AI Scanner + Upgraded Zero-GMS CameraX Engine):
