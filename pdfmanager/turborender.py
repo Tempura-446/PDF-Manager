@@ -219,7 +219,7 @@ def prefetch_neighbors(
             continue
         if total_pages is not None and target > total_pages:
             continue
-        cache_key = (resolved, st.st_mtime_ns, target, clamped_dpi, out_fmt, rot)
+        cache_key = (resolved, st.st_mtime_ns, target, clamped_dpi, out_fmt, rot, None)
         with _CACHE_LOCK:
             if cache_key in _CACHE:
                 continue
@@ -245,9 +245,12 @@ def render_page_info(
     rotation: int = 0,
     password: str | None = None,
     pool: bool = True,
+    clip: tuple[float, float, float, float] | None = None,
 ) -> dict:
-    """Render a 1-indexed PDF page using native C++ PDFium with telemetry & ETag.
+    """Render a 1-indexed PDF page (or normalized viewport tile) using native C++ PDFium.
 
+    When ``clip=(x0, y0, x1, y1)`` (normalized ``[0..1]`` from top-left) is supplied,
+    only that viewport tile is rasterized (allowing up to 600 DPI crisp zoom on giant CAD sheets).
     Returns a dict with ``bytes``, ``mime``, ``width``, ``height``, ``total_pages``,
     ``cache_hit``, ``render_ms``, and ``etag``.
     """
@@ -256,12 +259,20 @@ def render_page_info(
     t0 = time.perf_counter()
     p = Path(pdf_path)
     st = p.stat()
-    clamped_dpi = max(72, min(300, int(dpi or 144)))
+    max_dpi = 600 if clip is not None else 300
+    clamped_dpi = max(72, min(max_dpi, int(dpi or 144)))
     out_fmt = "png" if str(fmt or "webp").strip().lower() == "png" else "webp"
     rot = _normalize_rotation(rotation)
     req_page = max(1, int(page_num or 1))
     resolved = str(p.resolve())
-    cache_key = (resolved, st.st_mtime_ns, req_page, clamped_dpi, out_fmt, rot)
+    norm_clip: tuple[float, float, float, float] | None = None
+    if clip is not None and len(clip) == 4:
+        x0 = max(0.0, min(0.99, float(clip[0])))
+        y0 = max(0.0, min(0.99, float(clip[1])))
+        x1 = max(x0 + 0.01, min(1.0, float(clip[2])))
+        y1 = max(y0 + 0.01, min(1.0, float(clip[3])))
+        norm_clip = (round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4))
+    cache_key = (resolved, st.st_mtime_ns, req_page, clamped_dpi, out_fmt, rot, norm_clip)
 
     if not password and pool:
         with _CACHE_LOCK:
@@ -278,7 +289,14 @@ def render_page_info(
         page = doc[idx]
         try:
             scale = clamped_dpi / 72.0
-            bitmap = page.render(scale=scale, rotation=rot)
+            if norm_clip is not None:
+                pw, ph = page.get_size()
+                cx0, cy0, cx1, cy1 = norm_clip
+                # pypdfium2 crop=(left, bottom, right, top) in PDF points removed from each edge
+                crop_box = (cx0 * pw, (1.0 - cy1) * ph, (1.0 - cx1) * pw, cy0 * ph)
+                bitmap = page.render(scale=scale, rotation=rot, crop=crop_box)
+            else:
+                bitmap = page.render(scale=scale, rotation=rot)
             try:
                 pil_img = bitmap.to_pil()
             finally:

@@ -204,4 +204,61 @@ object CompanionSync {
             conn.disconnect()
         }
     }
+
+    /**
+     * Two-way reading position & favorite sync between Android RecentDocsStore and ZPDF Desktop.
+     * Returns the number of local documents updated from Desktop.
+     */
+    fun syncReadingProgress(context: Context, serverUrl: String): Int {
+        val (base, token) = parseBaseAndToken(serverUrl)
+        val localDocs = RecentDocsStore.list(context)
+        val itemsArr = org.json.JSONArray()
+        for (doc in localDocs) {
+            itemsArr.put(
+                JSONObject()
+                    .put("title", doc.title)
+                    .put("page", doc.currentPage)
+                    .put("total_pages", doc.totalPages)
+                    .put("favorite", doc.favorite)
+                    .put("updated_at", doc.lastOpenedMs)
+            )
+        }
+        val payload = JSONObject().put("items", itemsArr).toString().toByteArray(Charsets.UTF_8)
+        val conn = (URL("$base/api/companion/sync").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 3500
+            readTimeout = 5000
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            if (token.isNotEmpty()) setRequestProperty("X-Pdfm-Token", token)
+        }
+        try {
+            conn.outputStream.use { it.write(payload) }
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("Sync failed (HTTP ${conn.responseCode})")
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val merged = JSONObject(body).optJSONArray("items") ?: return 0
+            val byTitle = HashMap<String, RecentDoc>()
+            for (d in localDocs) byTitle[d.title.lowercase()] = d
+            val posPrefs = context.getSharedPreferences("zpdf_offline_pos", Context.MODE_PRIVATE)
+            var updatedCount = 0
+            for (i in 0 until merged.length()) {
+                val o = merged.optJSONObject(i) ?: continue
+                val t = o.optString("title", "").lowercase()
+                val local = byTitle[t] ?: continue
+                val remotePage = o.optInt("page", local.currentPage)
+                val remoteTotal = o.optInt("total_pages", local.totalPages)
+                val remoteUpdated = o.optLong("updated_at", 0L)
+                if (remoteUpdated > local.lastOpenedMs && remotePage != local.currentPage) {
+                    posPrefs.edit().putInt(local.uri, remotePage).apply()
+                    RecentDocsStore.updateProgress(context, local.uri, remotePage, maxOf(local.totalPages, remoteTotal))
+                    updatedCount++
+                }
+            }
+            return updatedCount
+        } finally {
+            conn.disconnect()
+        }
+    }
 }

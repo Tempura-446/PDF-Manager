@@ -20,11 +20,13 @@ class InkOverlayView(context: Context) : View(context) {
     var activeColor: Int = Color.parseColor("#EF4444")
     var activeHighlighter: Boolean = false
     var textStampMode: Boolean = false
+    var pendingSignature: SavedSignature? = null
     var activeWidthNorm: Float = 0.0055f
 
     var pageRectProvider: (() -> RectF?)? = null
     var onStrokesChanged: (() -> Unit)? = null
     var onRequestTextStamp: ((Float, Float) -> Unit)? = null
+    var onSignatureStamped: (() -> Unit)? = null
 
     private val strokesByPage = LinkedHashMap<Int, MutableList<InkStroke>>()
     private val stampsByPage = LinkedHashMap<Int, MutableList<TextStamp>>()
@@ -54,6 +56,29 @@ class InkOverlayView(context: Context) : View(context) {
         val stamp = TextStamp(xNorm, yNorm, clean, activeColor)
         stampsByPage.getOrPut(currentPage) { mutableListOf() }.add(stamp)
         undoStack.add(currentPage to true)
+        invalidate()
+        onStrokesChanged?.invoke()
+    }
+
+    fun stampSavedSignature(cxNorm: Float, cyNorm: Float, sig: SavedSignature, widthNorm: Float = 0.28f, heightNorm: Float = 0.085f) {
+        val left = (cxNorm - widthNorm / 2f).coerceIn(0.02f, 1f - widthNorm)
+        val top = (cyNorm - heightNorm / 2f).coerceIn(0.02f, 1f - heightNorm)
+        val list = strokesByPage.getOrPut(currentPage) { mutableListOf() }
+        for (rawStroke in sig.strokes) {
+            if (rawStroke.size < 2) continue
+            val mapped = rawStroke.map { (sx, sy) ->
+                (left + sx * widthNorm).coerceIn(0f, 1f) to (top + sy * heightNorm).coerceIn(0f, 1f)
+            }
+            list.add(
+                InkStroke(
+                    points = mapped,
+                    colorInt = activeColor,
+                    widthNorm = 0.0048f,
+                    isHighlighter = false,
+                )
+            )
+            undoStack.add(currentPage to false)
+        }
         invalidate()
         onStrokesChanged?.invoke()
     }
@@ -116,6 +141,16 @@ class InkOverlayView(context: Context) : View(context) {
         val rect = resolveBounds()
         val nx = ((event.x - rect.left) / rect.width()).coerceIn(0f, 1f)
         val ny = ((event.y - rect.top) / rect.height()).coerceIn(0f, 1f)
+
+        val sig = pendingSignature
+        if (sig != null) {
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                stampSavedSignature(nx, ny, sig)
+                pendingSignature = null
+                onSignatureStamped?.invoke()
+            }
+            return true
+        }
 
         if (textStampMode) {
             if (event.actionMasked == MotionEvent.ACTION_UP) {
