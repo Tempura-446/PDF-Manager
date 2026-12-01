@@ -435,6 +435,21 @@ def test_v200_viewport_tiling_companion_sync_and_android(tmp_path):
     assert "showSignatureLibrarySheet" in offline_kt
     assert 'android:scheme="zpdf"' in manifest
 
+    # v2.1.0 Pro Live Document Scanner (CameraX + auto-edge + auto-snap + perspective dewarp)
+    assert "camera-camera2" in gradle_kts
+    assert "CameraScannerActivity" in manifest
+    assert "android.permission.CAMERA" in manifest
+    scanner_engine_kt = (src_dir / "DocumentScannerEngine.kt").read_text(encoding="utf-8")
+    scanner_act_kt = (src_dir / "CameraScannerActivity.kt").read_text(encoding="utf-8")
+    assert "detectQuadFromLuma" in scanner_engine_kt
+    assert "perspectiveDewarp" in scanner_engine_kt
+    assert "setPolyToPoly" in scanner_engine_kt
+    assert "BW_DOCUMENT" in scanner_engine_kt
+    assert "ProcessCameraProvider" in scanner_act_kt
+    assert "InteractiveQuadCropView" in scanner_act_kt
+    assert "Auto-Snap" in scanner_act_kt
+    assert "CameraScannerActivity.launch" in main_kt
+
 
 
 
