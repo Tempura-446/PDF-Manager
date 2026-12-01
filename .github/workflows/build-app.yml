@@ -167,9 +167,25 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: "8.11.1"
+      - name: Configure Android Release Keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/zpdf-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/zpdf-release.jks" >> "$GITHUB_ENV"
+            echo "Release keystore configured for signed assembleRelease build."
+          else
+            echo "ANDROID_KEYSTORE_B64 not configured; falling back to debug signing."
+          fi
       - name: Build Android Companion APK
         working-directory: mobile/android
-        run: gradle assembleDebug --no-daemon
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon
       - name: Package versioned APK + SHA-256
         shell: bash
         run: |
@@ -179,7 +195,7 @@ jobs:
           import pdfmanager
 
           ver = pdfmanager.__version__
-          src = Path("mobile/android/app/build/outputs/apk/debug/app-debug.apk")
+          src = Path("mobile/android/app/build/outputs/apk/release/app-release.apk")
           if not src.is_file():
               raise SystemExit(f"Expected APK not found at {src}")
           dist = Path("dist")
@@ -191,6 +207,7 @@ jobs:
           out_sha.write_text(f"{sha}  {out_apk.name}\n", encoding="ascii")
           print(f"Packaged {out_apk.name} ({out_apk.stat().st_size} bytes)")
           PY
+          rm -f "$RUNNER_TEMP/zpdf-release.jks"
       - name: Publish Android APK to ZPDF-releases (on version tag)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
