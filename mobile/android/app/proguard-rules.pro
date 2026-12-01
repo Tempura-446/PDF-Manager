@@ -22,8 +22,9 @@
 -keep class androidx.camera.** { *; }
 -dontwarn androidx.camera.**
 
-# Google ML Kit On-Device Document Scanner & Text Recognition (OCR)
+# Google ML Kit On-Device Document Scanner, Text Recognition (OCR) & Barcode/QR Pairing
 -keep class com.google.mlkit.vision.documentscanner.** { *; }
 -keep class com.google.mlkit.vision.text.** { *; }
+-keep class com.google.mlkit.vision.barcode.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**

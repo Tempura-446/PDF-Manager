@@ -164,6 +164,8 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
         if path == "/api/sessions":
             return self._sessions_list()
         if path in ("/api/companion/info", "/api/companion/qr"):
+            import socket
+
             port = self.server.server_address[1]
             lan_on = bool(getattr(self, "lan_enabled", False))
             host = self.headers.get("Host") or f"127.0.0.1:{port}"
@@ -171,7 +173,9 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 lan_ip = _detect_lan_ip()
                 if lan_ip:
                     host = f"{lan_ip}:{port}"
-            mobile_drop_url = f"http://{host}/mobile-drop#token={self.token}"
+            pc_name = socket.gethostname().strip() or "ZPDF Desktop"
+            name_q = urllib.parse.quote(pc_name, safe="")
+            mobile_drop_url = f"http://{host}/mobile-drop#token={self.token}&name={name_q}"
             if path == "/api/companion/qr":
                 from pdfmanager import qrcode_svg
 
@@ -180,6 +184,7 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                                   {"Cache-Control": "no-store"})
             return self._send(HTTPStatus.OK, {
                 "lan_enabled": lan_on,
+                "name": pc_name,
                 "url": f"http://{host}/#token={self.token}",
                 "mobile_drop_url": mobile_drop_url,
                 "qr_url": "/api/companion/qr",

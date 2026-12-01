@@ -111,6 +111,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val qrPairLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != RESULT_OK || result.data == null) return@registerForActivityResult
+            val url = result.data?.getStringExtra(QrPairScannerActivity.EXTRA_SCANNED_URL)?.trim().orEmpty()
+            val name = result.data?.getStringExtra(QrPairScannerActivity.EXTRA_SCANNED_NAME)?.trim()
+            if (url.isNotEmpty()) {
+                val saved = PairedComputersStore.upsert(this, url, name)
+                showHomeScreen("Paired with ${saved.name} via QR code!")
+                Toast.makeText(this, "Paired with ${saved.name}!", Toast.LENGTH_SHORT).show()
+                showDesktopHubSheet()
+            }
+        }
+
     private val openDocLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
@@ -783,10 +796,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun tryHandlePairDeepLink(uri: Uri): Boolean {
         if (uri.scheme == "zpdf" && uri.host == "pair") {
-            val target = uri.getQueryParameter("url")?.trim()
-            if (!target.isNullOrBlank() && (target.startsWith("http://") || target.startsWith("https://"))) {
-                saveServerUrl(target)
-                showHomeScreen("Paired with ZPDF Desktop via QR link!")
+            val parsed = PairedComputersStore.parsePairingPayload(uri.toString())
+            if (parsed != null) {
+                val (normUrl, name) = parsed
+                val saved = PairedComputersStore.upsert(this, normUrl, name)
+                showHomeScreen("Paired with ${saved.name} via QR link!")
                 showDesktopHubSheet()
                 return true
             }
@@ -886,32 +900,23 @@ class MainActivity : AppCompatActivity() {
     private fun companionPrefs() = getSharedPreferences(COMPANION_PREFS_NAME, Context.MODE_PRIVATE)
 
     private fun savedServerUrl(): String? {
-        val shared = companionPrefs().getString(KEY_SERVER_URL, null)?.trim()
-        val raw = if (!shared.isNullOrBlank()) {
-            shared
-        } else {
-            val legacy = getPreferences(Context.MODE_PRIVATE).getString(KEY_SERVER_URL, null)?.trim()
-            if (!legacy.isNullOrBlank() && legacy != LEGACY_EMULATOR_URL) {
-                companionPrefs().edit().putString(KEY_SERVER_URL, legacy).apply()
-            }
-            legacy
+        val active = PairedComputersStore.getActive(this)?.url?.trim()
+        if (!active.isNullOrBlank() && active != LEGACY_EMULATOR_URL) return active
+        val legacy = getPreferences(Context.MODE_PRIVATE).getString(KEY_SERVER_URL, null)?.trim()
+        if (!legacy.isNullOrBlank() && legacy != LEGACY_EMULATOR_URL) {
+            return PairedComputersStore.upsert(this, legacy).url
         }
-        if (raw.isNullOrBlank() || raw == LEGACY_EMULATOR_URL) return null
-        return raw
+        return null
     }
 
-    private fun saveServerUrl(url: String?) {
-        val sharedEd = companionPrefs().edit()
-        val legacyEd = getPreferences(Context.MODE_PRIVATE).edit()
+    private fun saveServerUrl(url: String?, name: String? = null) {
         if (url.isNullOrBlank()) {
-            sharedEd.remove(KEY_SERVER_URL)
-            legacyEd.remove(KEY_SERVER_URL)
+            PairedComputersStore.getActive(this)?.let { PairedComputersStore.remove(this, it.id) }
+            getPreferences(Context.MODE_PRIVATE).edit().remove(KEY_SERVER_URL).apply()
         } else {
-            sharedEd.putString(KEY_SERVER_URL, url)
-            legacyEd.putString(KEY_SERVER_URL, url)
+            val saved = PairedComputersStore.upsert(this, url, name)
+            getPreferences(Context.MODE_PRIVATE).edit().putString(KEY_SERVER_URL, saved.url).apply()
         }
-        sharedEd.apply()
-        legacyEd.apply()
     }
 
     private fun showDesktopHubSheet() {
@@ -936,25 +941,172 @@ class MainActivity : AppCompatActivity() {
             setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
             setPadding(0, 0, 0, dp(4))
         })
-        val currentUrl = savedServerUrl()
+        val activePc = PairedComputersStore.getActive(this)
+        val pairedPcs = PairedComputersStore.list(this)
+        val currentUrl = activePc?.url ?: savedServerUrl()
         container.addView(TextView(this).apply {
-            text = if (currentUrl != null) {
+            text = if (activePc != null) {
+                "Active PC: ${activePc.name} (${activePc.displayHost}) · ${pairedPcs.size} paired"
+            } else if (currentUrl != null) {
                 "Paired: ${CompanionSync.parseBaseAndToken(currentUrl).first}"
             } else {
-                "Auto-discover ZPDF Desktop on Wi-Fi, pull open tabs offline, or beam files to your PC."
+                "Scan QR code or auto-discover ZPDF Desktop on Wi-Fi. Pair unlimited computers."
             }
             textSize = 13f
             setTextColor(UiTokens.color(if (currentUrl != null) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY))
-            setPadding(0, 0, 0, dp(14))
+            setPadding(0, 0, 0, dp(12))
         })
 
-        // Action row: Beam Local File + Open Web Companion + Edit URL
+        // Primary Pairing Row: Scan QR Code + Add PC Manually
+        val pairRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(10)) }
+        }
+        pairRow.addView(TextView(this).apply {
+            text = "Scan QR Code"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(46)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 10)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f).apply {
+                setMargins(0, 0, dp(6), 0)
+            }
+            setOnClickListener {
+                sheet.dismiss()
+                qrPairLauncher.launch(Intent(this@MainActivity, QrPairScannerActivity::class.java))
+            }
+        })
+        pairRow.addView(TextView(this).apply {
+            text = "+ Add PC URL"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            gravity = Gravity.CENTER
+            minimumHeight = dp(46)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(4), 0, 0, 0)
+            }
+            setOnClickListener {
+                sheet.dismiss()
+                promptServerUrl(prefillUrl = "")
+            }
+        })
+        container.addView(pairRow)
+
+        // Multi-Computer Switcher List (unlimited paired PCs)
+        if (pairedPcs.isNotEmpty()) {
+            container.addView(TextView(this).apply {
+                text = "PAIRED COMPUTERS (${pairedPcs.size}) · TAP TO SWITCH"
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                setPadding(0, dp(4), 0, dp(6))
+            })
+            for (pc in pairedPcs) {
+                val isActive = activePc?.id == pc.id
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = UiTokens.rippleBg(
+                        this@MainActivity,
+                        UiTokens.SURFACE_ELEVATED,
+                        12,
+                        if (isActive) UiTokens.ACCENT_GREEN else UiTokens.BORDER_SUBTLE
+                    )
+                    setPadding(dp(12), dp(10), dp(10), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(0, dp(3), 0, dp(3)) }
+                    setOnClickListener {
+                        if (!isActive) {
+                            PairedComputersStore.setActive(this@MainActivity, pc.id)
+                            showHomeScreen("Switched active PC to ${pc.name}")
+                            sheet.dismiss()
+                            showDesktopHubSheet()
+                        }
+                    }
+                }
+                val infoCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                infoCol.addView(TextView(this).apply {
+                    text = if (isActive) "${pc.name}  •  Active" else pc.name
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(UiTokens.color(if (isActive) UiTokens.ACCENT_GREEN else UiTokens.TEXT_PRIMARY))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                infoCol.addView(TextView(this).apply {
+                    text = pc.displayHost
+                    textSize = 12f
+                    setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                val renameBtn = TextView(this).apply {
+                    text = "Rename"
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                    setOnClickListener {
+                        val nameInput = EditText(this@MainActivity).apply {
+                            setText(pc.name)
+                            selectAll()
+                        }
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Rename Computer")
+                            .setView(nameInput)
+                            .setPositiveButton("Save") { _, _ ->
+                                val n = nameInput.text.toString().trim()
+                                if (n.isNotEmpty()) {
+                                    PairedComputersStore.rename(this@MainActivity, pc.id, n)
+                                    sheet.dismiss()
+                                    showDesktopHubSheet()
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                }
+                val forgetBtn = TextView(this).apply {
+                    text = "Remove"
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(UiTokens.color("#EF4444"))
+                    setPadding(dp(8), dp(6), dp(6), dp(6))
+                    setOnClickListener {
+                        PairedComputersStore.remove(this@MainActivity, pc.id)
+                        showHomeScreen("Removed ${pc.name}")
+                        sheet.dismiss()
+                        showDesktopHubSheet()
+                    }
+                }
+                row.addView(infoCol)
+                row.addView(renameBtn)
+                row.addView(forgetBtn)
+                container.addView(row)
+            }
+        }
+
+        // Action row: Beam Local File + Open Web Companion
         val quickRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(12)) }
+            ).apply { setMargins(0, dp(10), 0, dp(10)) }
         }
         quickRow.addView(TextView(this).apply {
             text = "Send File to PC"
@@ -962,8 +1114,8 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            minimumHeight = dp(46)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 10)
+            minimumHeight = dp(44)
+            background = UiTokens.rippleBg(this@MainActivity, UiTokens.ACCENT_GREEN, 10)
             setPadding(dp(10), dp(10), dp(10), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(0, 0, dp(6), 0)
@@ -983,33 +1135,16 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
             gravity = Gravity.CENTER
-            minimumHeight = dp(46)
+            minimumHeight = dp(44)
             background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
             setPadding(dp(10), dp(10), dp(10), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(dp(3), 0, dp(3), 0)
+                setMargins(dp(4), 0, 0, 0)
             }
             setOnClickListener {
                 sheet.dismiss()
                 val u = savedServerUrl()
                 if (u.isNullOrBlank()) promptServerUrl() else probeAndConnect(u, userInitiated = true)
-            }
-        })
-        quickRow.addView(TextView(this).apply {
-            text = "Edit URL"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-            gravity = Gravity.CENTER
-            minimumHeight = dp(46)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                setMargins(dp(6), 0, 0, 0)
-            }
-            setOnClickListener {
-                sheet.dismiss()
-                promptServerUrl()
             }
         })
         container.addView(quickRow)
@@ -1153,7 +1288,7 @@ class MainActivity : AppCompatActivity() {
                             ).apply { setMargins(0, dp(4), 0, dp(4)) }
                             setOnClickListener {
                                 sheet.dismiss()
-                                promptServerUrl(prefillUrl = pc.baseUrl)
+                                promptServerUrl(prefillUrl = pc.baseUrl, prefillName = pc.name)
                             }
                         }
                         card.addView(TextView(this).apply {
@@ -2061,26 +2196,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun promptServerUrl(prefillUrl: String? = null) {
-        val input = EditText(this).apply {
+    fun promptServerUrl(prefillUrl: String? = null, prefillName: String? = null) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        val nameInput = EditText(this).apply {
+            hint = "Computer name (e.g. Work PC, Home Mac)"
+            setText(prefillName ?: "")
+        }
+        val urlInput = EditText(this).apply {
             hint = "http://192.168.1.20:8765/#token=..."
             setText(prefillUrl ?: savedServerUrl() ?: "")
         }
+        box.addView(nameInput)
+        box.addView(urlInput)
         AlertDialog.Builder(this)
-            .setTitle("Pair ZPDF Desktop LAN")
-            .setMessage("Enter or confirm your ZPDF Desktop LAN URL (include #token=... if enabled on Desktop):")
-            .setView(input)
-            .setPositiveButton("Save & Open") { _, _ ->
-                val url = input.text.toString().trim()
+            .setTitle("Pair ZPDF Desktop Computer")
+            .setMessage("Add a computer to your paired list (unlimited computers supported) or scan its QR code:")
+            .setView(box)
+            .setPositiveButton("Pair & Activate") { _, _ ->
+                val url = urlInput.text.toString().trim()
+                val name = nameInput.text.toString().trim().ifEmpty { null }
                 if (url.startsWith("http://") || url.startsWith("https://")) {
-                    saveServerUrl(url)
-                    showHomeScreen("Paired with Desktop LAN.")
+                    val saved = PairedComputersStore.upsert(this, url, name)
+                    showHomeScreen("Paired with ${saved.name}.")
                     showDesktopHubSheet()
                 }
             }
-            .setNeutralButton("Clear") { _, _ ->
-                saveServerUrl(null)
-                showHomeScreen("Desktop LAN URL cleared.")
+            .setNeutralButton("Scan QR") { _, _ ->
+                qrPairLauncher.launch(Intent(this, QrPairScannerActivity::class.java))
             }
             .setNegativeButton("Cancel", null)
             .show()
