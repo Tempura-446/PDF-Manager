@@ -119,7 +119,7 @@ object DocumentScannerEngine {
         val closed = BooleanArray(MAX_GRID_CELLS)
         val visited = BooleanArray(MAX_GRID_CELLS)
         val queue = IntArray(MAX_GRID_CELLS)
-        val bestComp = IntArray(MAX_GRID_CELLS)
+        val bestComponent = IntArray(MAX_GRID_CELLS)
     }
 
     private val scratchLocal = object : ThreadLocal<GridScratch>() {
@@ -348,7 +348,7 @@ object DocumentScannerEngine {
         val visited = scratch.visited
         java.util.Arrays.fill(visited, 0, total, false)
         val queue = scratch.queue
-        val bestComp = scratch.bestComp
+        val bestComponent = scratch.bestComponent
         var bestCompLen = 0
         var bestScore = -1f
         val cx = w / 2
@@ -382,7 +382,7 @@ object DocumentScannerEngine {
                 if (score > bestScore) {
                     bestScore = score
                     bestCompLen = tail
-                    System.arraycopy(queue, 0, bestComp, 0, tail)
+                    System.arraycopy(queue, 0, bestComponent, 0, tail)
                 }
             }
         }
@@ -399,7 +399,7 @@ object DocumentScannerEngine {
         var blX = 0; var blY = 0
 
         for (i in 0 until bestCompLen) {
-            val idx = bestComp[i]
+            val idx = bestComponent[i]
             val x = idx % w
             val y = idx / w
             val sum = x + y
