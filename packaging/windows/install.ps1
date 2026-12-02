@@ -129,20 +129,24 @@ function Install-Python {
     }
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
     $url = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-$arch.exe"
-    $file = Join-Path $env:TEMP "python-$PythonVersion-$arch.exe"
-    Say "Downloading $url"
-    Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
-    $signature = Get-AuthenticodeSignature -FilePath $file
-    if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notlike "*Python Software Foundation*") {
-        Remove-Item $file -Force
-        throw "The downloaded Python installer isn't signed by the Python Software Foundation; not running it."
+    $tmpDir = Join-Path $env:TEMP ("zpdf-py-" + [System.IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    $file = Join-Path $tmpDir "python-$PythonVersion-$arch.exe"
+    try {
+        Say "Downloading $url"
+        Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
+        $signature = Get-AuthenticodeSignature -FilePath $file
+        if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notlike "*Python Software Foundation*") {
+            throw "The downloaded Python installer isn't signed by the Python Software Foundation; not running it."
+        }
+        Say "Installing Python $PythonVersion (just for you)..."
+        $p = Start-Process -FilePath $file -Wait -PassThru -ArgumentList @(
+            "/quiet", "InstallAllUsers=0", "PrependPath=1", "Include_launcher=1",
+            "InstallLauncherAllUsers=0", "Include_test=0", "Include_doc=0")
+        if ($p.ExitCode -ne 0) { throw "The Python installer stopped with code $($p.ExitCode)." }
+    } finally {
+        Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Say "Installing Python $PythonVersion (just for you)..."
-    $p = Start-Process -FilePath $file -Wait -PassThru -ArgumentList @(
-        "/quiet", "InstallAllUsers=0", "PrependPath=1", "Include_launcher=1",
-        "InstallLauncherAllUsers=0", "Include_test=0", "Include_doc=0")
-    Remove-Item $file -Force -ErrorAction SilentlyContinue
-    if ($p.ExitCode -ne 0) { throw "The Python installer stopped with code $($p.ExitCode)." }
     $found = Find-Python
     if (-not $found) { throw "Python was installed but can't be found. Restart Windows and run the installer again." }
     return $found

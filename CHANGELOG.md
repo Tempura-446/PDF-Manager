@@ -4,6 +4,23 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.6.0
+
+Adversarial Security Hardening Release (LAN Server, Local WebViews & QR Pairing, Installers & Auto-Updaters):
+
+- **LAN UDP Server & Companion HTTP Hardening (`gui.py`, `common.py`, `lan_beacon.py`, `bookshelf.py`, `reader_routes.py`).**
+  - Enforced loopback-only privilege separation on Desktop admin routes (`/api/settings`, `/api/library/folder`, `/api/watch/*`, `/api/folder`, `/api/save/*`, `/api/update/*`, `/api/shellmenu`, `/api/quit`, `/api/instance`) so non-loopback LAN peers can only access Companion/Reader routes.
+  - Hardened `_is_lan_host()` to enforce exact bound-port matching and reject multicast/malformed hosts, and removed raw `Host` header reflection from `/api/companion/info` and `/api/companion/qr`.
+  - Hardened `LanDiscoveryBeacon` with private-LAN source IP filtering, per-IP (3/sec) and global (20/sec) rate limiting, and Windows `WSAECONNRESET` (10054) resilience.
+  - Blocked Bookshelf symlinks escaping configured library folders, capped multipart form parts (`MAX_MULTIPART_PARTS = 250`), and switched Companion Bookshelf downloads to 64 KB streaming.
+- **Local WebView (`pywebview` & Android `WebView`) & QR Pairing Hardening (`common.py`, `reader-render.js`, `PairedComputersStore.kt`, `MainActivity.kt`, `CompanionSync.kt`, `file_paths.xml`).**
+  - Added strict `Content-Security-Policy` (`frame-ancestors 'none'`) and `X-Frame-Options: DENY` to `/mobile-drop` and `/`, and routed PDF push-button external URLs through `_openLink` confirmation.
+  - Enforced private-LAN-only host validation in `PairedComputersStore.parsePairingPayload()` and `probeAndConnect()`, added an explicit confirmation dialog on `zpdf://pair` deep links, disabled `allowContentAccess`, pinned WebView navigation and `deliverPdfIntentToWebView()` to the active paired PC origin, restricted external intents to `http`/`https`, used only UDP packet source IPs in `CompanionSync.discoverDesktops()`, and scoped `FileProvider` to explicit subdirectories.
+- **Installers, Auto-Updaters & Security Documentation (`update.py`, `UpdateChecker.kt`, `Install ZPDF.cmd`, `install.ps1`, `SECURITY.md`, `tests/test_security_audit.py`).**
+  - Enforced `https://` + strict GitHub host allowlist on all initial requests and redirects in both Desktop (`update.py`) and Android (`UpdateChecker.kt`) updaters, and added cryptographic SHA-256 verification of downloaded Android APKs against their `.sha256` release assets before installer handoff.
+  - Hardened Windows `Install ZPDF.cmd` to invoke PowerShell by absolute system path (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`) and updated `install.ps1` to download Python into a per-run random temp subdirectory.
+  - Added [`SECURITY.md`](SECURITY.md) threat model and [`tests/test_security_audit.py`](tests/test_security_audit.py) adversarial regression test suite.
+
 ## 2.5.1
 
 Full-Codebase Bug-Squash & Reliability Hardening (20+ Desktop & Android Fixes):

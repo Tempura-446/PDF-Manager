@@ -99,9 +99,9 @@ object CompanionSync {
                     val text = String(resp.data, 0, resp.length, Charsets.UTF_8)
                     val j = JSONObject(text)
                     if (j.optString("service") != "zpdf") continue
-                    val ip = j.optString("ip").ifBlank { resp.address?.hostAddress ?: "" }
+                    val ip = resp.address?.hostAddress?.trim().orEmpty()
                     val port = j.optInt("port", 0)
-                    if (ip.isBlank() || port <= 0) continue
+                    if (ip.isBlank() || !PairedComputersStore.isPrivateLanHost(ip) || port !in 1..65535) continue
                     val key = "$ip:$port"
                     found[key] = DiscoveredDesktop(
                         name = j.optString("name", "ZPDF Desktop"),

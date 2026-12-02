@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -37,8 +38,33 @@ from pdfmanager.appdata import data_dir, write_private
 REPO = "Tempura-446/PDF-Manager"          # development: a branch, read with a token
 RELEASES = "Tempura-446/ZPDF-releases"    # friends: published releases, public
 API = "https://api.github.com"
+_TRUSTED_UPDATE_HOSTS = frozenset({
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "codeload.github.com",
+    "raw.githubusercontent.com",
+})
 CHECK_EVERY = 12 * 3600  # seconds
 TIMEOUT = 20
+
+
+def _validate_update_url(url: str) -> str:
+    """Require HTTPS and a trusted GitHub host for every update URL and redirect."""
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() != "https" or host not in _TRUSTED_UPDATE_HOSTS:
+        raise core.PdfManagerError(f"refusing untrusted update URL: {parsed.scheme}://{host}")
+    return url
+
+
+class _TrustedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Verify every HTTP redirect stays on HTTPS and a trusted GitHub host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_update_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 # ---- settings -------------------------------------------------------------------------
@@ -100,7 +126,9 @@ def how_installed():
 
 def _request(path, raw=False, accept=None):
     data = settings()
-    req = urllib.request.Request(path if path.startswith("http") else API + path)
+    full_url = path if path.startswith(("http://", "https://")) else API + path
+    _validate_update_url(full_url)
+    req = urllib.request.Request(full_url)
     req.add_header("Accept", accept or ("application/vnd.github.raw" if raw else "application/vnd.github+json"))
     req.add_header("User-Agent", f"pdf-manager/{__version__}")
     req.add_header("X-GitHub-Api-Version", "2022-11-28")
@@ -110,6 +138,11 @@ def _request(path, raw=False, accept=None):
     return req
 
 
+def _urlopen(req, timeout=TIMEOUT):
+    opener = urllib.request.build_opener(_TrustedRedirectHandler())
+    return opener.open(req, timeout=timeout)
+
+
 def _open(req):
     from pdfmanager import policy
 
@@ -117,8 +150,9 @@ def _open(req):
         policy.check_updates_allowed()
     except policy.PolicyError as exc:
         raise core.PdfManagerError(str(exc)) from None
+    _validate_update_url(req.full_url if hasattr(req, "full_url") else str(req))
     try:
-        return urllib.request.urlopen(req, timeout=TIMEOUT)
+        return _urlopen(req, timeout=TIMEOUT)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 404) and not _follows_branch():
             if exc.code == 404:

@@ -799,11 +799,21 @@ class MainActivity : AppCompatActivity() {
             val parsed = PairedComputersStore.parsePairingPayload(uri.toString())
             if (parsed != null) {
                 val (normUrl, name) = parsed
-                val saved = PairedComputersStore.upsert(this, normUrl, name)
-                showHomeScreen("Paired with ${saved.name} via QR link!")
-                showDesktopHubSheet()
+                val displayHost = CompanionSync.parseBaseAndToken(normUrl).first
+                AlertDialog.Builder(this)
+                    .setTitle("Pair ZPDF Desktop?")
+                    .setMessage("Allow ZPDF to pair with \"$name\" ($displayHost) on your local Wi-Fi?")
+                    .setPositiveButton("Pair") { _, _ ->
+                        val saved = PairedComputersStore.upsert(this, normUrl, name)
+                        showHomeScreen("Paired with ${saved.name} via QR link!")
+                        showDesktopHubSheet()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
                 return true
             }
+            Toast.makeText(this, "Blocked pairing link: only local Wi-Fi addresses are allowed.", Toast.LENGTH_LONG).show()
+            return true
         }
         return false
     }
@@ -831,7 +841,7 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = false
-            allowContentAccess = true
+            allowContentAccess = false
             builtInZoomControls = true
             displayZoomControls = false
             useWideViewPort = true
@@ -839,22 +849,25 @@ class MainActivity : AppCompatActivity() {
         }
         webView.addJavascriptInterface(ZpdfAndroidBridge(), "ZpdfAndroid")
         webView.setDownloadListener { dlUrl, _, _, _, _ ->
-            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(dlUrl))) } catch (_: Exception) {}
+            try {
+                val parsed = Uri.parse(dlUrl)
+                val scheme = (parsed.scheme ?: "").lowercase()
+                if (scheme == "http" || scheme == "https") {
+                    startActivity(Intent(Intent.ACTION_VIEW, parsed))
+                }
+            } catch (_: Exception) {}
         }
         webView.webViewClient = object : WebViewClient() {
-            private fun isPrivateLanHost(host: String): Boolean {
-                if (host == "127.0.0.1" || host == "localhost" || host == "10.0.2.2" || host.endsWith(".local")) return true
-                val parts = host.split(".")
-                if (parts.size != 4) return false
-                val octets = parts.map { it.toIntOrNull() ?: return false }
-                if (octets.any { it !in 0..255 }) return false
-                return octets[0] == 10 || (octets[0] == 192 && octets[1] == 168) || (octets[0] == 172 && octets[1] in 16..31)
-            }
-
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val url = request?.url ?: return false
-                if (isPrivateLanHost((url.host ?: "").lowercase())) return false
-                try { startActivity(Intent(Intent.ACTION_VIEW, url)) } catch (_: Exception) {}
+                val url = request?.url ?: return true
+                val activeUrl = savedServerUrl()
+                if (activeUrl != null && PairedComputersStore.isSameOrigin(url.toString(), activeUrl)) {
+                    return false
+                }
+                val scheme = (url.scheme ?: "").lowercase()
+                if (scheme == "http" || scheme == "https") {
+                    try { startActivity(Intent(Intent.ACTION_VIEW, url)) } catch (_: Exception) {}
+                }
                 return true
             }
 
@@ -1497,6 +1510,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun probeAndConnect(url: String, userInitiated: Boolean) {
+        val parsed = try { Uri.parse(url.trim()) } catch (_: Exception) { null }
+        val scheme = (parsed?.scheme ?: "").lowercase()
+        if (parsed == null || (scheme != "http" && scheme != "https") || !PairedComputersStore.isPrivateLanHost(parsed.host)) {
+            showHomeScreen("Blocked connection: ZPDF Companion only connects to local Wi-Fi computers.")
+            return
+        }
         val attempt = ++connectAttemptId
         if (userInitiated) {
             showHomeScreen("Connecting to $url…")
@@ -1507,7 +1526,7 @@ class MainActivity : AppCompatActivity() {
                     connectTimeout = CONNECT_PROBE_TIMEOUT_MS
                     readTimeout = CONNECT_PROBE_TIMEOUT_MS
                     requestMethod = "HEAD"
-                    instanceFollowRedirects = true
+                    instanceFollowRedirects = false
                 }
                 try {
                     conn.responseCode in 100..599
@@ -1775,7 +1794,12 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Downloading ZPDF v${info.latestVersion}…", Toast.LENGTH_SHORT).show()
         bgExecutor.execute {
             try {
-                val apkFile = UpdateChecker.downloadApk(this, url, info.latestVersion) { pct ->
+                val apkFile = UpdateChecker.downloadApk(
+                    context = this,
+                    downloadUrl = url,
+                    version = info.latestVersion,
+                    expectedSha256Url = info.apkSha256Url,
+                ) { pct ->
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
                             statusView?.text = "Downloading ZPDF v${info.latestVersion}… $pct%"
@@ -2144,7 +2168,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchCameraScanPage() {
         try {
-            val photoFile = File(cacheDir, "scan_page_${System.nanoTime()}.jpg")
+            val scanDir = File(cacheDir, "camera_scans").apply { mkdirs() }
+            val photoFile = File(scanDir, "scan_page_${System.nanoTime()}.jpg")
             val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
             activeCameraPhotoUri = uri
             takePhotoLauncher.launch(uri)
@@ -2171,6 +2196,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deliverPdfIntentToWebView(uri: Uri) {
+        val expectedOrigin = savedServerUrl() ?: return
         bgExecutor.execute {
             try {
                 val out = java.io.ByteArrayOutputStream()
@@ -2193,7 +2219,13 @@ class MainActivity : AppCompatActivity() {
                     if (c.moveToFirst()) name = c.getString(0) ?: name
                 }
                 val js = "window.zpdfOpenBase64Pdf && window.zpdfOpenBase64Pdf(${JSONObject.quote(b64)}, ${JSONObject.quote(name)});"
-                runOnUiThread { webView.evaluateJavascript(js, null) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val currentUrl = webView.url
+                    if (PairedComputersStore.isSameOrigin(currentUrl, expectedOrigin)) {
+                        webView.evaluateJavascript(js, null)
+                    }
+                }
             } catch (_: Exception) {
             }
         }

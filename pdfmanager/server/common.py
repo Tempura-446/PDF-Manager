@@ -44,24 +44,49 @@ STATIC_TYPES = {
 _PARAM = re.compile(r';\s*([\w*-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]*))')
 
 
-def _is_lan_host(host: str) -> bool:
-    """Return True if ``host`` (optional ``:port``) is a loopback, RFC-1918
-    private LAN IP, or ``.local`` mDNS hostname."""
+def _is_lan_host(host: str, expected_port: int | None = None) -> bool:
+    """Return True if ``host`` (with optional ``:port``) is a loopback, RFC-1918
+    private LAN IP, or ``.local`` mDNS hostname matching ``expected_port``."""
     import ipaddress
 
     raw = (host or "").strip()
-    if not raw:
+    if not raw or any(ch.isspace() for ch in raw):
         return False
+    port_str: str | None = None
     if raw.startswith("["):
-        name = raw[1:].split("]", 1)[0]
+        if "]" not in raw:
+            return False
+        name, rest = raw[1:].split("]", 1)
+        if rest:
+            if not rest.startswith(":"):
+                return False
+            port_str = rest[1:]
+    elif ":" in raw:
+        name, port_str = raw.rsplit(":", 1)
     else:
-        name = raw.rsplit(":", 1)[0]
+        name = raw
+    if port_str is not None:
+        if not port_str.isdigit():
+            return False
+        port_val = int(port_str)
+        if port_val < 1 or port_val > 65535:
+            return False
+        if expected_port is not None and port_val != int(expected_port):
+            return False
+    elif expected_port is not None and int(expected_port) != 80:
+        return False
     low = name.lower()
-    if low in ("localhost", "127.0.0.1", "::1") or (low.endswith(".local") and len(low) > 6 and ".." not in low):
+    if low in ("localhost", "127.0.0.1", "::1"):
         return True
+    if low.endswith(".local") and len(low) > 6 and ".." not in low:
+        labels = low[:-6].split(".")
+        if all(lbl and re.fullmatch(r"[a-z0-9-]+", lbl) for lbl in labels):
+            return True
     try:
         ip = ipaddress.ip_address(low)
-        return ip.is_private or ip.is_loopback or ip.is_link_local
+        if ip.is_multicast or ip.is_unspecified:
+            return False
+        return bool(ip.is_private or ip.is_loopback or ip.is_link_local)
     except ValueError:
         return False
 
@@ -444,6 +469,9 @@ def _page_csp(allow_eval):
             "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+MAX_MULTIPART_PARTS = 250
+
+
 def _parse_multipart(content_type, body):
     """Return (fields, files) where files is a list of (field name, filename, bytes).
 
@@ -460,10 +488,14 @@ def _parse_multipart(content_type, body):
     start = body.find(delimiter)
     if start < 0:
         raise UserError("expected a form upload")
+    part_count = 0
     while True:
         start += len(delimiter)
         if body[start:start + 2] == b"--":  # the closing delimiter
             break
+        part_count += 1
+        if part_count > MAX_MULTIPART_PARTS:
+            raise UserError(f"too many parts in upload ({MAX_MULTIPART_PARTS} max)")
         head_end = body.find(b"\r\n\r\n", start)
         end = body.find(b"\r\n" + delimiter, head_end + 4 if head_end >= 0 else start)
         if head_end < 0 or end < 0:
@@ -703,8 +735,20 @@ class HandlerBase(BaseHTTPRequestHandler):
         host = self.headers.get("Host", "")
         if host in self.allowed_hosts:
             return True
-        return bool(getattr(self, "lan_enabled", False)) and _is_lan_host(host)
+        if not bool(getattr(self, "lan_enabled", False)):
+            return False
+        srv = getattr(self, "server", None)
+        addr = getattr(srv, "server_address", None)
+        expected_port = addr[1] if isinstance(addr, tuple) and len(addr) >= 2 else None
+        return _is_lan_host(host, expected_port=expected_port)
 
+    def _is_loopback_client(self):
+        """Return True only when the TCP peer is a local loopback address."""
+        client = getattr(self, "client_address", None)
+        ip = str(client[0] if isinstance(client, tuple) and client else "").strip()
+        if ip.startswith("::ffff:"):
+            ip = ip[7:]
+        return ip in ("127.0.0.1", "::1")
 
     def _token_ok(self):
         ok = secrets.compare_digest(self.headers.get("X-Pdfm-Token", ""), self.token)
@@ -752,14 +796,17 @@ class HandlerBase(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             return None
-        ctype = STATIC_TYPES.get(Path(rel).suffix.lower(), "application/octet-stream")
+        ext = Path(rel).suffix.lower()
+        ctype = STATIC_TYPES.get(ext, "application/octet-stream")
+        extra = {"ETag": etag}
+        if ext == ".html":
+            extra["Content-Security-Policy"] = _page_csp(False)
+            extra["X-Frame-Options"] = "DENY"
         if gz is not None and "gzip" in self.headers.get("Accept-Encoding", "").lower():
-            return self._send(
-                HTTPStatus.OK, gz, ctype,
-                {"ETag": etag, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
-                cache=True,
-            )
-        return self._send(HTTPStatus.OK, data, ctype, {"ETag": etag}, cache=True)
+            extra["Content-Encoding"] = "gzip"
+            extra["Vary"] = "Accept-Encoding"
+            return self._send(HTTPStatus.OK, gz, ctype, extra, cache=True)
+        return self._send(HTTPStatus.OK, data, ctype, extra, cache=True)
 
     def _opened_path(self, key):
         """The file opened from this computer under id ``key`` (see

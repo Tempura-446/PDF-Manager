@@ -35,10 +35,59 @@ object PairedComputersStore {
         context.applicationContext.getSharedPreferences(MainActivity.COMPANION_PREFS_NAME, Context.MODE_PRIVATE)
 
     /**
+     * Return true only for loopback, RFC-1918 private LAN IPs, link-local IPs,
+     * or valid `.local` mDNS hostnames. Rejects public internet domains and IPs.
+     */
+    fun isPrivateLanHost(rawHost: String?): Boolean {
+        val host = (rawHost ?: "").trim().removePrefix("[").removeSuffix("]").lowercase()
+        if (host.isEmpty() || host.any { it.isWhitespace() }) return false
+        if (host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "10.0.2.2") return true
+        if (host.endsWith(".local") && host.length > 6 && !host.contains("..")) {
+            val labels = host.removeSuffix(".local").split(".")
+            if (labels.all { it.isNotEmpty() && it.matches(Regex("[a-z0-9-]+")) }) return true
+        }
+        // IPv6 ULA (fc00::/7) or link-local (fe80::/10)
+        if (host.contains(":")) {
+            return host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")
+        }
+        val parts = host.split(".")
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        return octets[0] == 10 ||
+            (octets[0] == 192 && octets[1] == 168) ||
+            (octets[0] == 172 && octets[1] in 16..31) ||
+            (octets[0] == 169 && octets[1] == 254)
+    }
+
+    /**
+     * Return true if two URLs share the exact same scheme, lowercased host, and effective port.
+     */
+    fun isSameOrigin(urlA: String?, urlB: String?): Boolean {
+        if (urlA.isNullOrBlank() || urlB.isNullOrBlank()) return false
+        return try {
+            val a = Uri.parse(urlA.trim())
+            val b = Uri.parse(urlB.trim())
+            val sa = (a.scheme ?: "").lowercase()
+            val sb = (b.scheme ?: "").lowercase()
+            if (sa != sb || (sa != "http" && sa != "https")) return false
+            val ha = (a.host ?: "").lowercase()
+            val hb = (b.host ?: "").lowercase()
+            if (ha.isEmpty() || ha != hb) return false
+            val pa = if (a.port > 0) a.port else if (sa == "https") 443 else 80
+            val pb = if (b.port > 0) b.port else if (sb == "https") 443 else 80
+            pa == pb
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Parse any ZPDF Desktop QR code or pairing link into `(normalizedUrl, suggestedName)`:
      * - `http://192.168.1.10:8765/mobile-drop#token=abc&name=Work-PC`
      * - `http://192.168.1.10:8765/#token=abc`
      * - `zpdf://pair?url=http://192.168.1.10:8765/#token=abc&name=MacBook`
+     * Rejects non-private / public internet hosts so pairing links cannot exfiltrate PDFs.
      */
     fun parsePairingPayload(raw: String): Pair<String, String>? {
         val trimmed = raw.trim()
@@ -65,6 +114,9 @@ object PairedComputersStore {
         val hashIdx = targetUrl.indexOf('#')
         val beforeHash = if (hashIdx >= 0) targetUrl.substring(0, hashIdx) else targetUrl
         val frag = if (hashIdx >= 0) targetUrl.substring(hashIdx + 1) else ""
+
+        val parsedTarget = try { Uri.parse(beforeHash) } catch (_: Exception) { null } ?: return null
+        if (!isPrivateLanHost(parsedTarget.host)) return null
 
         var token = ""
         if (frag.isNotEmpty()) {

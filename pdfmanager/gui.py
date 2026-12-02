@@ -109,19 +109,52 @@ from pdfmanager.server.operations import (
 class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRoutesMixin, HandlerBase):
     # pywebview's JavaScript bridge needs eval(); only allowed in the desktop window.
 
+    _LAN_GET_EXACT = frozenset({
+        "/", "/mobile-drop", "/manifest.webmanifest", "/sw.js",
+        "/api/operations", "/api/events",
+        "/api/companion/info", "/api/companion/qr", "/api/companion/files",
+        "/api/companion/library", "/api/companion/library/download",
+        "/api/companion/sync", "/api/tts/status",
+        "/api/i18n", "/api/i18n/catalog",
+    })
+    _LAN_GET_PREFIXES = (
+        "/static/", "/api/file/", "/api/render/", "/api/facts/", "/api/job/",
+    )
+    _LAN_POST_EXACT = frozenset({
+        "/api/ping", "/api/bye", "/api/unsaved",
+        "/api/companion/drop", "/api/companion/sync",
+        "/api/search/fast", "/api/tts/page-text", "/api/tts/speak",
+        "/api/inspect", "/api/facts", "/api/preview", "/api/run", "/api/keep",
+        "/api/outline", "/api/redact/find", "/api/redact/apply",
+        "/api/password/strength", "/api/crop", "/api/reader/compare",
+        "/api/comments/summary", "/api/comments/markdown",
+        "/api/comments/export", "/api/comments/import",
+    })
+    _LAN_POST_PREFIXES = ("/api/job/", "/api/form/")
 
-    # -- helpers -----------------------------------------------------------
+    def _lan_route_allowed(self, method: str, path: str) -> bool:
+        """Enforce loopback-only privilege separation for Desktop admin routes.
 
-
-
-
-
+        When LAN Companion mode is enabled, non-loopback peers on Wi-Fi may
+        only access reader/companion endpoints — never Desktop filesystem,
+        settings, watch-folder, updater, or local process routes.
+        """
+        if self._is_loopback_client():
+            return True
+        if method == "GET":
+            return path in self._LAN_GET_EXACT or path.startswith(self._LAN_GET_PREFIXES)
+        if method == "POST":
+            return path in self._LAN_POST_EXACT or path.startswith(self._LAN_POST_PREFIXES)
+        return False
 
     # -- routes ------------------------------------------------------------
 
     def do_GET(self):
         if not self._host_ok():
             return self._error(HTTPStatus.FORBIDDEN, "bad host")
+        path = self.path.split("?", 1)[0]
+        if not self._lan_route_allowed("GET", path):
+            return self._error(HTTPStatus.FORBIDDEN, "this action is only available from this computer")
         try:
             return self._do_get()
         except (UserError, core.PdfManagerError) as exc:
@@ -132,7 +165,8 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
         if path == "/":
             page = resources.files("pdfmanager").joinpath("gui.html").read_text("utf-8")
             return self._send(HTTPStatus.OK, page, "text/html; charset=utf-8",
-                              {"Content-Security-Policy": _page_csp(self.allow_eval)})
+                              {"Content-Security-Policy": _page_csp(self.allow_eval),
+                               "X-Frame-Options": "DENY"})
         if path.startswith("/static/"):
             return self._static(path[len("/static/"):])
         if path == "/manifest.webmanifest":
@@ -168,11 +202,9 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
 
             port = self.server.server_address[1]
             lan_on = bool(getattr(self, "lan_enabled", False))
-            host = self.headers.get("Host") or f"127.0.0.1:{port}"
-            if lan_on and host.startswith(("127.0.0.1", "localhost")):
-                lan_ip = _detect_lan_ip()
-                if lan_ip:
-                    host = f"{lan_ip}:{port}"
+            # Never reflect an untrusted Host header into pairing URLs / QR codes.
+            lan_ip = _detect_lan_ip() if lan_on else ""
+            host = f"{lan_ip}:{port}" if lan_ip else f"127.0.0.1:{port}"
             pc_name = socket.gethostname().strip() or "ZPDF Desktop"
             name_q = urllib.parse.quote(pc_name, safe="")
             mobile_drop_url = f"http://{host}/mobile-drop#token={self.token}&name={name_q}"
@@ -324,9 +356,18 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
     def do_POST(self):
         if not self._host_ok():
             return self._error(HTTPStatus.FORBIDDEN, "bad host")
-        if self.path.split("?", 1)[0] == "/api/bye":
+        req_path = self.path.split("?", 1)[0]
+        if not self._lan_route_allowed("POST", req_path):
+            try:
+                unread = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                unread = 0
+            if 0 < unread <= 1_000_000:
+                self.rfile.read(unread)
+            return self._error(HTTPStatus.FORBIDDEN, "this action is only available from this computer")
+        if req_path == "/api/bye":
             return self._bye()
-        if self.path.split("?", 1)[0] == "/api/instance":
+        if req_path == "/api/instance":
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:

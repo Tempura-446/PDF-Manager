@@ -76,11 +76,13 @@ def test_download_standalone_release_verifies_sha256(tmp_path: Path, monkeypatch
     digest = hashlib.sha256(payload).hexdigest()
     sha_text = f"{digest}  ZPDF-2.4.0-windows-standalone.zip\n".encode("ascii")
 
+    win_zip_url = "https://github.com/Tempura-446/ZPDF-releases/releases/download/v2.4.0/win.zip"
+    win_sha_url = "https://github.com/Tempura-446/ZPDF-releases/releases/download/v2.4.0/win.sha"
     release_json = json.dumps({
         "tag_name": "v2.4.0",
         "assets": [
-            {"name": "ZPDF-2.4.0-windows-standalone.zip", "url": "https://mock/win.zip"},
-            {"name": "ZPDF-2.4.0-windows-standalone.zip.sha256", "url": "https://mock/win.sha"},
+            {"name": "ZPDF-2.4.0-windows-standalone.zip", "url": win_zip_url},
+            {"name": "ZPDF-2.4.0-windows-standalone.zip.sha256", "url": win_sha_url},
         ],
     }).encode("utf-8")
 
@@ -95,9 +97,9 @@ def test_download_standalone_release_verifies_sha256(tmp_path: Path, monkeypatch
         url = req.full_url if hasattr(req, "full_url") else str(req)
         if url.endswith("/releases/latest"):
             return _FakeResp(release_json)
-        if url == "https://mock/win.zip":
+        if url == win_zip_url:
             return _FakeResp(payload)
-        if url == "https://mock/win.sha":
+        if url == win_sha_url:
             return _FakeResp(sha_text)
         raise AssertionError(f"unexpected URL {url}")
 
