@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 data class UpdateInfo(
     val currentVersion: String,
@@ -15,6 +16,7 @@ data class UpdateInfo(
     val apkDownloadUrl: String?,
     val releasePageUrl: String,
     val releaseNotes: String,
+    val apkSha256Url: String? = null,
 )
 
 /**
@@ -24,11 +26,28 @@ data class UpdateInfo(
 object UpdateChecker {
     private const val RELEASES_API = "https://api.github.com/repos/Tempura-446/ZPDF-releases/releases/latest"
     const val RELEASES_WEB_URL = "https://github.com/Tempura-446/ZPDF-releases/releases"
+    private val TRUSTED_UPDATE_HOSTS = setOf(
+        "api.github.com",
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    )
     private const val PREFS_NAME = "zpdf_updater_prefs"
     private const val KEY_LAST_CHECK_MS = "last_check_ms"
     private const val KEY_AUTO_CHECK = "auto_check"
     private const val KEY_DISMISSED_TAG = "dismissed_tag"
     private const val CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+
+    fun isTrustedUpdateUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        return try {
+            val u = URL(rawUrl.trim())
+            u.protocol.equals("https", ignoreCase = true) &&
+                u.host.lowercase() in TRUSTED_UPDATE_HOSTS
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -102,17 +121,34 @@ object UpdateChecker {
             val tag = json.optString("tag_name", "").trim()
             if (tag.isEmpty()) return null
             val latestClean = tag.removePrefix("v")
-            val htmlUrl = json.optString("html_url", RELEASES_WEB_URL)
+            val htmlUrl = json.optString("html_url", RELEASES_WEB_URL).let {
+                if (isTrustedUpdateUrl(it)) it else RELEASES_WEB_URL
+            }
             val notes = json.optString("body", "").trim()
+            var apkName: String? = null
             var apkUrl: String? = null
+            var apkShaUrl: String? = null
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val a = assets.optJSONObject(i) ?: continue
                     val name = a.optString("name", "")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = a.optString("browser_download_url", "").takeIf { it.isNotBlank() }
-                        break
+                    val dl = a.optString("browser_download_url", "").takeIf { isTrustedUpdateUrl(it) }
+                    if (dl != null && name.endsWith(".apk", ignoreCase = true) && apkUrl == null) {
+                        apkName = name
+                        apkUrl = dl
+                    }
+                }
+                if (apkName != null) {
+                    val expectedShaName = "$apkName.sha256"
+                    for (i in 0 until assets.length()) {
+                        val a = assets.optJSONObject(i) ?: continue
+                        val name = a.optString("name", "")
+                        val dl = a.optString("browser_download_url", "").takeIf { isTrustedUpdateUrl(it) }
+                        if (dl != null && name.equals(expectedShaName, ignoreCase = true)) {
+                            apkShaUrl = dl
+                            break
+                        }
                     }
                 }
             }
@@ -124,6 +160,7 @@ object UpdateChecker {
                 apkDownloadUrl = apkUrl,
                 releasePageUrl = htmlUrl,
                 releaseNotes = notes,
+                apkSha256Url = apkShaUrl,
             )
         } catch (_: Exception) {
             null
@@ -132,16 +169,69 @@ object UpdateChecker {
         }
     }
 
+    private fun openTrustedGet(context: Context, initialUrl: String): HttpURLConnection {
+        var currentUrl = initialUrl.trim()
+        var redirects = 0
+        while (true) {
+            if (!isTrustedUpdateUrl(currentUrl)) {
+                throw SecurityException("Refusing untrusted update URL")
+            }
+            val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "ZPDF-Android/${currentVersionName(context)}")
+            }
+            val code = c.responseCode
+            if (code in 301..303 || code == 307 || code == 308) {
+                val loc = c.getHeaderField("Location")
+                c.disconnect()
+                if (loc.isNullOrBlank() || redirects >= 6) {
+                    throw IllegalStateException("Too many redirects while downloading update")
+                }
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                redirects++
+                continue
+            }
+            if (code !in 200..299) {
+                c.disconnect()
+                throw IllegalStateException("Download failed (HTTP $code)")
+            }
+            return c
+        }
+    }
+
+    private fun fetchExpectedSha256(context: Context, sha256Url: String): String {
+        val conn = openTrustedGet(context, sha256Url)
+        try {
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val match = Regex("\\b([0-9a-fA-F]{64})\\b").find(text)
+                ?: throw SecurityException("Invalid SHA-256 checksum file format")
+            return match.groupValues[1].lowercase()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /**
-     * Download the release APK into app cache (`cacheDir/updates/`) with redirect handling and progress callback.
+     * Download the release APK into app cache (`cacheDir/updates/`) with strict HTTPS +
+     * GitHub host allowlist on all redirects and cryptographic SHA-256 verification.
      * Call from a background thread.
      */
     fun downloadApk(
         context: Context,
         downloadUrl: String,
         version: String,
+        expectedSha256Url: String? = null,
         onProgress: ((Int) -> Unit)? = null,
     ): File {
+        if (!isTrustedUpdateUrl(downloadUrl)) {
+            throw SecurityException("Refusing untrusted APK download URL")
+        }
+        val expectedHash = expectedSha256Url?.takeIf { it.isNotBlank() }?.let {
+            fetchExpectedSha256(context, it)
+        }
         val updatesDir = File(context.applicationContext.cacheDir, "updates").apply { mkdirs() }
         updatesDir.listFiles()?.forEach { old ->
             try { old.delete() } catch (_: Exception) {}
@@ -150,41 +240,13 @@ object UpdateChecker {
         val partFile = File(updatesDir, "ZPDF-$safeVer-android.apk.part")
         val finalFile = File(updatesDir, "ZPDF-$safeVer-android.apk")
 
-        var currentUrl = downloadUrl
-        var redirects = 0
         var conn: HttpURLConnection? = null
         try {
-            while (true) {
-                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 30_000
-                    instanceFollowRedirects = false
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", "ZPDF-Android/${currentVersionName(context)}")
-                }
-                val code = c.responseCode
-                if (code in 301..303 || code == 307 || code == 308) {
-                    val loc = c.getHeaderField("Location")
-                    c.disconnect()
-                    if (loc.isNullOrBlank() || redirects >= 6) {
-                        throw IllegalStateException("Too many redirects while downloading APK")
-                    }
-                    currentUrl = URL(URL(currentUrl), loc).toString()
-                    redirects++
-                    continue
-                }
-                if (code !in 200..299) {
-                    c.disconnect()
-                    throw IllegalStateException("Download failed (HTTP $code)")
-                }
-                conn = c
-                break
-            }
-
-            val activeConn = conn ?: throw IllegalStateException("No connection")
+            val activeConn = openTrustedGet(context, downloadUrl).also { conn = it }
             val totalBytes = activeConn.contentLengthLong
             var downloaded = 0L
             var lastPct = -1
+            val digest = MessageDigest.getInstance("SHA-256")
             activeConn.inputStream.use { input ->
                 partFile.outputStream().use { out ->
                     val buf = ByteArray(16 * 1024)
@@ -192,6 +254,7 @@ object UpdateChecker {
                         val n = input.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)
+                        digest.update(buf, 0, n)
                         downloaded += n
                         if (totalBytes > 0L) {
                             val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
@@ -208,6 +271,13 @@ object UpdateChecker {
             if (actualLen < 100_000L) {
                 partFile.delete()
                 throw IllegalStateException("Downloaded APK is unexpectedly small ($actualLen bytes)")
+            }
+            if (expectedHash != null) {
+                val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                    partFile.delete()
+                    throw SecurityException("APK SHA-256 verification failed")
+                }
             }
             if (finalFile.exists()) finalFile.delete()
             if (!partFile.renameTo(finalFile)) {

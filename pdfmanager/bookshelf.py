@@ -121,6 +121,7 @@ def _all_items_cached(folders):
         if not root.is_dir():
             continue
         try:
+            root_resolved = root.resolve()
             entries = sorted(root.iterdir(), key=lambda p: _natural_key(p.name))
         except OSError:
             continue
@@ -130,7 +131,13 @@ def _all_items_cached(folders):
             ext = entry.suffix.lower()
             if ext not in BOOK_EXTS or entry.name.startswith("."):
                 continue
-            resolved = str(entry.resolve())
+            try:
+                resolved_path = entry.resolve()
+            except OSError:
+                continue
+            if not resolved_path.is_relative_to(root_resolved):
+                continue
+            resolved = str(resolved_path)
             if resolved in seen:
                 continue
             seen.add(resolved)

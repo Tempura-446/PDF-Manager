@@ -9,16 +9,34 @@ It never transmits the session auth token over unencrypted UDP.
 
 from __future__ import annotations
 
+from collections import deque
+import ipaddress
 import json
 import logging
 import socket
 import threading
+import time
 
 from pdfmanager import __version__
 
 DISCOVERY_PORT = 48765
 PROBE_MAGIC = b"ZPDF_DISCOVER_V1"
+_RATE_WINDOW_S = 1.0
+_PER_IP_MAX_REPLIES = 3
+_GLOBAL_MAX_REPLIES = 20
+_MAX_TRACKED_IPS = 256
 _LOG = logging.getLogger("zpdf.lan_beacon")
+
+
+def _is_private_lan_ip(ip_str: str) -> bool:
+    """Return True only for loopback, RFC-1918 private, or link-local IP addresses."""
+    try:
+        ip = ipaddress.ip_address((ip_str or "").strip())
+    except ValueError:
+        return False
+    if ip.is_multicast or ip.is_unspecified:
+        return False
+    return bool(ip.is_private or ip.is_loopback or ip.is_link_local)
 
 
 class LanDiscoveryBeacon:
@@ -31,6 +49,34 @@ class LanDiscoveryBeacon:
         self._stop = threading.Event()
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
+        self._global_hits: deque[float] = deque()
+        self._ip_hits: dict[str, deque[float]] = {}
+
+    def _allow_reply(self, src_ip: str, now: float | None = None) -> bool:
+        """Enforce private-LAN source IP and per-IP + global rate limits."""
+        if not _is_private_lan_ip(src_ip):
+            return False
+        t = time.monotonic() if now is None else float(now)
+        cutoff = t - _RATE_WINDOW_S
+        while self._global_hits and self._global_hits[0] < cutoff:
+            self._global_hits.popleft()
+        if len(self._global_hits) >= _GLOBAL_MAX_REPLIES:
+            return False
+        if src_ip not in self._ip_hits and len(self._ip_hits) >= _MAX_TRACKED_IPS:
+            # Evict stale entries first to prevent unbounded memory growth.
+            stale = [k for k, dq in self._ip_hits.items() if not dq or dq[-1] < cutoff]
+            for k in stale:
+                self._ip_hits.pop(k, None)
+            if len(self._ip_hits) >= _MAX_TRACKED_IPS:
+                self._ip_hits.pop(next(iter(self._ip_hits)), None)
+        bucket = self._ip_hits.setdefault(src_ip, deque())
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= _PER_IP_MAX_REPLIES:
+            return False
+        bucket.append(t)
+        self._global_hits.append(t)
+        return True
 
     def payload_bytes(self) -> bytes:
         return json.dumps(
@@ -76,9 +122,15 @@ class LanDiscoveryBeacon:
                 data, addr = sock.recvfrom(256)
             except socket.timeout:
                 continue
-            except OSError:
+            except ConnectionResetError:
+                # Windows raises WSAECONNRESET (10054) when an earlier UDP reply
+                # hits a closed peer port; keep the beacon alive.
+                continue
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 10054 or getattr(exc, "errno", None) == 10054:
+                    continue
                 break
-            if data.strip() == PROBE_MAGIC:
+            if data.strip() == PROBE_MAGIC and self._allow_reply(addr[0]):
                 try:
                     sock.sendto(reply, addr)
                 except OSError:

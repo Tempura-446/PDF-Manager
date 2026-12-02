@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="zpdf_cache" path="." />
-    <files-path name="zpdf_files" path="." />
+    <cache-path name="zpdf_updates" path="updates/" />
+    <cache-path name="zpdf_pro_scans" path="pro_scans/" />
+    <cache-path name="zpdf_camera_scans" path="camera_scans/" />
+    <files-path name="zpdf_scans" path="scans/" />
+    <files-path name="zpdf_desktop_sync" path="desktop_sync/" />
 </paths>

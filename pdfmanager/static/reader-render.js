@@ -979,7 +979,8 @@ export const ReaderRender = (Base) => class extends Base {
             this.pdfViewer.currentPageNumber = act.page;
           } else if (act.type === "url" && /^https?:/i.test(act.url || "")) {
             this._lastOpenedUrl = act.url;
-            window.open(act.url, "_blank", "noopener,noreferrer");
+            if (typeof this._openLink === "function") this._openLink(act.url);
+            else window.open(act.url, "_blank", "noopener,noreferrer");
           } else if (act.type === "email") {
             const q = act.subject ? `?subject=${encodeURIComponent(act.subject)}` : "";
             const mailto = `mailto:${act.to || ""}${q}`;

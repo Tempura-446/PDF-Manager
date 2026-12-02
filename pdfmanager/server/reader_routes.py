@@ -917,14 +917,16 @@ class ReaderRoutesMixin:
         book_path = bookshelf.find_by_id(book_id)
         if book_path is None or not book_path.is_file():
             raise UserError("book not found in Desktop Bookshelf")
-        raw = book_path.read_bytes()
+        size = book_path.stat().st_size
         ctype = "application/pdf" if book_path.suffix.lower() == ".pdf" else "application/octet-stream"
-        return self._send(
-            HTTPStatus.OK,
-            raw,
-            ctype,
-            _download_headers(book_path.name),
-        )
+        self._start(HTTPStatus.OK, ctype, size, _download_headers(book_path.name))
+        with book_path.open("rb") as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        return None
 
     @staticmethod
     def _blend_desktop_bookshelf_progress(items: dict):

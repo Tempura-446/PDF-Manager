@@ -1,54 +1,41 @@
-# Security
+# Security Policy & Threat Model — ZPDF
 
-## Reporting a vulnerability
+ZPDF is a **100% offline-first** PDF suite for Desktop (Windows, macOS, Linux) and Android. By design, your documents never leave your device unless you explicitly opt in to local Wi-Fi Companion mode (`--lan`) or configure your own external translation endpoint.
 
-Please don't report a security problem in a public issue. Report it
-privately instead, through GitHub's private vulnerability reporting:
+## Threat Model & Hardened Surfaces
 
-1. Go to the repository's **Security** tab
-   (<https://github.com/Tempura-446/PDF-Manager/security>).
-2. Choose **Report a vulnerability**, and describe the problem: what it
-   is, the ZPDF version, how to make it happen (a sample file helps, if
-   it's safe to share), and what someone could do with it.
+### 1. Local HTTP Server & Opt-In LAN Companion (`pdfmanager/gui.py`, `pdfmanager/server/common.py`, `pdfmanager/lan_beacon.py`)
+- **Loopback-only by default**: ZPDF binds to `127.0.0.1` with a random ephemeral port and a per-session 256-bit `X-Pdfm-Token` (`secrets.token_urlsafe(32)`).
+- **Strict `Host` + Port Binding**: Every request checks the `Host` header against the exact bound port and rejects public domains, multicast, and malformed hosts (preventing DNS rebinding).
+- **Loopback-Only Privilege Separation**: When opt-in LAN Companion mode (`--lan`) is enabled, non-loopback peers on Wi-Fi are restricted to companion/reader routes (`/`, `/mobile-drop`, `/api/companion/*`, `/api/file/*`, `/api/render/*`, `/api/search/fast`, etc.). Privileged Desktop routes (`/api/settings`, `/api/library/folder`, `/api/watch/*`, `/api/folder`, `/api/save/*`, `/api/update/*`, `/api/shellmenu`, `/api/quit`, `/api/instance`) return `403 Forbidden` to non-loopback clients even if they hold the session token.
+- **No `Host` Header Reflection**: Pairing URLs and QR codes (`/api/companion/info`, `/api/companion/qr`) are generated exclusively from the server's detected LAN IP and bound port.
+- **Hardened UDP Discovery Beacon**: `LanDiscoveryBeacon` never transmits auth tokens over UDP, drops packets from non-private/public IPs, enforces per-IP (3/sec) and global (20/sec) rate limits, and survives Windows `WSAECONNRESET` (10054) ICMP resets. Android discovery uses only the UDP packet's source IP (`resp.address.hostAddress`) and validates it is a private LAN address.
+- **Filesystem & Upload Containment**: Bookshelf scanning rejects symlinks that resolve outside the configured library folder. Multipart uploads enforce a maximum part cap (`MAX_MULTIPART_PARTS = 250`), and Bookshelf companion downloads stream in 64 KB chunks.
 
-Only the owner sees the report. You'll get an answer there, usually within
-a week, and the fix goes into the next release. You're credited in the
-changelog if you want to be.
+### 2. Local WebViews (`pywebview` & Android `WebView`) & QR Pairing
+- **Strict CSP & Anti-Clickjacking**: Both `/` and `/mobile-drop` serve `Content-Security-Policy` with `object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+- **PDF Link Confirmation**: External URLs inside PDFs (including push-button actions) route through a user confirmation prompt and only allow `http:`/`https:`.
+- **Android WebView Confinement**:
+  - `allowFileAccess = false` and `allowContentAccess = false`.
+  - In-WebView navigation is strictly pinned to the active paired Desktop's exact `scheme://host:port` origin (`PairedComputersStore.isSameOrigin`).
+  - External `Intent.ACTION_VIEW` launches from WebView navigation and download listeners are restricted to `http`/`https` schemes.
+  - Base64 PDF injection (`deliverPdfIntentToWebView`) verifies `webView.url` matches the active paired PC origin before evaluating JavaScript.
+- **Anti-Hijack QR & Deep-Link Pairing**:
+  - `PairedComputersStore.parsePairingPayload()` and `probeAndConnect()` strictly require private LAN/loopback/`.local` hosts, blocking public internet URLs.
+  - `zpdf://pair` deep links always present an explicit user confirmation dialog showing the computer name and LAN address before pairing.
+- **Scoped `FileProvider`**: `file_paths.xml` exposes only explicit subdirectories (`updates/`, `pro_scans/`, `camera_scans/`, `scans/`, `desktop_sync/`) — never root `cacheDir` or `filesDir`.
 
-(For the owner: the button only appears once private vulnerability
-reporting is turned on, in the repository's **Settings › Code security ›
-Private vulnerability reporting**.)
+### 3. Installers & Auto-Updaters
+- **Cryptographic SHA-256 Verification**: Both Desktop (`pdfmanager/update.py`) and Android (`UpdateChecker.kt`) verify downloaded release artifacts against their published `.sha256` checksums before installation or handoff.
+- **HTTPS + GitHub Host Allowlist (Including Redirects)**: Both Desktop and Android updaters enforce `https://` and a strict GitHub host allowlist (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) on the initial request and every HTTP redirect.
+- **Windows Installer Hardening**:
+  - `Install ZPDF.cmd` invokes `"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"` by absolute system path (preventing CWD binary hijacking).
+  - `packaging/windows/install.ps1` downloads the Python installer into a newly created per-run random temp directory (`(New-Guid).Guid`, compatible with PowerShell Constrained Language Mode), verifies its Python Software Foundation Authenticode signature, and removes the temp directory in a `finally` block.
 
-## Supported versions
+## Automated Security Verification
 
-Only the latest release, from
-[ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases),
-gets security fixes. The app's **Update** button installs it. Older
-versions are not fixed; update first and check the problem is still there.
+Security controls are continuously verified in CI via [`tests/test_security_audit.py`](tests/test_security_audit.py), [`tests/test_privacy.py`](tests/test_privacy.py), and [`tests/test_code_quality.py`](tests/test_code_quality.py).
 
-## In scope
+## Reporting a Vulnerability
 
-- Opening a PDF, image, Office or other file in ZPDF that makes it run
-  code, read or write files it shouldn't, or hang or crash in a way a
-  hostile file could use.
-- The app's built-in server (on `127.0.0.1`, with its token): anything
-  that lets another program or a web page in a browser use it without the
-  token.
-- Passwords, encryption, redaction, removing hidden data and digital ID
-  signatures that don't do what they say: text left behind after
-  redaction, a weak or wrong encryption, a signature shown as valid that
-  isn't.
-- The installer and the Update button: anything that would install a
-  release that isn't the owner's, or a changed package.
-- Leaks of your documents or their names, for example into the log or the
-  diagnostics ZPDF copies.
-
-## Not in scope
-
-- Problems in other software ZPDF uses (pdf.js, pypdf, Python, Windows,
-  Tesseract, Ghostscript, LibreOffice and so on): report those to their
-  makers. If ZPDF uses one in an unsafe way, that is in scope.
-- Someone who already controls your computer or your user account.
-- Copies of ZPDF changed by someone else, or not downloaded from
-  ZPDF-releases.
-- The "Windows protected your PC" warning: the app isn't code-signed yet.
+If you discover a security issue in ZPDF, please open a private security advisory on GitHub (`Tempura-446/PDF-Manager` → Security → Report a vulnerability) with reproduction steps.
