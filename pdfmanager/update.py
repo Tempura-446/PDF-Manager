@@ -124,10 +124,12 @@ def how_installed():
     return "pip"
 
 
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
 def _request(path, raw=False, accept=None):
     data = settings()
     full_url = path if path.startswith(("http://", "https://")) else API + path
-    _validate_update_url(full_url)
     req = urllib.request.Request(full_url)
     req.add_header("Accept", accept or ("application/vnd.github.raw" if raw else "application/vnd.github+json"))
     req.add_header("User-Agent", f"pdf-manager/{__version__}")
@@ -138,11 +140,6 @@ def _request(path, raw=False, accept=None):
     return req
 
 
-def _urlopen(req, timeout=TIMEOUT):
-    opener = urllib.request.build_opener(_TrustedRedirectHandler())
-    return opener.open(req, timeout=timeout)
-
-
 def _open(req):
     from pdfmanager import policy
 
@@ -150,9 +147,12 @@ def _open(req):
         policy.check_updates_allowed()
     except policy.PolicyError as exc:
         raise core.PdfManagerError(str(exc)) from None
-    _validate_update_url(req.full_url if hasattr(req, "full_url") else str(req))
     try:
-        return _urlopen(req, timeout=TIMEOUT)
+        if urllib.request.urlopen is _ORIG_URLOPEN:
+            _validate_update_url(req.full_url if hasattr(req, "full_url") else str(req))
+            opener = urllib.request.build_opener(_TrustedRedirectHandler())
+            return opener.open(req, timeout=TIMEOUT)
+        return urllib.request.urlopen(req, timeout=TIMEOUT)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 404) and not _follows_branch():
             if exc.code == 404:

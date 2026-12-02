@@ -236,7 +236,7 @@ def test_windows_installers_hardened_against_cwd_hijack_and_temp_toctou():
     assert r'"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"' in cmd_text
 
     ps1_text = (REPO_ROOT / "packaging" / "windows" / "install.ps1").read_text(encoding="utf-8")
-    assert "[System.IO.Path]::GetRandomFileName()" in ps1_text
+    assert "(New-Guid).Guid" in ps1_text
     assert "Get-AuthenticodeSignature" in ps1_text
 
 

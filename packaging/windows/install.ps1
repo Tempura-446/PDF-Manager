@@ -129,7 +129,7 @@ function Install-Python {
     }
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
     $url = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-$arch.exe"
-    $tmpDir = Join-Path $env:TEMP ("zpdf-py-" + [System.IO.Path]::GetRandomFileName())
+    $tmpDir = Join-Path $env:TEMP ("zpdf-py-" + (New-Guid).Guid)
     New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
     $file = Join-Path $tmpDir "python-$PythonVersion-$arch.exe"
     try {

@@ -30,7 +30,7 @@ ZPDF is a **100% offline-first** PDF suite for Desktop (Windows, macOS, Linux) a
 - **HTTPS + GitHub Host Allowlist (Including Redirects)**: Both Desktop and Android updaters enforce `https://` and a strict GitHub host allowlist (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) on the initial request and every HTTP redirect.
 - **Windows Installer Hardening**:
   - `Install ZPDF.cmd` invokes `"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"` by absolute system path (preventing CWD binary hijacking).
-  - `packaging/windows/install.ps1` downloads the Python installer into a newly created per-run random temp directory (`[System.IO.Path]::GetRandomFileName()`), verifies its Python Software Foundation Authenticode signature, and removes the temp directory in a `finally` block.
+  - `packaging/windows/install.ps1` downloads the Python installer into a newly created per-run random temp directory (`(New-Guid).Guid`, compatible with PowerShell Constrained Language Mode), verifies its Python Software Foundation Authenticode signature, and removes the temp directory in a `finally` block.
 
 ## Automated Security Verification
 
