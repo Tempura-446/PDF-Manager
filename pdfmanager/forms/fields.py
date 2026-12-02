@@ -35,6 +35,8 @@ def field_details(path, password=None):
     reader = core.open_pdf(path, password)
     acroform = reader.trailer["/Root"].get("/AcroForm")
     acroform = acroform.get_object() if acroform is not None else {}
+    if not isinstance(acroform, DictionaryObject):
+        acroform = {}
     rows = list(_widgets(reader.pages))
     shown, users = {}, {}
     seen = set()
@@ -49,6 +51,8 @@ def field_details(path, password=None):
     root = reader.trailer["/Root"]
     mark = root.get("/MarkInfo")
     mark = mark.get_object() if mark is not None else {}
+    if not isinstance(mark, DictionaryObject):
+        mark = {}
     tagged = bool(root.get("/StructTreeRoot") and mark.get("/Marked"))
     page_tabs = {}
     for pno, pg in enumerate(reader.pages, 1):
@@ -64,22 +68,35 @@ def field_details(path, password=None):
     found = {}
     for number, index, annot, field in rows:
         kind, name = _kind(field), _qualified_name(field)
-        flags = int(_inherited(field, "/Ff", 0))
+        try:
+            flags = int(_inherited(field, "/Ff", 0) or 0)
+        except (TypeError, ValueError):
+            flags = 0
         tooltip = _inherited(field, "/TU")
         fmt = _format_of(field) if kind in ("text", "multiline") else {}
         bounds = _range_of(field) if kind in ("text", "multiline") else {}
         calc_info = _calc_detail(field)
         font_name, font_size, text_color = _da_info(annot, field, acroform)
-        mk = annot.get("/MK") or {}
+        mk_raw = annot.get("/MK")
+        mk = mk_raw.get_object() if mk_raw is not None else {}
+        if not isinstance(mk, DictionaryObject):
+            mk = {}
         fill_color = _hex_of_colour(mk.get("/BG"), "")
         border_color = _hex_of_colour(mk.get("/BC"), "")
+        bs_raw = annot.get("/BS")
+        bs = bs_raw.get_object() if bs_raw is not None else {}
+        if not isinstance(bs, DictionaryObject):
+            bs = {}
         try:
-            border_width = float((annot.get("/BS") or {}).get("/W", 1 if border_color else 0))
+            border_width = float(bs.get("/W", 1 if border_color else 0))
         except (TypeError, ValueError):
             border_width = 1 if border_color else 0
         if border_width.is_integer() if isinstance(border_width, float) else False:
             border_width = int(border_width)
-        q_val = int(_inherited(annot, "/Q", _inherited(field, "/Q", 0)) or 0)
+        try:
+            q_val = int(_inherited(annot, "/Q", _inherited(field, "/Q", 0)) or 0)
+        except (TypeError, ValueError):
+            q_val = 0
         align = {0: "left", 1: "center", 2: "right"}.get(q_val, "left")
         dv = _inherited(field, "/DV")
         dv_obj = dv.get_object() if dv is not None else None
@@ -110,7 +127,10 @@ def field_details(path, password=None):
         if kind in ("text", "multiline"):
             ml = _inherited(field, "/MaxLen")
             info["default_value"] = dv_str if isinstance(dv_str, str) else ""
-            info["max_length"] = int(ml) if ml is not None else 0
+            try:
+                info["max_length"] = int(ml) if ml is not None else 0
+            except (TypeError, ValueError):
+                info["max_length"] = 0
             info["comb"] = bool(flags & COMB)
             info["password"] = bool(flags & PASSWORD)
             info["scroll"] = not bool(flags & DO_NOT_SCROLL)

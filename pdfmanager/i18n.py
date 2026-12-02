@@ -981,6 +981,11 @@ def _http_download_to_file(
                             message=f"{progress_label} · {_fmt_bytes(got)}",
                             fraction_in_part=float(frac_start),
                         )
+        if got <= 0 or (raw_len and raw_len.isdigit() and got != int(raw_len)):
+            tmp_path.unlink(missing_ok=True)
+            raise core.PdfManagerError(
+                f"download was cut short for {url} ({got} of {raw_len or '?'} bytes); try again"
+            )
         tmp_path.replace(dest_path)
     except progress.Cancelled:
         tmp_path.unlink(missing_ok=True)

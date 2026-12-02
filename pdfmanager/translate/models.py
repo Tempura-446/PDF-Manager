@@ -143,11 +143,18 @@ class _SubwordBpe:
 
 def _load_tokenizer(model_path, spm):
     """Load a SentencePiece ``.model`` or subword-nmt ``bpe.model`` tokenizer."""
-    with open(model_path, "rb") as fh:
-        head = fh.read(32)
-    if head.startswith(b"#version:"):
-        return _SubwordBpe(model_path)
-    return spm.SentencePieceProcessor(model_file=str(model_path))
+    from pdfmanager.errors import PdfManagerError
+
+    try:
+        with open(model_path, "rb") as fh:
+            head = fh.read(32)
+        if head.startswith(b"#version:"):
+            return _SubwordBpe(model_path)
+        return spm.SentencePieceProcessor(model_file=str(model_path))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise PdfManagerError(
+            f"translation tokenizer failed to load ({exc}); re-download the language pack in Settings"
+        ) from None
 
 
 import collections
@@ -170,6 +177,8 @@ def _get_cached_ct2(ct2_dir, sp_src_path, sp_tgt_path, ctranslate2, spm):
     """Return ``(translator, sp_src, sp_tgt)`` from a byte-budgeted in-memory LRU
     cache with per-key single-flight loading, keyed by model directory, tokenizer
     paths, and ``model.bin`` mtime so re-downloaded packs invalidate stale entries."""
+    from pdfmanager.errors import PdfManagerError
+
     resolved = str(Path(ct2_dir).resolve())
     model_bin = Path(ct2_dir) / "model.bin"
     try:
@@ -208,9 +217,14 @@ def _get_cached_ct2(ct2_dir, sp_src_path, sp_tgt_path, ctranslate2, spm):
             inter = 2 if cpus >= 6 else 1
             intra = min(8, max(2, cpus // (2 * inter)))
             try:
-                tr = ctranslate2.Translator(str(ct2_dir), device="cpu", intra_threads=intra, inter_threads=inter)
-            except TypeError:
-                tr = ctranslate2.Translator(str(ct2_dir), device="cpu")
+                try:
+                    tr = ctranslate2.Translator(str(ct2_dir), device="cpu", intra_threads=intra, inter_threads=inter)
+                except TypeError:
+                    tr = ctranslate2.Translator(str(ct2_dir), device="cpu")
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise PdfManagerError(
+                    f"translation model failed to load ({exc}); re-download the language pack in Settings"
+                ) from None
         entry = (tr, sp_src, sp_tgt)
         with _CT2_CACHE_LOCK:
             _CT2_CACHE[key] = (entry, est_bytes)

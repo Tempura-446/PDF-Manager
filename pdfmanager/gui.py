@@ -324,6 +324,10 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
             return self._send(HTTPStatus.OK, {**update.check(), "can_restart": self._can_restart()})
         if path == "/api/diagnostics":
             return self._send(HTTPStatus.OK, applog.diagnostics(), "text/plain; charset=utf-8")
+        if path == "/api/health":
+            from pdfmanager import doctor
+
+            return self._send(HTTPStatus.OK, doctor.health_report())
         if path == "/api/licence":
             from pdfmanager import notices
 

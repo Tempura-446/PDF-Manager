@@ -193,6 +193,12 @@ def ensure_manga_ai(components=("detector", "ocr", "inpaint"), *, download=False
             if part.stat().st_size == 0:
                 part.unlink(missing_ok=True)
                 raise core.PdfManagerError(f"the {label} download was empty; try again")
+            if target.suffix.lower() == ".json":
+                try:
+                    json.loads(part.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    part.unlink(missing_ok=True)
+                    raise core.PdfManagerError(f"the {label} download was corrupted JSON; try again") from None
             os.replace(part, target)
             paths.append(target)
         if paths is not None:
@@ -200,8 +206,12 @@ def ensure_manga_ai(components=("detector", "ocr", "inpaint"), *, download=False
     return out
 
 
+_CUDA_FAILED = False
+
+
 def _ort_session(model_path):
-    """Create an ONNX Runtime InferenceSession with bounded CPU threads."""
+    """Create an ONNX Runtime InferenceSession with bounded CPU threads and CUDA->CPU fallback."""
+    global _CUDA_FAILED
     import onnxruntime as ort
 
     opts = ort.SessionOptions()
@@ -209,11 +219,17 @@ def _ort_session(model_path):
     cores = os.cpu_count() or 2
     opts.intra_op_num_threads = max(1, min(4, cores // 2 if cores > 2 else cores))
     avail = ort.get_available_providers() or ()
-    providers = []
-    if "CUDAExecutionProvider" in avail:
-        providers.append("CUDAExecutionProvider")
-    providers.append("CPUExecutionProvider")
-    return ort.InferenceSession(str(model_path), sess_options=opts, providers=providers)
+    if not _CUDA_FAILED and "CUDAExecutionProvider" in avail:
+        try:
+            return ort.InferenceSession(
+                str(model_path),
+                sess_options=opts,
+                providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+            )
+        except Exception as exc:
+            _CUDA_FAILED = True
+            logging.getLogger("zpdf.manga_ai").debug("manga_ai CUDA provider failed, falling back to CPU: %s", exc)
+    return ort.InferenceSession(str(model_path), sess_options=opts, providers=["CPUExecutionProvider"])
 
 
 def reset(component=None):

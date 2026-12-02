@@ -49,14 +49,22 @@ def _extract_pages_text(pdf_path: Path, password: str | None = None) -> list[str
 
     from pypdf import PdfReader
 
-    reader = PdfReader(str(pdf_path))
-    if reader.is_encrypted and password:
-        reader.decrypt(password)
-    for page in reader.pages:
-        try:
-            pages.append(page.extract_text() or "")
-        except Exception:
-            pages.append("")
+    try:
+        reader = PdfReader(str(pdf_path))
+        if reader.is_encrypted:
+            res = reader.decrypt(password or "")
+            if not res:
+                raise core.PdfManagerError("this PDF is password-protected; provide the password to search it")
+        for page in reader.pages:
+            try:
+                pages.append(page.extract_text() or "")
+            except Exception as _exc:
+                _LOG.debug("fast_search pypdf page extract: %s", _exc)
+                pages.append("")
+    except core.PdfManagerError:
+        raise
+    except Exception as exc:
+        raise core.PdfManagerError(f"could not read PDF for search: {exc}") from None
     return pages
 
 
@@ -173,13 +181,16 @@ def get_index(
     cache_key_path: Path | None = None,
 ) -> FastDocSearchIndex:
     """Return a cached FastDocSearchIndex for ``pdf_path``, building it on first access."""
+    import hashlib
+
     resolved = Path(pdf_path).resolve()
     key_source = Path(cache_key_path).resolve() if cache_key_path is not None else resolved
+    pw_tag = hashlib.sha256((password or "").encode("utf-8")).hexdigest()[:16]
     try:
         st = key_source.stat()
-        key = (str(key_source), int(st.st_mtime_ns), int(st.st_size))
+        key = (str(key_source), int(st.st_mtime_ns), int(st.st_size), pw_tag)
     except OSError:
-        key = (str(key_source), 0, 0)
+        key = (str(key_source), 0, 0, pw_tag)
 
     with _CACHE_LOCK:
         cached = _DOC_CACHE.get(key)

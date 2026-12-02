@@ -447,15 +447,25 @@ def _parse_llm_json_list(raw_content, expected_len):
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text).strip()
+    parsed = None
     try:
         parsed = json.loads(text)
     except ValueError:
-        m = re.search(r"\[.*\]", text, re.S)
-        if not m:
-            return None
-        try:
-            parsed = json.loads(m.group(0))
-        except ValueError:
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(text):
+            if ch not in ("[", "{"):
+                continue
+            try:
+                cand, _ = decoder.raw_decode(text, idx)
+            except ValueError:
+                continue
+            if isinstance(cand, list) and len(cand) == expected_len:
+                return [str(x) for x in cand]
+            if isinstance(cand, dict) and parsed is None:
+                parsed = cand
+            elif isinstance(cand, list) and parsed is None:
+                parsed = cand
+        if parsed is None:
             return None
     if isinstance(parsed, dict):
         for key in ("translations", "items", "result", "output"):

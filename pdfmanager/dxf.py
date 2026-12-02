@@ -88,17 +88,23 @@ def _parse_scale(scale) -> dict | None:
     """Normalise a scale specification into ``{"ratio": float, "units": str}`` or None."""
     if not scale:
         return None
-    if isinstance(scale, dict) and scale.get("ratio"):
+    if isinstance(scale, dict) and scale.get("ratio") is not None:
+        ratio = float(scale["ratio"])
+        if ratio <= 0:
+            raise core.PdfManagerError(f"Unsupported scale {scale!r} (ratio must be greater than zero).")
         units = str(scale.get("units") or "m").lower()
         if units not in _PT_PER_UNIT:
             units = "m"
-        return {"ratio": float(scale["ratio"]), "units": units}
+        return {"ratio": ratio, "units": units}
     text = str(scale).strip().lower()
     if not text or text == "fit":
         return None
     m = re.match(r"^1\s*:\s*([0-9]+(?:\.[0-9]+)?)$", text)
     if m:
-        return {"ratio": float(m.group(1)), "units": "m"}
+        ratio = float(m.group(1))
+        if ratio > 0:
+            return {"ratio": ratio, "units": "m"}
+        raise core.PdfManagerError(f"Unsupported scale {scale!r} (ratio must be greater than zero).")
     try:
         val = float(text)
         if val > 0:
@@ -699,7 +705,8 @@ def _entity_rgb(entity, doc, monochrome: bool) -> tuple[float, float, float]:
     else:
         aci = entity.dxf.color
         if aci == 256:  # BYLAYER
-            layer = doc.layers.get(entity.dxf.layer)
+            lname = entity.dxf.layer
+            layer = doc.layers.get(lname) if lname in doc.layers else None
             if layer is not None:
                 if layer.dxf.hasattr("true_color"):
                     rgb = dxf_colors.int2rgb(layer.dxf.true_color)
@@ -718,7 +725,8 @@ def _entity_rgb(entity, doc, monochrome: bool) -> tuple[float, float, float]:
 def _entity_lw_pt(entity, doc) -> float:
     lw = entity.dxf.get("lineweight", -1)
     if lw == -1:  # BYLAYER
-        layer = doc.layers.get(entity.dxf.layer)
+        lname = entity.dxf.layer
+        layer = doc.layers.get(lname) if lname in doc.layers else None
         if layer is not None:
             lw = layer.dxf.get("lineweight", -3)
     if lw is None or lw < 0:

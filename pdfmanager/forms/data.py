@@ -5,7 +5,7 @@ import json
 import re
 
 from pypdf.generic import (ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject,
-                           FloatObject, NameObject, NumberObject, TextStringObject)
+                           FloatObject, NameObject, NumberObject, StreamObject, TextStringObject)
 
 from pdfmanager import core
 from ._base import _inherited, _key, _kind, _qualified_name, _widgets
@@ -15,9 +15,11 @@ def _set_field_value(writer, field, widgets, kind, val):
     if kind in ("checkbox", "radio"):
         states = set()
         for w in widgets:
-            n = (w.get("/AP") or {}).get("/N")
+            ap = w.get("/AP")
+            ap = ap.get_object() if ap is not None else None
+            n = ap.get("/N") if isinstance(ap, DictionaryObject) else None
             n = n.get_object() if n is not None else None
-            if isinstance(n, dict):
+            if isinstance(n, DictionaryObject) and not isinstance(n, StreamObject):
                 states.update(str(k)[1:] for k in n.keys() if str(k) != "/Off")
         if kind == "checkbox":
             exp = next(iter(states), "Yes")
@@ -33,9 +35,11 @@ def _set_field_value(writer, field, widgets, kind, val):
             target = NameObject("/" + s) if s and s.lower() != "off" else NameObject("/Off")
         field[NameObject("/V")] = target
         for w in widgets:
-            n = (w.get("/AP") or {}).get("/N")
+            ap = w.get("/AP")
+            ap = ap.get_object() if ap is not None else None
+            n = ap.get("/N") if isinstance(ap, DictionaryObject) else None
             n = n.get_object() if n is not None else None
-            if isinstance(n, dict) and str(target) in n:
+            if isinstance(n, DictionaryObject) and not isinstance(n, StreamObject) and str(target) in n:
                 w[NameObject("/AS")] = target
             else:
                 w[NameObject("/AS")] = NameObject("/Off")

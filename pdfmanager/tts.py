@@ -64,7 +64,7 @@ def available_backends():
         except ImportError:
             has_kokoro = False
 
-    has_piper = bool(shutil.which("piper"))
+    has_piper = False
     if sys.platform == "win32":
         has_os = bool(shutil.which("powershell") or shutil.which("pwsh"))
     elif sys.platform == "darwin":
@@ -72,7 +72,7 @@ def available_backends():
     else:
         has_os = bool(shutil.which("espeak-ng") or shutil.which("espeak"))
 
-    preferred = "kokoro" if has_kokoro else ("piper" if has_piper else ("os" if has_os else "browser"))
+    preferred = "kokoro" if has_kokoro else ("os" if has_os else "browser")
     return {
         "kokoro": has_kokoro,
         "piper": has_piper,
@@ -156,11 +156,14 @@ def _synth_os_native(text, out_wav, *, speed=1.0):
         )
         import os
         env = {**os.environ, "ZPDF_TTS_OUT": str(out_wav), "ZPDF_TTS_TEXT": text}
-        res = subprocess.run(
-            [ps, "-NoProfile", "-NonInteractive", "-Command", script],
-            env=env, capture_output=True, text=True, timeout=120,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        try:
+            res = subprocess.run(
+                [ps, "-NoProfile", "-NonInteractive", "-Command", script],
+                env=env, capture_output=True, text=True, timeout=120,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise core.PdfManagerError(f"Windows speech synthesis failed: {exc}") from None
         if res.returncode != 0 or not out_wav.is_file():
             raise core.PdfManagerError(f"Windows speech synthesis failed: {res.stderr.strip()[:200]}")
         return "os_win_sapi"
@@ -173,8 +176,10 @@ def _synth_os_native(text, out_wav, *, speed=1.0):
         wpm = max(90, min(400, int(round(180 * spd))))
         aiff = out_wav.with_suffix(".aiff")
         try:
-            subprocess.run([say_exe, "-r", str(wpm), "-o", str(aiff), text], check=True, timeout=120)
+            subprocess.run([say_exe, "-r", str(wpm), "-o", str(aiff), "--", text], check=True, timeout=120)
             subprocess.run([af_exe, "-f", "WAVE", "-d", "LEI16@22050", str(aiff), str(out_wav)], check=True, timeout=60)
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise core.PdfManagerError(f"macOS speech synthesis failed: {exc}") from None
         finally:
             if aiff.is_file():
                 aiff.unlink(missing_ok=True)
@@ -186,7 +191,10 @@ def _synth_os_native(text, out_wav, *, speed=1.0):
             "No offline TTS backend installed. Install espeak-ng (Linux) or Kokoro-82M ONNX."
         )
     wpm = max(80, min(380, int(round(170 * spd))))
-    subprocess.run([espeak, "-s", str(wpm), "-w", str(out_wav), text], check=True, timeout=120)
+    try:
+        subprocess.run([espeak, "-s", str(wpm), "-w", str(out_wav), "--", text], check=True, timeout=120)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise core.PdfManagerError(f"Linux speech synthesis failed: {exc}") from None
     return "os_espeak"
 
 
@@ -198,7 +206,13 @@ def synthesize_wav(text, out_wav, *, voice="", speed=1.0, backend="auto"):
     info = available_backends()
     want = str(backend or "auto").strip().lower()
     if want == "kokoro" or (want == "auto" and info["kokoro"]):
-        return _synth_kokoro(clean, out_wav, voice=voice or "af_heart", speed=speed)
+        try:
+            return _synth_kokoro(clean, out_wav, voice=voice or "af_heart", speed=speed)
+        except Exception as exc:
+            if want == "kokoro":
+                raise core.PdfManagerError(f"Kokoro TTS failed ({exc}); re-download Kokoro in Settings -> AI Models") from None
+            _LOG.debug("tts Kokoro failed in auto mode, falling back to OS native: %s", exc)
+            return _synth_os_native(clean, out_wav, speed=speed)
     if want in ("auto", "os", "native"):
         return _synth_os_native(clean, out_wav, speed=speed)
     raise core.PdfManagerError(f"unsupported TTS backend: {backend!r}")

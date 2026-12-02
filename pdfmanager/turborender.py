@@ -601,29 +601,42 @@ def ocr_region(
         if px1 > px0 + 4 and py1 > py0 + 4:
             img = img.crop((px0, py0, px1, py1))
 
-    # Try offline OCR backends in fastest-first order (RapidOCR -> pytesseract)
+    # Use ZPDF's built-in RapidOCR v3 engine first, with Tesseract CLI fallback.
     text = ""
     engine = "none"
     try:
-        from rapidocr_onnxruntime import RapidOCR
-        import numpy as np
+        from pdfmanager import ocr as zpdf_ocr
 
-        ocr = RapidOCR()
-        result, _ = ocr(np.array(img))
-        if result:
-            text = " ".join(str(item[1]).strip() for item in result if len(item) >= 2 and str(item[1]).strip())
-            engine = "rapidocr"
+        lines = zpdf_ocr.recognise(img, quality="standard")
+        if lines:
+            text = " ".join(str(ln.text).strip() for ln in lines if getattr(ln, "text", "").strip())
+            if text:
+                engine = "rapidocr"
     except Exception as exc:
-        _LOG.debug("ocr_region rapidocr unavailable: %s", exc)
+        _LOG.debug("ocr_region builtin rapidocr unavailable: %s", exc)
 
     if not text:
         try:
-            import pytesseract
+            import shutil
+            import subprocess
+            import tempfile
 
-            text = (pytesseract.image_to_string(img) or "").strip()
-            text = " ".join(text.split())
-            if text:
-                engine = "tesseract"
+            tess = shutil.which("tesseract")
+            if tess:
+                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                    tmp_png = Path(tf.name)
+                try:
+                    img.save(tmp_png, format="PNG")
+                    res = subprocess.run(
+                        [tess, str(tmp_png), "stdout", "--psm", "6"],
+                        capture_output=True, text=True, timeout=30,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    if res.returncode == 0 and res.stdout.strip():
+                        text = " ".join(res.stdout.split())
+                        engine = "tesseract"
+                finally:
+                    tmp_png.unlink(missing_ok=True)
         except Exception as exc:
             _LOG.debug("ocr_region tesseract unavailable: %s", exc)
 
