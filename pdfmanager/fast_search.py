@@ -174,6 +174,9 @@ class FastDocSearchIndex:
         return results
 
 
+_CACHE_SALT = __import__("os").urandom(16)
+
+
 def get_index(
     pdf_path: Path,
     password: str | None = None,
@@ -185,7 +188,11 @@ def get_index(
 
     resolved = Path(pdf_path).resolve()
     key_source = Path(cache_key_path).resolve() if cache_key_path is not None else resolved
-    pw_tag = hashlib.sha256((password or "").encode("utf-8")).hexdigest()[:16]
+    pw_tag = (
+        hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), _CACHE_SALT, 100_000)
+        if password
+        else b""
+    )
     try:
         st = key_source.stat()
         key = (str(key_source), int(st.st_mtime_ns), int(st.st_size), pw_tag)
