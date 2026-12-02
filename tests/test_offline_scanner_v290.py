@@ -73,3 +73,14 @@ def test_mobile_pdf_tools_decode_downsampled_does_not_elvis_on_bounds_null():
     assert "if (opts.outWidth <= 0 || opts.outHeight <= 0) return null" in tools_src
 
 
+def test_hybrid_bright_paper_primary_and_ink_masked_white_on_white():
+    eng_src = SCANNER_ENGINE.read_text(encoding="utf-8")
+    # Distinct-contrast scenes run bright-paper segmentation FIRST using borderMedian & centerP75
+    assert "val isBrightPaper = (centerP75 - borderMedian) >= 18" in eng_src
+    assert eng_src.index("detectQuadByConnectedComponent(scratch, w, h, borderMedian, centerP75)") < eng_src.index("return detectQuadByOrientedHough(")
+    # White-on-white scenes mask out dark printed ink before Hough voting
+    assert "val inkDilated = scratch.inkDilated" in eng_src
+    assert "if (inkDilated[idx]) continue" in eng_src
+
+
+

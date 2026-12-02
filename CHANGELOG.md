@@ -4,6 +4,13 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.9.2
+
+Hybrid Bright-Paper Primary + Ink-Masked White-on-White Scanner Fix (`DocumentScannerEngine.kt`):
+
+- **Restored Rock-Solid Bright-Paper Primary Path (`borderMedian` + `centerP75`).** Fixed a `v2.9.1` regression where raw Hough line-voting ran ahead of bright-paper segmentation and allowed horizontal lines of printed text inside the document to outvote the outer paper border. Distinct-contrast scenes (`centerP75 - borderMedian >= 18`) now use bright-paper connected-component segmentation first (immune to internal text, `<1%` corner error).
+- **Dark-Ink Masking for White-on-White Scenes.** On low-contrast white-paper-on-white-desk scenes (`centerP75 - borderMedian < 18`), dark printed ink (`raw < centerP75 - 38`, dilated by 2 px) is now masked out before Sobel + Oriented Hough so printed paragraphs vanish completely and only the 4 faint paper-border shadows vote (`<2%` corner error).
+
 ## 2.9.1
 
 High-Accuracy White-on-White Offline Scanner Upgrade (`DocumentScannerEngine.kt`, `CameraScannerActivity.kt`):

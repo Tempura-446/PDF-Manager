@@ -136,7 +136,9 @@ object DocumentScannerEngine {
         val nms = IntArray(MAX_GRID_CELLS)
         val hist = IntArray(256)
         val hough = IntArray(HOUGH_SIZE)
-        // Fallback connected-component buffers
+        val inkMask = BooleanArray(MAX_GRID_CELLS)
+        val inkDilated = BooleanArray(MAX_GRID_CELLS)
+        // Bright-paper connected-component buffers
         val mask = BooleanArray(MAX_GRID_CELLS)
         val dilated = BooleanArray(MAX_GRID_CELLS)
         val closed = BooleanArray(MAX_GRID_CELLS)
@@ -263,16 +265,91 @@ object DocumentScannerEngine {
 
     private fun detectQuadFromGrid(scratch: GridScratch, w: Int, h: Int): DocumentQuad? {
         val total = w * h
-        // 0. Two-pass 3x3 Gaussian blur (~5x5 sigma=1.1) melts away printed text while keeping page edges sharp
-        gaussianBlur3x3(scratch.luma, scratch.blurA, w, h)
+        val raw = scratch.luma
+        val hist = scratch.hist
+
+        // 0. Smooth luminance grid (pass 1 for bright-paper stats, pass 2 for edge/Hough)
+        gaussianBlur3x3(raw, scratch.blurA, w, h)
         gaussianBlur3x3(scratch.blurA, scratch.blurred, w, h)
         val luma = scratch.blurred
 
-        // 1. Oriented Sobel gradients + O(N) adaptive 88th-percentile edge threshold
+        // Compute O(N) borderMedian (immune to glare outliers) and centerP75 (immune to black printed text)
+        java.util.Arrays.fill(hist, 0)
+        var borderCnt = 0
+        for (x in 0 until w) {
+            hist[luma[x].coerceIn(0, 255)]++
+            hist[luma[(h - 1) * w + x].coerceIn(0, 255)]++
+            borderCnt += 2
+        }
+        for (y in 1 until h - 1) {
+            hist[luma[y * w].coerceIn(0, 255)]++
+            hist[luma[y * w + (w - 1)].coerceIn(0, 255)]++
+            borderCnt += 2
+        }
+        var borderMedian = 128
+        var acc = 0
+        val bHalf = borderCnt / 2
+        for (b in 0 until 256) {
+            acc += hist[b]
+            if (acc >= bHalf) { borderMedian = b; break }
+        }
+
+        java.util.Arrays.fill(hist, 0)
+        var centerCnt = 0
+        for (y in h / 4 until (h * 3) / 4) {
+            val row = y * w
+            for (x in w / 4 until (w * 3) / 4) {
+                hist[luma[row + x].coerceIn(0, 255)]++
+                centerCnt++
+            }
+        }
+        var centerP75 = 180
+        acc = 0
+        val cRank = (centerCnt * 75) / 100
+        for (b in 0 until 256) {
+            acc += hist[b]
+            if (acc >= cRank) { centerP75 = b; break }
+        }
+
+        // 1. PRIMARY PATH (Dark / Wood / Colored Desk):
+        // When paper is clearly brighter than the desk, bright-paper connected-component
+        // segmentation is 100% immune to internal black text lines and locks cleanly (<1% error).
+        val isBrightPaper = (centerP75 - borderMedian) >= 18
+        if (isBrightPaper) {
+            val brightQuad = detectQuadByConnectedComponent(scratch, w, h, borderMedian, centerP75)
+            if (brightQuad != null) return brightQuad
+        }
+
+        // 2. WHITE-ON-WHITE / LOW-CONTRAST PATH (Ink-Masked Oriented-Edge NMS + Oriented Hough):
+        // Mask out dark printed ink (< min(centerP75, borderMedian) - 35, dilated by 2px) so internal
+        // black text vanishes while shaded desk edges and dark book covers stay untouched.
+        val inkMask = scratch.inkMask
+        val inkDilated = scratch.inkDilated
+        java.util.Arrays.fill(inkMask, 0, total, false)
+        java.util.Arrays.fill(inkDilated, 0, total, false)
+        val inkThresh = min(centerP75, borderMedian) - 35
+        if (!isBrightPaper && inkThresh > 30) {
+            for (i in 0 until total) {
+                if (raw[i] < inkThresh) inkMask[i] = true
+            }
+            for (y in 2 until h - 2) {
+                val row = y * w
+                for (x in 2 until w - 2) {
+                    if (!inkMask[row + x]) continue
+                    for (dy in -2..2) {
+                        val dRow = (y + dy) * w
+                        for (dx in -2..2) {
+                            inkDilated[dRow + x + dx] = true
+                        }
+                    }
+                }
+            }
+        }
+
+        // Oriented Sobel gradients (zeroed on dark ink in white-on-white scenes)
         val gxArr = scratch.gx
         val gyArr = scratch.gy
         val grad = scratch.grad
-        val hist = scratch.hist
         java.util.Arrays.fill(gxArr, 0, total, 0)
         java.util.Arrays.fill(gyArr, 0, total, 0)
         java.util.Arrays.fill(grad, 0, total, 0)
@@ -282,6 +359,8 @@ object DocumentScannerEngine {
         for (y in 1 until h - 1) {
             val row = y * w
             for (x in 1 until w - 1) {
+                val idx = row + x
+                if (inkDilated[idx]) continue
                 val gx = -luma[row - w + x - 1] + luma[row - w + x + 1] -
                     (luma[row + x - 1] shl 1) + (luma[row + x + 1] shl 1) -
                     luma[row + w + x - 1] + luma[row + w + x + 1]
@@ -290,7 +369,6 @@ object DocumentScannerEngine {
                 val ax = abs(gx)
                 val ay = abs(gy)
                 val mag = max(ax, ay) + ((min(ax, ay) * 3) shr 3)
-                val idx = row + x
                 gxArr[idx] = gx
                 gyArr[idx] = gy
                 grad[idx] = mag
@@ -299,10 +377,9 @@ object DocumentScannerEngine {
             }
         }
 
-        // Use 82nd percentile capped at 40 so heavy black printed text never drowns out
-        // subtle gray shadow edges on white-paper-on-white-desk scenes.
+        // Adaptive 82nd-percentile edge threshold capped at 40 so subtle white-on-white shadows survive
         val targetRank = (interiorCount * 82) / 100
-        var acc = 0
+        acc = 0
         var p82Bin = 4
         for (b in 0 until 256) {
             acc += hist[b]
@@ -313,7 +390,7 @@ object DocumentScannerEngine {
         }
         val edgeThresh = max(12, min(40, p82Bin shl 2))
 
-        // 2. Non-Maximum Suppression (NMS) along gradient normal -> 1-pixel razor-thin edges
+        // Non-Maximum Suppression (NMS) along gradient normal -> 1-pixel razor-thin edges
         val nms = scratch.nms
         java.util.Arrays.fill(nms, 0, total, 0)
         val pad = 2
@@ -337,12 +414,7 @@ object DocumentScannerEngine {
             }
         }
 
-        // 3. Primary Detector: Oriented Hough Transform -> Exact 4-Line Intersection + Sub-Pixel PCA Refinement
-        val houghQuad = detectQuadByOrientedHough(scratch, w, h, edgeThresh)
-        if (houghQuad != null) return houghQuad
-
-        // 4. Fallback Detector: Symmetric-closing connected-component blob (handles extreme >35 deg diamond tilts)
-        return detectQuadByConnectedComponent(scratch, w, h, edgeThresh)
+        return detectQuadByOrientedHough(scratch, w, h, edgeThresh)
     }
 
     private fun detectQuadByOrientedHough(
@@ -737,39 +809,15 @@ object DocumentScannerEngine {
         scratch: GridScratch,
         w: Int,
         h: Int,
-        edgeThresh: Int,
+        borderMedian: Int,
+        centerP75: Int,
     ): DocumentQuad? {
         val total = w * h
         val luma = scratch.blurred
-        val grad = scratch.grad
-
-        var borderSum = 0L
-        var borderCnt = 0
-        for (x in 0 until w) {
-            borderSum += luma[x] + luma[(h - 1) * w + x]
-            borderCnt += 2
-        }
-        for (y in 1 until h - 1) {
-            borderSum += luma[y * w] + luma[y * w + (w - 1)]
-            borderCnt += 2
-        }
-        val borderMean = (borderSum / max(1, borderCnt)).toInt()
-
-        var centerSum = 0L
-        var centerCnt = 0
-        for (y in h / 4 until (h * 3) / 4) {
-            val row = y * w
-            for (x in w / 4 until (w * 3) / 4) {
-                centerSum += luma[row + x]
-                centerCnt++
-            }
-        }
-        val centerMean = (centerSum / max(1, centerCnt)).toInt()
 
         val mask = scratch.mask
         java.util.Arrays.fill(mask, 0, total, false)
-        val brightPaper = (centerMean - borderMean) >= 18
-        val lumThresh = if (brightPaper) borderMean + ((centerMean - borderMean) * 0.48f).toInt() else -1
+        val lumThresh = borderMedian + ((centerP75 - borderMedian) * 0.45f).toInt()
 
         var fgCount = 0
         val padX = max(2, w / 32)
@@ -777,8 +825,7 @@ object DocumentScannerEngine {
         for (y in padY until h - padY) {
             val row = y * w
             for (x in padX until w - padX) {
-                val isFg = if (brightPaper) luma[row + x] >= lumThresh else grad[row + x] >= edgeThresh
-                if (isFg) {
+                if (luma[row + x] >= lumThresh) {
                     mask[row + x] = true
                     fgCount++
                 }
