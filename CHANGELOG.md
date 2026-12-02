@@ -4,6 +4,15 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.9.1
+
+High-Accuracy White-on-White Offline Scanner Upgrade (`DocumentScannerEngine.kt`, `CameraScannerActivity.kt`):
+
+- **Oriented-Edge NMS + Oriented Hough 4-Line Intersection.** Replaced the single-threshold extreme-pixel (`x+y`/`x-y`) corner heuristic with a zero-allocation `120×160` two-pass Gaussian pre-blur, Non-Maximum Suppression (NMS) along each pixel's gradient normal, and an Oriented Hough Transform that computes exact mathematical intersections of the 4 strongest straight document borders.
+- **White-Paper-on-White-Desk Sensitivity.** Capped the adaptive edge threshold at `40` (82nd percentile) and tightly capped per-pixel Hough vote weights so heavy black printed text inside the page never drowns out faint gray drop-shadow borders on white or light-wood desks.
+- **Multi-Signal Perimeter Scoring & Sub-Pixel PCA Line Refinement.** Scores candidate quads by continuous edge-normal support across all 4 sides + interior/exterior contrast + rectangular angle sanity (`52°–128°`), then refines each winning border with weighted PCA least-squares over NMS edge inliers for sub-pixel corner lock.
+- **Pixel-Exact 4:3 FOV Alignment.** Aligned CameraX `Preview`, `ImageCapture`, and `ImageAnalysis` to `AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY` so the live overlay aligns pixel-for-pixel with the viewfinder on tall 19.5:9 / 20:9 displays.
+
 ## 2.9.0
 
 60 FPS Silky Built-In Offline Android Document Scanner (`CameraScannerActivity.kt`, `DocumentScannerEngine.kt`):
