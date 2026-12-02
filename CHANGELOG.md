@@ -12,6 +12,7 @@ High-Accuracy White-on-White Offline Scanner Upgrade (`DocumentScannerEngine.kt`
 - **White-Paper-on-White-Desk Sensitivity.** Capped the adaptive edge threshold at `40` (82nd percentile) and tightly capped per-pixel Hough vote weights so heavy black printed text inside the page never drowns out faint gray drop-shadow borders on white or light-wood desks.
 - **Multi-Signal Perimeter Scoring & Sub-Pixel PCA Line Refinement.** Scores candidate quads by continuous edge-normal support across all 4 sides + interior/exterior contrast + rectangular angle sanity (`52°–128°`), then refines each winning border with weighted PCA least-squares over NMS edge inliers for sub-pixel corner lock.
 - **Pixel-Exact 4:3 FOV Alignment.** Aligned CameraX `Preview`, `ImageCapture`, and `ImageAnalysis` to `AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY` so the live overlay aligns pixel-for-pixel with the viewfinder on tall 19.5:9 / 20:9 displays.
+- **Fixed Built-In Scanner & Image-to-PDF Save Error (`MobilePdfTools.kt`).** Fixed a Kotlin Elvis-operator bug in `decodeDownsampled()` where `?.use { BitmapFactory.decodeStream(..., inJustDecodeBounds=true) } ?: return null` unconditionally returned `null` (because Android's `inJustDecodeBounds` always returns `null`), causing *"Failed to save PDF: Could not decode any selected images"*.
 
 ## 2.9.0
 

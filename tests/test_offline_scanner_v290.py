@@ -64,3 +64,12 @@ def test_oriented_hough_white_on_white_accuracy_and_fov_alignment():
     # White-on-white cap prevents heavy black text from drowning out faint paper edges
     assert "max(12, min(40, p82Bin shl 2))" in eng_src
 
+
+def test_mobile_pdf_tools_decode_downsampled_does_not_elvis_on_bounds_null():
+    tools_src = (ANDROID_SRC / "MobilePdfTools.kt").read_text(encoding="utf-8")
+    # Regression guard: BitmapFactory.decodeStream(..., inJustDecodeBounds=true) ALWAYS returns null,
+    # so chaining `?.use { BitmapFactory.decodeStream(...) } ?: return null` breaks all image-to-PDF saves.
+    assert "val boundsStream = context.contentResolver.openInputStream(uri) ?: return null" in tools_src
+    assert "if (opts.outWidth <= 0 || opts.outHeight <= 0) return null" in tools_src
+
+

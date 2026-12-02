@@ -473,14 +473,24 @@ object MobilePdfTools {
 
     private fun decodeDownsampled(context: Context, uri: Uri, maxDim: Int): Bitmap? {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        } ?: return null
+        if (uri.scheme == "file" && !uri.path.isNullOrEmpty()) {
+            BitmapFactory.decodeFile(uri.path, opts)
+        } else {
+            val boundsStream = context.contentResolver.openInputStream(uri) ?: return null
+            // Note: decodeStream with inJustDecodeBounds=true ALWAYS returns null by Android spec;
+            // never chain `?.use { decodeStream(...) } ?: return null` here.
+            boundsStream.use { BitmapFactory.decodeStream(it, null, opts) }
+        }
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
         var sample = 1
         while (max(opts.outWidth, opts.outHeight) / (sample * 2) >= maxDim) sample *= 2
         val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, decOpts)
+        return if (uri.scheme == "file" && !uri.path.isNullOrEmpty()) {
+            BitmapFactory.decodeFile(uri.path, decOpts)
+        } else {
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, decOpts)
+            }
         }
     }
 
