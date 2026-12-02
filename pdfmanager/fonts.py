@@ -370,13 +370,22 @@ def _font_index():
                         postscript, full, family, style, _ = names
                         low = style.lower()
                         found.append((font_key(postscript), font_key(full), font_key(family),
-                                      any(w in low for w in ("bold", "black", "heavy")),
-                                      "italic" in low or "oblique" in low, str(path), number, family,
+                                      any(w in low for w in ("bold", "black", "heavy", "semibold", "demi")),
+                                      _is_italic_name(low), str(path), number, family,
                                       any(w in low for w in WIDTH_WORDS)))
             except (OSError, struct.error, ValueError):
                 continue
     _index = found
     return found
+
+
+def _is_italic_name(low: str) -> bool:
+    """Return True for common italic/oblique PostScript style names (incl. -BoldIt, -Ital, -Slanted)."""
+    import re
+
+    if "italic" in low or "oblique" in low or "slanted" in low:
+        return True
+    return bool(re.search(r"(?:ital|boldit|narrowit|lightit|medit|-it)(?:\b|$)", low))
 
 
 def installed_font(name, bold=False, italic=False, text=""):
@@ -391,8 +400,8 @@ def installed_font(name, bold=False, italic=False, text=""):
             family = family[: -len(word)]
     index = _font_index()
     exact = [e for e in index if key in (e[0], e[1])]
-    same = [e for e in index if e[2] == family and e[3] == bold and e[4] == italic]
-    upright = [e for e in index if e[2] == family and e[3] == bold]  # closer than another family
+    same = sorted((e for e in index if e[2] == family and e[3] == bold and e[4] == italic), key=lambda e: e[8])
+    upright = sorted((e for e in index if e[2] == family and e[3] == bold), key=lambda e: e[8])
     for entry in exact + same + upright:
         name = _register(entry[5], entry[6])
         if name and {ord(ch) for ch in text if not ch.isspace()} <= _loaded[(entry[5], entry[6])][1]:
@@ -471,7 +480,7 @@ def family_name(name):
 def font_style(name):
     """(bold, italic) as a font's name says."""
     low = strip_subset(name).lower()
-    return any(n in low for n in BOLD_NAMES), "italic" in low or "oblique" in low
+    return any(n in low for n in BOLD_NAMES), _is_italic_name(low)
 
 
 def kind_of(name):

@@ -4,6 +4,26 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.8.0
+
+High-Fidelity Engine Upgrade (Text Editing, Rendering Sharpness, Conversions & OCR/Translation Layout):
+
+- **In-Place PDF Text Editing & Reflow Fidelity (`textedit/rewrite.py`, `textedit/extract.py`, `fonts.py`).**
+  - Fixed reflow visual verification masks on non-zero/negative `MediaBox`/`CropBox` origins by recording `crop_bottom` instead of hardcoding `0.0`.
+  - Upgraded cover-up background sampling to symmetric luminance-trimmed pixel medoids so cover-ups never synthesize phantom RGB hues or bleed adjacent glyph/gridline pixels.
+  - Extended PostScript italic suffix detection (`-BoldIt`, `-NarrowIt`, `-Ital`, `-Slanted`), added `semibold`/`demi` weight matching, and prioritized normal-width system fonts over Condensed/Narrow variants in `fonts.installed_font()`.
+- **PDF & CAD Rendering Sharpness (`turborender.py`, Android `DocumentEngine.kt`, `OfflinePdfActivity.kt`).**
+  - Fixed rotated zoom-tile cropping (`rot in (90, 270)` swapping `pw, ph`), enabled PDFium LCD subpixel text hinting (`optimize_mode="lcd"`), and switched zoomed tiles & ≥200 DPI renders to **lossless WebP** (`VP8L`) so 1 px CAD hairlines and crisp text stay completely free of 4:2:0 ringing.
+  - Fixed Android tall-page aspect-ratio distortion at the 5400 px cap (`min(safeW / pw, 5400f / ph)`), preserved exact viewport pan offset when swapping in hi-DPI bitmaps (no snap-back to center), and lowered the hi-res zoom settle threshold from `1.75×` to `1.35×`.
+- **Format Conversion Fidelity (`universal.py`, `dxf.py`, `epub.py`).**
+  - Upgraded `universal._render_paragraphs_pdf()` to select Unicode-capable fonts via `fonts.font_for()` per block (preserving CJK, Cyrillic, Greek, Arabic, and math/CAD symbols) and wrap wide code/table lines instead of silently truncating at 110 characters.
+  - Upgraded `dxf.py` to expand AutoCAD control codes (`%%c` → `Ø`, `%%p` → `±`, `%%d` → `°`, `\U+XXXX`), tessellate curved `LWPOLYLINE` bulge arcs via `flattening()`, and increase circle/arc/ellipse/spline smoothness.
+  - Added RTL BiDi/Arabic shaping (`_shape_rtl`) and right-alignment (`TA_RIGHT`) for RTL EPUBs in `epub.py`.
+- **OCR Text-Layer Alignment & Manga/Book Translation Layout (`textlayer.py`, `translate/manga_ai.py`, `translate/manga.py`, `translate/layout.py`).**
+  - Fixed OCR invisible text-layer pixel-to-point drift by computing exact `(sx, sy) = (display_w / img_w, display_h / img_h)` from `image_size` in both `add_text_layer()` and `record_unsure_words()`.
+  - Added softly feathered Gaussian alpha masks to LaMa neural inpainting crops (`mask="auto"` compositing) to eliminate hard rectangular seams on screentones, and matched oval bubble font-fitting width to each line's elliptical chord (`2 * rx`) for uniform, larger comic lettering.
+  - Replaced biased darkest-25% background trimming in `translate/layout.py` with symmetric 15% IQR pixel medoids so dark headers/banners stay dark, and lowered the auto-fit floor (`0.45×`) to prevent silent line clipping on expanded translations.
+
 ## 2.7.0
 
 Real-World Document Depth, AI/OCR Glue Hardening & Engine Health Diagnostics:

@@ -99,35 +99,62 @@ def _render_paragraphs_pdf(
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import inch
     from reportlab.platypus import Paragraph, Preformatted, SimpleDocTemplate, Spacer
+    import textwrap
+
+    from pdfmanager import fonts
 
     styles = getSampleStyleSheet()
-    st_h1 = ParagraphStyle("ZPDFH1", parent=styles["Heading1"], fontSize=15, leading=19, spaceAfter=8)
-    st_h2 = ParagraphStyle("ZPDFH2", parent=styles["Heading2"], fontSize=12, leading=16, spaceBefore=8, spaceAfter=4)
-    st_meta = ParagraphStyle("ZPDFMeta", parent=styles["Normal"], fontSize=9.5, leading=13, textColor="#4b5563", spaceAfter=3)
-    st_body = ParagraphStyle("ZPDFBody", parent=styles["Normal"], fontSize=10.5, leading=14.5, spaceAfter=6)
-    st_code = ParagraphStyle("ZPDFCode", parent=styles["Code"], fontName="Courier", fontSize=8.5, leading=11.5, spaceAfter=6)
+    style_cache: dict[tuple[str, str], ParagraphStyle] = {}
+
+    def _style_for(kind_key: str, text_val: str) -> ParagraphStyle:
+        fam = "mono" if kind_key == "code" else "sans"
+        bold = kind_key in ("h1", "h2")
+        try:
+            fname = fonts.font_for(text_val, family=fam, bold=bold)
+        except Exception:
+            fname = "Courier" if kind_key == "code" else ("Helvetica-Bold" if bold else "Helvetica")
+        ckey = (kind_key, fname)
+        st = style_cache.get(ckey)
+        if st is None:
+            if kind_key == "h1":
+                st = ParagraphStyle(f"ZPDFH1_{fname}", parent=styles["Heading1"], fontName=fname, fontSize=15, leading=19, spaceAfter=8)
+            elif kind_key == "h2":
+                st = ParagraphStyle(f"ZPDFH2_{fname}", parent=styles["Heading2"], fontName=fname, fontSize=12, leading=16, spaceBefore=8, spaceAfter=4)
+            elif kind_key == "meta":
+                st = ParagraphStyle(f"ZPDFMeta_{fname}", parent=styles["Normal"], fontName=fname, fontSize=9.5, leading=13, textColor="#4b5563", spaceAfter=3)
+            elif kind_key == "code":
+                st = ParagraphStyle(f"ZPDFCode_{fname}", parent=styles["Code"], fontName=fname, fontSize=8.5, leading=11.5, spaceAfter=6)
+            else:
+                st = ParagraphStyle(f"ZPDFBody_{fname}", parent=styles["Normal"], fontName=fname, fontSize=10.5, leading=14.5, spaceAfter=6)
+            style_cache[ckey] = st
+        return st
 
     story = []
     if title:
-        story.append(Paragraph(html_mod.escape(title), st_h1))
+        story.append(Paragraph(html_mod.escape(title), _style_for("h1", title)))
         story.append(Spacer(1, 4))
 
     for kind, raw in blocks:
         if not raw or not raw.strip():
             continue
         if kind == "code":
-            # Split very long code blocks into chunks so ReportLab never overflows a single frame
-            lines = raw.splitlines()
-            for i in range(0, len(lines), 45):
-                chunk = "\n".join(ln[:110] for ln in lines[i:i + 45])
+            # Wrap long lines cleanly instead of silently truncating at 110 chars
+            wrapped_lines: list[str] = []
+            for ln in raw.splitlines():
+                if len(ln) <= 104:
+                    wrapped_lines.append(ln)
+                else:
+                    wrapped_lines.extend(textwrap.wrap(ln, width=104, replace_whitespace=False, drop_whitespace=False) or [""])
+            st_code = _style_for("code", raw)
+            for i in range(0, len(wrapped_lines), 45):
+                chunk = "\n".join(wrapped_lines[i:i + 45])
                 story.append(Preformatted(chunk, st_code))
             continue
         escaped = html_mod.escape(raw).replace("\n", "<br/>")
-        st = {"h1": st_h1, "h2": st_h2, "meta": st_meta}.get(kind, st_body)
-        story.append(Paragraph(escaped, st))
+        story.append(Paragraph(escaped, _style_for(kind, raw)))
 
     if not story:
-        story.append(Paragraph("(Empty document)", st_body))
+        story.append(Paragraph("(Empty document)", _style_for("body", "(Empty document)")))
 
     doc = SimpleDocTemplate(
         str(output_pdf),

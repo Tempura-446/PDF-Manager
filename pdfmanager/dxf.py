@@ -734,6 +734,18 @@ def _entity_lw_pt(entity, doc) -> float:
     return max(0.25, (lw / 100.0) * (72.0 / 25.4))
 
 
+def _decode_cad_text(text: str) -> str:
+    """Expand AutoCAD control codes (%%c -> Ø, %%p -> ±, %%d -> °, \\U+XXXX) in DXF TEXT."""
+    if not text:
+        return ""
+    s = re.sub(r"%%[cC]", "\u00d8", text)
+    s = re.sub(r"%%[pP]", "\u00b1", s)
+    s = re.sub(r"%%[dD]", "\u00b0", s)
+    s = re.sub(r"%%[uUoO]", "", s)
+    s = re.sub(r"\\[uU]\+([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), s)
+    return s
+
+
 def _pdf_escape(text: str) -> str:
     return (
         text.encode("cp1252", errors="replace")
@@ -788,7 +800,15 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
             touch(e.x, e.y)
             bucket.append(("poly", [(s.x, s.y), (e.x, e.y)], False, rgb, lw))
         elif t == "LWPOLYLINE":
-            pts = [(p[0], p[1]) for p in ent.get_points("xy")]
+            if getattr(ent, "has_arc", False):
+                try:
+                    from ezdxf import path as ezdxf_path
+
+                    pts = [(float(p.x), float(p.y)) for p in ezdxf_path.make_path(ent).flattening(0.05)]
+                except Exception:
+                    pts = [(p[0], p[1]) for p in ent.get_points("xy")]
+            else:
+                pts = [(p[0], p[1]) for p in ent.get_points("xy")]
             if len(pts) >= 2:
                 for x, y in pts:
                     touch(x, y)
@@ -803,13 +823,14 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
             c, r = ent.dxf.center, float(ent.dxf.radius)
             touch(c.x - r, c.y - r)
             touch(c.x + r, c.y + r)
-            pts = [(c.x + r * math.cos(2 * math.pi * i / 48), c.y + r * math.sin(2 * math.pi * i / 48)) for i in range(48)]
+            steps = max(48, min(144, int(round(r * 2.0))))
+            pts = [(c.x + r * math.cos(2 * math.pi * i / steps), c.y + r * math.sin(2 * math.pi * i / steps)) for i in range(steps)]
             bucket.append(("poly", pts, True, rgb, lw))
         elif t == "ARC":
             c, r = ent.dxf.center, float(ent.dxf.radius)
             a0, a1 = float(ent.dxf.start_angle), float(ent.dxf.end_angle)
             sweep = (a1 - a0) % 360.0 or 360.0
-            steps = max(8, int(math.ceil(sweep / 7.5)))
+            steps = max(12, int(math.ceil(sweep / 5.0)))
             pts = []
             for i in range(steps + 1):
                 ang = math.radians(a0 + sweep * i / steps)
@@ -819,7 +840,7 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
             bucket.append(("poly", pts, False, rgb, lw))
         elif t == "ELLIPSE":
             try:
-                pts = [(p.x, p.y) for p in ent.flattening(0.05)]
+                pts = [(p.x, p.y) for p in ent.flattening(0.02)]
                 if len(pts) >= 2:
                     for x, y in pts:
                         touch(x, y)
@@ -828,7 +849,7 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
                 logging.getLogger("zpdf").debug("dxf._collect_dxf_geometry: %s", _exc)
         elif t == "SPLINE":
             try:
-                pts = [(p.x, p.y) for p in ent.flattening(0.05)]
+                pts = [(p.x, p.y) for p in ent.flattening(0.02)]
                 if len(pts) >= 2:
                     for x, y in pts:
                         touch(x, y)
@@ -860,7 +881,7 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
             ins = ent.dxf.insert
             h = float(ent.dxf.get("height", 2.5) or 2.5)
             rot = float(ent.dxf.get("rotation", 0.0) or 0.0)
-            txt = str(ent.dxf.get("text", "") or "")
+            txt = _decode_cad_text(str(ent.dxf.get("text", "") or ""))
             if txt:
                 touch(ins.x, ins.y)
                 touch(ins.x + len(txt) * h * 0.6, ins.y + h)

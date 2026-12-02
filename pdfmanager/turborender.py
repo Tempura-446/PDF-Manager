@@ -289,14 +289,18 @@ def render_page_info(
         page = doc[idx]
         try:
             scale = clamped_dpi / 72.0
+            render_kwargs = {"scale": scale, "rotation": rot}
             if norm_clip is not None:
                 pw, ph = page.get_size()
+                if rot in (90, 270):
+                    pw, ph = ph, pw
                 cx0, cy0, cx1, cy1 = norm_clip
                 # pypdfium2 crop=(left, bottom, right, top) in PDF points removed from each edge
-                crop_box = (cx0 * pw, (1.0 - cy1) * ph, (1.0 - cx1) * pw, cy0 * ph)
-                bitmap = page.render(scale=scale, rotation=rot, crop=crop_box)
-            else:
-                bitmap = page.render(scale=scale, rotation=rot)
+                render_kwargs["crop"] = (cx0 * pw, (1.0 - cy1) * ph, (1.0 - cx1) * pw, cy0 * ph)
+            try:
+                bitmap = page.render(**render_kwargs, optimize_mode="lcd")
+            except TypeError:
+                bitmap = page.render(**render_kwargs)
             try:
                 pil_img = bitmap.to_pil()
             finally:
@@ -309,8 +313,12 @@ def render_page_info(
     if out_fmt == "png":
         pil_img.save(buf, format="PNG", optimize=False)
         mime = "image/png"
+    elif norm_clip is not None or clamped_dpi >= 200:
+        # Lossless WebP keeps 1px CAD hairlines and crisp zoomed text free of 4:2:0 ringing.
+        pil_img.save(buf, format="WEBP", lossless=True, quality=50, method=2)
+        mime = "image/webp"
     else:
-        pil_img.save(buf, format="WEBP", quality=86, method=2)
+        pil_img.save(buf, format="WEBP", quality=92, method=3)
         mime = "image/webp"
     raw = buf.getvalue()
     etag = f'"{hashlib.blake2b(raw, digest_size=12).hexdigest()}"'
