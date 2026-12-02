@@ -130,7 +130,8 @@ class _Page:
             get_font_info(tp_raw, i, buf, buf_len, flags_ref)
             append((ch, ox.value, oy.value + moved.get(i, 0.0), buf.value, get_font_size(tp_raw, i)))
         return {"letters": out, "bands": list(self.bands), "strict": self.strict and not moved,
-                "texts": list(self.texts), "touched": list(self.touched), "flowed": bool(moved)}
+                "texts": list(self.texts), "touched": list(self.touched), "flowed": bool(moved),
+                "crop_bottom": float(self.page.cropbox.bottom)}
 
     def take(self, rows, paragraph=False, text=None):
         """Take the old words (rows of letters) out of the page's drawing,
@@ -1689,7 +1690,8 @@ def edit_text(path, output, edits, password=None, report=None,
                 x0 = min(b[0] for b in boxes)
                 x1 = max(b[2] for b in boxes)
                 y1 = max(b[3] for b in boxes)
-                boxes.append((x0, 0.0, x1, y1))
+                y0_bot = float(want.get("crop_bottom", 0.0))
+                boxes.append((x0, y0_bot, x1, y1))
             regions[page_idx] = boxes
         return regions
 

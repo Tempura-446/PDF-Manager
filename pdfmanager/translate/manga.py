@@ -737,7 +737,7 @@ def make_manga_overlay(width, height, img_w, img_h, bubbles, translated_texts, d
             pbuf = io.BytesIO()
             inpainted.save(pbuf, format="PNG")
             pbuf.seek(0)
-            c.drawImage(ImageReader(pbuf), px0, py0, width=pw, height=ph)
+            c.drawImage(ImageReader(pbuf), px0, py0, width=pw, height=ph, mask="auto")
             inset_y = ph * 0.06
         elif shape in ("polygon", "oval") and poly_mask is not None:
             # Feathered pixel-accurate RGBA mask preserves irregular/oval borders against screentones
@@ -786,6 +786,7 @@ def make_manga_overlay(width, height, img_w, img_h, bubbles, translated_texts, d
         best_sz = lo
         best_lines = [display_text]
         rx, ry = pw * 0.42, ph * 0.42
+        max_allow_w = max(inner_w, 2.0 * rx) if shape == "oval" else inner_w
 
         words_in_txt = display_text.split()
         for _ in range(9):
@@ -797,7 +798,7 @@ def make_manga_overlay(width, height, img_w, img_h, bubbles, translated_texts, d
                 lines = _wrap_balanced(display_text, chosen_font, mid, inner_w)
             max_lw = max((pdfmetrics.stringWidth(ln, chosen_font, mid) for ln in lines), default=0.0)
             max_word_w = max((pdfmetrics.stringWidth(w, chosen_font, mid) for w in words_in_txt), default=0.0)
-            if len(lines) * cand_leading <= inner_h and max_lw <= inner_w * 1.04 and max_word_w <= inner_w:
+            if len(lines) * cand_leading <= inner_h and max_lw <= max_allow_w * 1.04 and max_word_w <= max_allow_w:
                 best_sz = mid
                 best_lines = lines
                 lo = mid
@@ -828,7 +829,7 @@ def make_manga_overlay(width, height, img_w, img_h, bubbles, translated_texts, d
             if ly < py0 + inset_y * 0.75:
                 break
             lw = pdfmetrics.stringWidth(line, chosen_font, best_sz)
-            draw_sz = max(5.2, best_sz * (inner_w / lw)) if (lw > inner_w and lw > 0) else best_sz
+            draw_sz = max(5.2, best_sz * (max_allow_w / lw)) if (lw > max_allow_w and lw > 0) else best_sz
             if use_halo:
                 # Scanlation-grade contrasting outline behind borderless SFX/floating text
                 lum = 0.299 * txt_r + 0.587 * txt_g + 0.114 * txt_b

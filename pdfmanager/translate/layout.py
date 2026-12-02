@@ -486,14 +486,14 @@ def _sample_bg_rgb(bg_image, x0, top, x1, bottom, page_w, page_h):
         samples.append(bg_image.getpixel((px1, y)))
     if not samples:
         return (1.0, 1.0, 1.0)
-    # Trim the darkest 25% of border samples so thin cell strokes don't flip light cells to dark.
+    # Symmetric IQR trim (15% darkest & 15% lightest outliers) + pixel medoid preserves
+    # both dark banners/headers and light table cells without washing out dark fills.
     by_lum = sorted(samples, key=lambda p: 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
-    trim = by_lum[len(by_lum) // 4 :] if len(by_lum) >= 8 else by_lum
-    rs = sorted(p[0] for p in trim)
-    gs = sorted(p[1] for p in trim)
-    bs = sorted(p[2] for p in trim)
-    mid = len(trim) // 2
-    return (rs[mid] / 255.0, gs[mid] / 255.0, bs[mid] / 255.0)
+    n = len(by_lum)
+    drop = n // 7
+    core_px = by_lum[drop: n - drop] if n >= 7 else by_lum
+    chosen = core_px[len(core_px) // 2]
+    return (chosen[0] / 255.0, chosen[1] / 255.0, chosen[2] / 255.0)
 
 
 def _detect_font_style(words):
@@ -978,7 +978,7 @@ def _make_layout_overlay(
         avail_h = max(orig_size * 1.25, (max_bottom - top) + 2 * pad)
 
         # Auto-fit font size down gently, then tighten leading (1.20 -> 1.08) before clipping
-        min_size = max(4.8 if blk.get("in_table") else 5.5, orig_size * 0.55)
+        min_size = max(4.5 if blk.get("in_table") else 5.0, orig_size * 0.45)
         fit_size = orig_size
         leading_mult = 1.2
         wrapped = _wrap_text(text, chosen_font, fit_size, avail_w)

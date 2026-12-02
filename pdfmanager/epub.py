@@ -298,17 +298,28 @@ def epub_to_pdf(epub_path, output_pdf):
                     ch_title = content[:90]
                 size = 18 if tag == "h1" else (15 if tag == "h2" else (13 if tag in ("h3", "h4") else 11))
                 fn = fonts.font_for(content, family="serif" if not is_heading else "sans", bold=is_heading)
+                from reportlab.lib.enums import TA_LEFT, TA_RIGHT
+
                 style = ParagraphStyle(
                     f"epub_{tag}_{idx}",
                     fontName=fn,
                     fontSize=size,
                     leading=size * 1.42,
+                    alignment=TA_RIGHT if rtl else TA_LEFT,
                     spaceBefore=12 if is_heading else 2,
                     spaceAfter=8 if is_heading else 6,
-                    leftIndent=18 if tag in ("blockquote", "li") else 0,
+                    leftIndent=0 if rtl else (18 if tag in ("blockquote", "li") else 0),
+                    rightIndent=(18 if tag in ("blockquote", "li") else 0) if rtl else 0,
                 )
                 prefix = "• " if tag == "li" else ""
                 safe_text = _XML_CTRL_RE.sub("", content)
+                if rtl:
+                    try:
+                        from pdfmanager.translate import layout as tr_layout
+
+                        safe_text = tr_layout._shape_rtl(safe_text)
+                    except Exception as _exc:
+                        logging.getLogger("zpdf").debug("epub.rtl_shape: %s", _exc)
                 para = Paragraph(prefix + _xml_escape(safe_text), style)
                 if not marked_chapter:
                     para._epub_chapter = idx

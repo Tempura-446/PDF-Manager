@@ -158,6 +158,14 @@ def image_to_page_matrix(page, image_size, dpi):
 SPACE_SCALE = 0.01  # the space after a word is this fraction of a glyph wide
 
 
+def _pixel_scales(display_w, display_h, image_size, dpi):
+    """Exact (sx, sy) points-per-pixel matching the rasterised/rendered image."""
+    if image_size and len(image_size) >= 2 and image_size[0] and image_size[1]:
+        return float(display_w) / float(image_size[0]), float(display_h) / float(image_size[1])
+    s = 72.0 / float(dpi)
+    return s, s
+
+
 def _word_matrices(word, scale, display_h):
     """Two text matrices in display points: one putting the 1 pt glyphless
     word onto the word's box (the characters fill it), one putting the
@@ -166,7 +174,8 @@ def _word_matrices(word, scale, display_h):
     words, whatever the gap between their boxes; kept this narrow, it
     neither overhangs the next word (pypdf then drops it) nor leaves the
     word's own box short of its ink."""
-    pts = [(x * scale, display_h - y * scale) for x, y in word.quad]
+    sx_px, sy_px = scale if isinstance(scale, tuple) else (scale, scale)
+    pts = [(x * sx_px, display_h - y * sy_px) for x, y in word.quad]
     (tlx, tly), _, (brx, bry), (blx, bly) = pts
     base_x, base_y = brx - blx, bry - bly       # along the bottom edge
     width = math.hypot(base_x, base_y)
@@ -191,13 +200,13 @@ def add_text_layer(writer, page, words, image_size, dpi):
     rendered at ``dpi`` to ``image_size``) onto ``page``, a page of
     ``writer``. Returns how many words were written."""
     display_w, display_h = _display_size(page)
-    scale = 72 / dpi
+    scales = _pixel_scales(display_w, display_h, image_size, dpi)
     parts = [b"BT 3 Tr " + GLYPHLESS_FONT_RESOURCE.encode() + b" 1 Tf"]
     written = 0
     for word in words:
         if not word.text:
             continue
-        matrices = _word_matrices(word, scale, display_h)
+        matrices = _word_matrices(word, scales, display_h)
         if matrices is None:
             continue
         parts.append(_tj(matrices[0], word.text))
@@ -330,7 +339,7 @@ def record_unsure_words(writer, page, words, image_size, dpi, max_confidence=UNS
     private /PieceInfo dictionary (invisible to other PDF viewers). Returns
     the number of unsure words recorded."""
     display_w, display_h = _display_size(page)
-    scale = 72.0 / dpi
+    sx, sy = _pixel_scales(display_w, display_h, image_size, dpi)
     existing = _page_unsure_list(page)
     items = list(existing)
     idx = base_index
@@ -338,11 +347,11 @@ def record_unsure_words(writer, page, words, image_size, dpi, max_confidence=UNS
     for word in words:
         if not word.text:
             continue
-        if _word_matrices(word, scale, display_h) is None:
+        if _word_matrices(word, (sx, sy), display_h) is None:
             continue
         if word.confidence < max_confidence:
-            xs = [x * scale for x, _ in word.quad]
-            ys = [y * scale for _, y in word.quad]
+            xs = [x * sx for x, _ in word.quad]
+            ys = [y * sy for _, y in word.quad]
             items.append({
                 "id": idx,
                 "text": word.text,

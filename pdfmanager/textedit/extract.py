@@ -178,7 +178,7 @@ def _style(textpage, index, cache):
     style = cache[key] = {
         "font": font_name, "handle": handle, "data": data, "family": family,
         "bold": weight >= 600 or bool(flags.value & (1 << 18)) or any(n in name for n in fonts.BOLD_NAMES),
-        "italic": bool(flags.value & 64) or "italic" in name or "oblique" in name,
+        "italic": bool(flags.value & 64) or fonts.font_style(font_name)[1],
         "raw_size": raw_size, "matrix": matrix,
         "size": raw_size * (math.hypot(m.a, m.b) or 1.0),
         "color": color, "angle": math.degrees(math.atan2(matrix[1], matrix[0])),
@@ -195,7 +195,12 @@ def _default_style(rect):
 
 
 def _background(page, image, box):
-    """The colour around ``box`` (PDF points) on the page drawn in ``image``."""
+    """The colour around ``box`` (PDF points) on the page drawn in ``image``.
+
+    Uses the median-luminance RGB pixel (medoid) after trimming dark glyph/rule
+    outliers instead of independent per-channel medians so cover-up boxes never
+    synthesize phantom hues or bleed adjacent text.
+    """
     raw = _raw()
     width, height = image.size
     x0, y0, x1, y1 = box
@@ -212,10 +217,17 @@ def _background(page, image, box):
         samples += [(x, top), (x, bottom)]
     for y in range(top, bottom + 1, max(1, (bottom - top) // 10)):
         samples += [(left, y), (right, y)]
-    pixels = [image.getpixel((x, y)) for x, y in samples if 0 <= x < width and 0 <= y < height]
+    pixels = [image.getpixel((x, y))[:3] for x, y in samples if 0 <= x < width and 0 <= y < height]
     if not pixels:
         return (1, 1, 1)
-    return tuple(statistics.median(p[i] for p in pixels) / 255 for i in range(3))
+    # Sort by perceived luminance, trim extreme 15% outliers (adjacent strokes/rules),
+    # and pick the actual pixel medoid from the clean core.
+    ranked = sorted(pixels, key=lambda rgb: 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2])
+    n = len(ranked)
+    trim = n // 7
+    core_px = ranked[trim: n - trim] if n >= 7 else ranked
+    chosen = core_px[len(core_px) // 2]
+    return (chosen[0] / 255.0, chosen[1] / 255.0, chosen[2] / 255.0)
 
 
 def _rows(textpage, chars):

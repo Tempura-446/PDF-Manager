@@ -314,7 +314,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             }
             onCenterTap = { toggleBars() }
             onZoomSettled = { scale ->
-                if (scale > 1.75f && pageCount > 0) {
+                if (scale > 1.35f && pageCount > 0) {
                     val hiW = min(3840, (resources.displayMetrics.widthPixels * scale).toInt())
                     renderSinglePage(pageIndex, targetW = hiW)
                 }
@@ -2529,16 +2529,35 @@ private class ZoomPdfImageView(context: Context) : ImageView(context) {
 
     fun setPageBitmap(bmp: Bitmap, resetZoom: Boolean = true) {
         val prevScale = currentScale
+        val prevBmp = currentBitmap
+        var normCx = 0.5f
+        var normCy = 0.5f
+        var hadPan = false
+        if (!resetZoom && prevScale > 1.05f && prevBmp != null && prevBmp.width > 0 && prevBmp.height > 0 && width > 0 && height > 0) {
+            val inv = Matrix()
+            if (imgMatrix.invert(inv)) {
+                val centerPt = floatArrayOf(width / 2f, height / 2f)
+                inv.mapPoints(centerPt)
+                normCx = (centerPt[0] / prevBmp.width.toFloat()).coerceIn(0f, 1f)
+                normCy = (centerPt[1] / prevBmp.height.toFloat()).coerceIn(0f, 1f)
+                hadPan = true
+            }
+        }
         currentBitmap = bmp
         setImageBitmap(bmp)
         if (resetZoom || prevScale <= 1.05f) {
             fitToView()
         } else {
-            // Preserve current zoom ratio when swapping in a higher-DPI bitmap
+            // Preserve current zoom ratio AND exact pan offset when swapping in a higher-DPI bitmap
             fitToView()
             val applied = prevScale.coerceIn(1f, 5f)
             currentScale = applied
             imgMatrix.postScale(applied, applied, width / 2f, height / 2f)
+            if (hadPan && bmp.width > 0 && bmp.height > 0) {
+                val targetPt = floatArrayOf(normCx * bmp.width.toFloat(), normCy * bmp.height.toFloat())
+                imgMatrix.mapPoints(targetPt)
+                imgMatrix.postTranslate(width / 2f - targetPt[0], height / 2f - targetPt[1])
+            }
             clampTranslation()
             imageMatrix = imgMatrix
         }

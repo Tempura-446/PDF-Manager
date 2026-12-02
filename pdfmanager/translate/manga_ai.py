@@ -721,8 +721,19 @@ def inpaint_manga_region(pil_img, box, *, mask=None, model_path=None):
     if float(np.max(out)) <= 1.5:
         out = out * 255.0
     out_u8 = np.clip(out, 0, 255).astype(np.uint8)
+    from PIL import ImageDraw, ImageFilter
+
     restored_ctx = Image.fromarray(out_u8, "RGB").resize((cw, ch), Image.LANCZOS)
-    return restored_ctx.crop((x0 - cx0, y0 - cy0, x0 - cx0 + bw, y0 - cy0 + bh))
+    cropped = restored_ctx.crop((x0 - cx0, y0 - cy0, x0 - cx0 + bw, y0 - cy0 + bh)).convert("RGBA")
+    if mask is not None:
+        alpha = mask.convert("L").resize((bw, bh), Image.BILINEAR)
+    else:
+        alpha = Image.new("L", (bw, bh), 0)
+        feather = max(2, min(8, min(bw, bh) // 10))
+        ImageDraw.Draw(alpha).rectangle([feather, feather, max(feather, bw - 1 - feather), max(feather, bh - 1 - feather)], fill=255)
+        alpha = alpha.filter(ImageFilter.GaussianBlur(radius=max(1.5, feather * 0.6)))
+    cropped.putalpha(alpha)
+    return cropped
 
 
 # ---------------------------------------------------------------------------

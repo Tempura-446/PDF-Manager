@@ -170,9 +170,11 @@ def test_lama_inpainting_and_needs_inpainting_heuristic(monkeypatch):
     monkeypatch.setattr(manga_ai, "_get_inpaint_session", lambda model_path=None: FakeLama())
     cleaned = manga_ai.inpaint_manga_region(tone_img, (100, 100, 220, 200))
     assert cleaned.size == (120, 100)
-    assert cleaned.mode == "RGB"
+    assert cleaned.mode == "RGBA"
     px = cleaned.getpixel((60, 50))
-    assert all(195 <= c <= 215 for c in px)
+    assert all(195 <= c <= 215 for c in px[:3])
+    assert px[3] >= 250
+    assert cleaned.getpixel((0, 0))[3] < 200
 
 
 def test_page_context_llm_manga_script_translation(monkeypatch):
