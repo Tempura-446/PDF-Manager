@@ -321,13 +321,13 @@ object DocumentScannerEngine {
         }
 
         // 2. WHITE-ON-WHITE / LOW-CONTRAST PATH (Ink-Masked Oriented-Edge NMS + Oriented Hough):
-        // Mask out dark printed ink (< centerP75 - 38, dilated by 2px) so internal black text
-        // completely vanishes and ONLY the 4 faint gray paper-border shadows vote in Hough space!
+        // Mask out dark printed ink (< min(centerP75, borderMedian) - 35, dilated by 2px) so internal
+        // black text vanishes while shaded desk edges and dark book covers stay untouched.
         val inkMask = scratch.inkMask
         val inkDilated = scratch.inkDilated
         java.util.Arrays.fill(inkMask, 0, total, false)
         java.util.Arrays.fill(inkDilated, 0, total, false)
-        val inkThresh = centerP75 - 38
+        val inkThresh = min(centerP75, borderMedian) - 35
         if (!isBrightPaper && inkThresh > 30) {
             for (i in 0 until total) {
                 if (raw[i] < inkThresh) inkMask[i] = true
