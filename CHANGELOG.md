@@ -4,6 +4,16 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.9.0
+
+60 FPS Silky Built-In Offline Android Document Scanner (`CameraScannerActivity.kt`, `DocumentScannerEngine.kt`):
+
+- **60/120 FPS Display-Synced Interpolated Quad Overlay.** Replaced the 9 fps stepped corner overlay with a `postOnAnimation` framerate-independent exponential interpolation loop (`displayedQuad` → `targetQuad`, smooth progress bar, and smooth alpha fade-in/fade-out) that automatically idles when converged.
+- **4-Frame Miss Hysteresis & Time-Based Auto-Snap.** Eliminated single-frame overlay flicker by holding the locked quad across up to 4 transient missed frames, and replaced frame-count snapping with a smooth **650 ms** steady-hold timer with tactile `CLOCK_TICK` haptic feedback on lock.
+- **Zero-Allocation `640×480` Analysis at ~28 FPS.** Constrained CameraX `ImageAnalysis` to `640×480` via `ResolutionSelector`, sampled luma directly from `ByteBuffer.get(idx)` with reusable `ThreadLocal<GridScratch>` buffers (zero per-frame byte-array copies or GC pauses), and added a 3×3 integer Gaussian pre-blur + 1-pass morphological closing to lock cleanly onto low-contrast documents and shadowed edges.
+- **Instant Shutter Feedback & In-Memory Capture.** Added tactile shutter haptics (`CONFIRM`), live viewfinder frame freeze (`captureFreezeView`), crisp 180 ms white shutter flash, and zero-disk-I/O in-memory JPEG capture via `ImageCapture.OnImageCapturedCallback`.
+- **Zero-Freeze Async Review & Convex Corner Drag.** Moved review preview scaling, 90° rotation, and scan-filter previews onto `workerExecutor` with generation-token cancellation (`filterRequestGen`) so review entry and filter switching never block the UI thread, and enforced strict polygon convexity (`DocumentQuad.isPolygonConvex`) during manual corner dragging.
+
 ## 2.8.0
 
 High-Fidelity Engine Upgrade (Text Editing, Rendering Sharpness, Conversions & OCR/Translation Layout):

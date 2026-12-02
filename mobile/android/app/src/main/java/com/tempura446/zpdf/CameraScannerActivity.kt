@@ -16,8 +16,12 @@ import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Size
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -35,6 +39,8 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -44,16 +50,20 @@ import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 /**
  * ZPDF Pro Live Document Scanner (100% Offline, CameraX):
- * - Real-time document edge & 4-corner quad detection
- * - Automatic stability-based Auto-Snap ("Hold still… Snapping!") with ON/OFF toggle
- * - Manual shutter + Flash/Torch toggle
- * - Interactive draggable 4-corner perspective dewarp crop + 4 pro scan filters
+ * - 60/120 FPS display-synced interpolated document edge & 4-corner quad overlay
+ * - Zero-allocation 640x480 CameraX Y-plane analysis (~28 fps, 4-frame miss hysteresis)
+ * - Time-based Auto-Snap (650ms steady hold) with tactile haptics & instant shutter flash
+ * - In-memory capture + non-blocking async review filter previews (zero UI-thread freeze)
+ * - Interactive draggable 4-corner perspective dewarp crop (convex-constrained) + 4 pro scan filters
  * - Multi-page batch capture straight into a crisp PDF
  */
 class CameraScannerActivity : AppCompatActivity() {
@@ -62,7 +72,9 @@ class CameraScannerActivity : AppCompatActivity() {
     private lateinit var cameraStage: FrameLayout
     private lateinit var reviewStage: LinearLayout
     private lateinit var previewView: PreviewView
+    private lateinit var captureFreezeView: ImageView
     private lateinit var liveOverlay: LiveEdgeOverlayView
+    private lateinit var shutterFlashView: View
     private lateinit var statusPill: TextView
     private lateinit var autoSnapPill: TextView
     private lateinit var torchPill: TextView
@@ -90,16 +102,19 @@ class CameraScannerActivity : AppCompatActivity() {
     @Volatile
     private var inReviewMode = false
 
-    // Live edge smoothing & auto-snap stability state
+    // Live edge smoothing, hysteresis & time-based auto-snap stability state
     @Volatile
     private var smoothedQuad: DocumentQuad? = null
-    @Volatile
-    private var stableFrames = 0
+    private var missedFrames = 0
+    private var steadySinceMs = 0L
+    private var lockHapticPlayed = false
     private var lastFrameMs = 0L
 
     // Captured & processed multi-page scan session
     private val processedPageUris = mutableListOf<Uri>()
     private var rawCapturedBitmap: Bitmap? = null
+    private var reviewPreviewBase: Bitmap? = null
+    private val filterRequestGen = AtomicLong(0L)
     private var currentPageCommitted = false
     private var reviewQuad: DocumentQuad = DocumentQuad.defaultInset()
     private var activeFilter: ScanFilter = ScanFilter.MAGIC_COLOR
@@ -167,11 +182,28 @@ class CameraScannerActivity : AppCompatActivity() {
                 true
             }
         }
+        captureFreezeView = ImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+        }
         liveOverlay = LiveEdgeOverlayView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
+        }
+        shutterFlashView = View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.WHITE)
+            alpha = 0f
+            visibility = View.GONE
         }
 
         val topHud = LinearLayout(this).apply {
@@ -189,7 +221,8 @@ class CameraScannerActivity : AppCompatActivity() {
         ) { finish() }
         autoSnapPill = makeHudPill("Auto-Snap: ON", UiTokens.ACCENT_GREEN) {
             autoSnapEnabled = !autoSnapEnabled
-            stableFrames = 0
+            steadySinceMs = 0L
+            lockHapticPlayed = false
             autoSnapPill.text = if (autoSnapEnabled) "Auto-Snap: ON" else "Auto-Snap: OFF"
             autoSnapPill.setTextColor(UiTokens.color(if (autoSnapEnabled) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY))
         }
@@ -282,7 +315,9 @@ class CameraScannerActivity : AppCompatActivity() {
         bottomDock.addView(saveCol)
 
         cameraStage.addView(previewView)
+        cameraStage.addView(captureFreezeView)
         cameraStage.addView(liveOverlay)
+        cameraStage.addView(shutterFlashView)
         cameraStage.addView(topHud)
         cameraStage.addView(statusPill)
         cameraStage.addView(bottomDock)
@@ -413,7 +448,17 @@ class CameraScannerActivity : AppCompatActivity() {
                     .build()
                 imageCapture = capture
 
+                val analysisSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(640, 480),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+
                 val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(analysisSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                     .also {
@@ -438,63 +483,92 @@ class CameraScannerActivity : AppCompatActivity() {
     private fun analyzeFrame(proxy: ImageProxy) {
         try {
             if (inReviewMode || captureInFlight) return
-            val now = System.currentTimeMillis()
-            if (now - lastFrameMs < 110L) return // ~9 fps analysis for low battery & zero UI lag
+            val now = SystemClock.uptimeMillis()
+            if (now - lastFrameMs < 35L) return // ~28 fps zero-alloc analysis
             lastFrameMs = now
 
             val plane = proxy.planes.firstOrNull() ?: return
-            val buf = plane.buffer
-            val bytes = ByteArray(buf.remaining())
-            buf.get(bytes)
-
             val rot = proxy.imageInfo.rotationDegrees
             val uprightW = if (rot == 90 || rot == 270) proxy.height else proxy.width
             val uprightH = if (rot == 90 || rot == 270) proxy.width else proxy.height
 
-            val detected = DocumentScannerEngine.detectQuadFromLuma(
-                yBytes = bytes,
+            val detected = DocumentScannerEngine.detectQuadFromLumaBuffer(
+                yBuffer = plane.buffer,
                 srcW = proxy.width,
                 srcH = proxy.height,
                 rowStride = plane.rowStride,
+                pixelStride = plane.pixelStride,
                 rotationDegrees = rot,
             )
 
             if (detected == null) {
+                missedFrames++
+                // 4-frame miss hysteresis: hold the last quad briefly so single noisy frames never cause flicker
+                if (missedFrames <= 4 && smoothedQuad != null) {
+                    if (steadySinceMs > 0L) {
+                        steadySinceMs = min(now, steadySinceMs + 60L)
+                    }
+                    return
+                }
                 smoothedQuad = null
-                stableFrames = 0
+                steadySinceMs = 0L
+                lockHapticPlayed = false
                 runOnUiThread {
-                    if (inReviewMode) return@runOnUiThread
+                    if (inReviewMode || captureInFlight) return@runOnUiThread
                     liveOverlay.updateQuad(null, 0f, uprightW, uprightH)
                     statusPill.text = "Point at a document — auto-detecting edges…"
                 }
                 return
             }
 
+            missedFrames = 0
             val prev = smoothedQuad
-            val next = if (prev == null) detected else prev.smoothTowards(detected, 0.35f)
+            val next = if (prev == null) detected else prev.smoothTowards(detected, 0.42f)
             val delta = prev?.maxCornerDelta(next) ?: 1f
             smoothedQuad = next
 
-            if (autoSnapEnabled && delta < 0.026f) {
-                stableFrames++
+            var triggerLockHaptic = false
+            val progress: Float
+            if (autoSnapEnabled) {
+                if (delta < 0.022f) {
+                    if (steadySinceMs == 0L) {
+                        steadySinceMs = now
+                        if (!lockHapticPlayed) {
+                            lockHapticPlayed = true
+                            triggerLockHaptic = true
+                        }
+                    }
+                    progress = ((now - steadySinceMs).toFloat() / AUTO_SNAP_HOLD_MS.toFloat()).coerceIn(0f, 1f)
+                } else if (delta < 0.065f && steadySinceMs > 0L) {
+                    // Gentle decay on slight hand tremor instead of harsh reset
+                    steadySinceMs = min(now, steadySinceMs + 95L)
+                    progress = ((now - steadySinceMs).toFloat() / AUTO_SNAP_HOLD_MS.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    steadySinceMs = 0L
+                    lockHapticPlayed = false
+                    progress = 0f
+                }
             } else {
-                stableFrames = max(0, stableFrames - 1)
+                steadySinceMs = 0L
+                lockHapticPlayed = false
+                progress = 0f
             }
 
-            val requiredFrames = 8 // ~0.9s rock-steady hold
-            val progress = if (autoSnapEnabled) (stableFrames.toFloat() / requiredFrames.toFloat()).coerceIn(0f, 1f) else 0f
-
             runOnUiThread {
-                if (inReviewMode) return@runOnUiThread
+                if (inReviewMode || captureInFlight) return@runOnUiThread
+                if (triggerLockHaptic) {
+                    liveOverlay.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
                 liveOverlay.updateQuad(next, progress, uprightW, uprightH)
                 statusPill.text = when {
                     !autoSnapEnabled -> "Edges locked — tap shutter to scan"
                     progress >= 0.85f -> "Snapping!"
-                    progress >= 0.25f -> "Hold still… auto-snapping"
+                    progress >= 0.22f -> "Hold still… auto-snapping"
                     else -> "Document found — hold steady"
                 }
-                if (autoSnapEnabled && stableFrames >= requiredFrames && !captureInFlight) {
-                    stableFrames = 0
+                if (autoSnapEnabled && progress >= 1f && !captureInFlight) {
+                    steadySinceMs = 0L
+                    lockHapticPlayed = false
                     triggerCapture()
                 }
             }
@@ -511,32 +585,78 @@ class CameraScannerActivity : AppCompatActivity() {
         captureInFlight = true
         statusPill.text = "Capturing…"
 
-        val outFile = File(cacheDir, "raw_scan_${System.nanoTime()}.jpg")
-        val opts = ImageCapture.OutputFileOptions.Builder(outFile).build()
+        // Instant tactile haptic + viewfinder freeze + crisp white shutter flash
+        val hapticCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.VIRTUAL_KEY
+        }
+        shutterBtn.performHapticFeedback(hapticCode)
+
+        previewView.bitmap?.let { frozen ->
+            captureFreezeView.setImageBitmap(frozen)
+            captureFreezeView.visibility = View.VISIBLE
+        }
+        shutterFlashView.animate().cancel()
+        shutterFlashView.visibility = View.VISIBLE
+        shutterFlashView.alpha = 0.85f
+        shutterFlashView.animate()
+            .alpha(0f)
+            .setDuration(180L)
+            .withEndAction { shutterFlashView.visibility = View.GONE }
+            .start()
+
+        val fallbackQuad = smoothedQuad
+        val currentFilter = activeFilter
+
+        // In-memory JPEG capture (zero temp file write / EXIF disk round-trip)
         capture.takePicture(
-            opts,
             workerExecutor,
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+            object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
                     try {
-                        val decoded = decodeUprightBitmap(outFile, maxDim = 2200)
-                        outFile.delete()
+                        val rot = image.imageInfo.rotationDegrees
+                        val buf = image.planes.firstOrNull()?.buffer
+                        val jpegBytes = if (buf != null) {
+                            ByteArray(buf.remaining()).also { buf.get(it) }
+                        } else {
+                            null
+                        }
+                        image.close()
+
+                        val decoded = if (jpegBytes != null) {
+                            decodeUprightBitmapFromBytes(jpegBytes, rot, maxDim = 2200)
+                        } else {
+                            null
+                        }
                         if (decoded == null) {
                             runOnUiThread {
+                                clearCaptureFreeze()
                                 captureInFlight = false
                                 Toast.makeText(this@CameraScannerActivity, "Capture failed — try again.", Toast.LENGTH_SHORT).show()
                             }
                             return
                         }
                         val detected = DocumentScannerEngine.detectQuadFromBitmap(decoded)
-                            ?: smoothedQuad
+                            ?: fallbackQuad
                             ?: DocumentQuad.defaultInset(0.06f)
+                        val previewBase = scalePreviewBase(decoded)
+                        val filteredPreview = DocumentScannerEngine.applyScanFilter(previewBase, currentFilter)
                         runOnUiThread {
+                            clearCaptureFreeze()
                             captureInFlight = false
-                            enterReviewMode(decoded, detected)
+                            if (isFinishing || isDestroyed) {
+                                decoded.recycle()
+                                previewBase.recycle()
+                                if (filteredPreview !== previewBase) filteredPreview.recycle()
+                                return@runOnUiThread
+                            }
+                            enterReviewMode(decoded, previewBase, filteredPreview, detected)
                         }
                     } catch (e: Exception) {
+                        try { image.close() } catch (_: Exception) {}
                         runOnUiThread {
+                            clearCaptureFreeze()
                             captureInFlight = false
                             Toast.makeText(this@CameraScannerActivity, "Scan error: ${e.message}", Toast.LENGTH_SHORT).show()
                         }
@@ -544,8 +664,8 @@ class CameraScannerActivity : AppCompatActivity() {
                 }
 
                 override fun onError(exception: ImageCaptureException) {
-                    outFile.delete()
                     runOnUiThread {
+                        clearCaptureFreeze()
                         captureInFlight = false
                         Toast.makeText(this@CameraScannerActivity, "Capture failed: ${exception.message}", Toast.LENGTH_SHORT).show()
                     }
@@ -554,25 +674,23 @@ class CameraScannerActivity : AppCompatActivity() {
         )
     }
 
-    private fun decodeUprightBitmap(file: File, maxDim: Int): Bitmap? {
+    private fun clearCaptureFreeze() {
+        captureFreezeView.visibility = View.GONE
+        captureFreezeView.setImageBitmap(null)
+    }
+
+    private fun decodeUprightBitmapFromBytes(jpegBytes: ByteArray, rotationDegrees: Int, maxDim: Int): Bitmap? {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, opts)
+        BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
         var sample = 1
         while (max(opts.outWidth, opts.outHeight) / (sample * 2) >= maxDim) sample *= 2
-        val dec = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
-            ?: return null
-        // Read EXIF orientation if present
-        val rot = try {
-            val exif = android.media.ExifInterface(file.absolutePath)
-            when (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
-                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                else -> 0
-            }
-        } catch (_: Exception) {
-            0
-        }
+        val dec = BitmapFactory.decodeByteArray(
+            jpegBytes,
+            0,
+            jpegBytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        ) ?: return null
+        val rot = ((rotationDegrees % 360) + 360) % 360
         if (rot == 0) return dec
         val m = Matrix().apply { postRotate(rot.toFloat()) }
         val rotated = Bitmap.createBitmap(dec, 0, 0, dec.width, dec.height, m, true)
@@ -580,35 +698,101 @@ class CameraScannerActivity : AppCompatActivity() {
         return rotated
     }
 
-    private fun enterReviewMode(bmp: Bitmap, quad: DocumentQuad) {
+    private fun scalePreviewBase(raw: Bitmap): Bitmap {
+        val scale = min(1f, 1100f / max(raw.width, raw.height).toFloat())
+        return if (scale < 0.99f) {
+            Bitmap.createScaledBitmap(
+                raw,
+                max(1, (raw.width * scale).toInt()),
+                max(1, (raw.height * scale).toInt()),
+                true
+            )
+        } else {
+            raw.copy(Bitmap.Config.ARGB_8888, false)
+        }
+    }
+
+    private fun enterReviewMode(raw: Bitmap, previewBase: Bitmap, filteredPreview: Bitmap, quad: DocumentQuad) {
         inReviewMode = true
         currentPageCommitted = false
+        filterRequestGen.incrementAndGet()
         rawCapturedBitmap?.recycle()
-        rawCapturedBitmap = bmp
+        rawCapturedBitmap = raw
+        reviewPreviewBase?.recycle()
+        reviewPreviewBase = previewBase
         reviewQuad = quad
         reviewRotationDeg = 0
-        cropView.setImageAndQuad(bmp, quad, activeFilter)
+        cropView.setPreviewBitmapAndQuad(filteredPreview, quad)
         cameraStage.visibility = View.GONE
         reviewStage.visibility = View.VISIBLE
     }
 
     private fun exitReviewToCamera() {
         inReviewMode = false
-        stableFrames = 0
+        filterRequestGen.incrementAndGet()
+        missedFrames = 0
+        steadySinceMs = 0L
+        lockHapticPlayed = false
         smoothedQuad = null
-        liveOverlay.updateQuad(null, 0f)
+        liveOverlay.resetImmediate()
         reviewStage.visibility = View.GONE
         cameraStage.visibility = View.VISIBLE
     }
 
     private fun rotateCapturedBitmap() {
         val cur = rawCapturedBitmap ?: return
-        val m = Matrix().apply { postRotate(90f) }
-        val rot = Bitmap.createBitmap(cur, 0, 0, cur.width, cur.height, m, true)
-        if (rot !== cur) cur.recycle()
-        rawCapturedBitmap = rot
-        reviewQuad = DocumentScannerEngine.detectQuadFromBitmap(rot) ?: DocumentQuad.defaultInset(0.06f)
-        cropView.setImageAndQuad(rot, reviewQuad, activeFilter)
+        if (cur.isRecycled) return
+        val srcCopy = cur.copy(cur.config ?: Bitmap.Config.ARGB_8888, false) ?: return
+        val filter = activeFilter
+        val gen = filterRequestGen.incrementAndGet()
+        workerExecutor.execute {
+            try {
+                val m = Matrix().apply { postRotate(90f) }
+                val rot = Bitmap.createBitmap(srcCopy, 0, 0, srcCopy.width, srcCopy.height, m, true)
+                if (rot !== srcCopy) srcCopy.recycle()
+                val newQuad = DocumentScannerEngine.detectQuadFromBitmap(rot) ?: DocumentQuad.defaultInset(0.06f)
+                val newBase = scalePreviewBase(rot)
+                val newFiltered = DocumentScannerEngine.applyScanFilter(newBase, filter)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !inReviewMode || gen != filterRequestGen.get()) {
+                        rot.recycle()
+                        newBase.recycle()
+                        if (newFiltered !== newBase) newFiltered.recycle()
+                        return@runOnUiThread
+                    }
+                    rawCapturedBitmap?.recycle()
+                    rawCapturedBitmap = rot
+                    reviewPreviewBase?.recycle()
+                    reviewPreviewBase = newBase
+                    reviewQuad = newQuad
+                    cropView.setPreviewBitmapAndQuad(newFiltered, newQuad)
+                }
+            } catch (_: Exception) {
+                if (!srcCopy.isRecycled) srcCopy.recycle()
+            }
+        }
+    }
+
+    private fun applyFilterAsync(filter: ScanFilter) {
+        val base = reviewPreviewBase ?: return
+        if (base.isRecycled) return
+        val baseCopy = base.copy(Bitmap.Config.ARGB_8888, false) ?: return
+        val gen = filterRequestGen.incrementAndGet()
+        workerExecutor.execute {
+            try {
+                val filtered = DocumentScannerEngine.applyScanFilter(baseCopy, filter)
+                if (filtered !== baseCopy) baseCopy.recycle()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !inReviewMode || gen != filterRequestGen.get()) {
+                        if (!filtered.isRecycled) filtered.recycle()
+                        return@runOnUiThread
+                    }
+                    cropView.setPreviewBitmap(filtered)
+                }
+            } catch (_: Exception) {
+                if (!baseCopy.isRecycled) baseCopy.recycle()
+            }
+        }
     }
 
     private fun rebuildFilterRow() {
@@ -633,9 +817,10 @@ class CameraScannerActivity : AppCompatActivity() {
                     setMargins(dp(3), 0, dp(3), 0)
                 }
                 setOnClickListener {
+                    if (activeFilter == f) return@setOnClickListener
                     activeFilter = f
                     rebuildFilterRow()
-                    rawCapturedBitmap?.let { bmp -> cropView.setImageAndQuad(bmp, cropView.currentQuad(), activeFilter) }
+                    applyFilterAsync(f)
                 }
             })
         }
@@ -725,14 +910,20 @@ class CameraScannerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        filterRequestGen.incrementAndGet()
         rawCapturedBitmap?.recycle()
         rawCapturedBitmap = null
+        reviewPreviewBase?.recycle()
+        reviewPreviewBase = null
+        cropView.releaseBitmap()
         cameraProvider?.unbindAll()
         cameraExecutor.shutdown()
         workerExecutor.shutdown()
     }
 
     companion object {
+        private const val AUTO_SNAP_HOLD_MS = 650L
+
         fun launch(context: Context) {
             context.startActivity(Intent(context, CameraScannerActivity::class.java))
         }
@@ -740,17 +931,25 @@ class CameraScannerActivity : AppCompatActivity() {
 }
 
 /**
- * Translucent live document edge quad overlay with exact FILL_CENTER sensor-to-view mapping,
- * Tap-to-Focus ring, and Auto-Snap stability indicator.
+ * 60/120 FPS display-synced live document edge quad overlay with framerate-independent
+ * exponential interpolation, smooth alpha fade-in/fade-out, exact FILL_CENTER sensor-to-view
+ * mapping, Tap-to-Focus ring, and smooth Auto-Snap stability indicator.
  */
 private class LiveEdgeOverlayView(context: Context) : View(context) {
-    private var quad: DocumentQuad? = null
-    private var snapProgress: Float = 0f
+    private var targetQuad: DocumentQuad? = null
+    private var displayedQuad: DocumentQuad? = null
+    private var targetProgress: Float = 0f
+    private var displayedProgress: Float = 0f
+    private var targetAlpha: Float = 0f
+    private var displayedAlpha: Float = 0f
     private var srcImgW: Int = 0
     private var srcImgH: Int = 0
     private var focusX: Float = -1f
     private var focusY: Float = -1f
     private var focusUntilMs: Long = 0L
+
+    private var animRunning = false
+    private var lastAnimMs = 0L
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -767,23 +966,105 @@ private class LiveEdgeOverlayView(context: Context) : View(context) {
     private val barBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#66000000") }
     private val barFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#22C55E") }
     private val path = Path()
+    private val barRect = RectF()
+
+    private val animTick = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow) {
+                animRunning = false
+                return
+            }
+            val now = SystemClock.uptimeMillis()
+            val dt = (now - lastAnimMs).coerceIn(4L, 50L).toFloat()
+            lastAnimMs = now
+
+            // Framerate-independent exponential smoothing (~55ms quad tau, ~90ms alpha tau)
+            val quadK = 1f - exp(-dt / 55f)
+            val alphaK = 1f - exp(-dt / 90f)
+            val progK = 1f - exp(-dt / 75f)
+
+            val tq = targetQuad
+            if (tq != null) {
+                displayedQuad = displayedQuad?.smoothTowards(tq, quadK) ?: tq
+            }
+            displayedProgress += (targetProgress - displayedProgress) * progK
+            displayedAlpha += (targetAlpha - displayedAlpha) * alphaK
+
+            if (targetQuad == null && displayedAlpha < 0.015f) {
+                displayedAlpha = 0f
+                displayedQuad = null
+                displayedProgress = 0f
+            }
+
+            invalidate()
+
+            val quadSettled = if (tq != null && displayedQuad != null) {
+                displayedQuad!!.maxCornerDelta(tq) < 0.0006f
+            } else {
+                displayedQuad == null
+            }
+            val alphaSettled = abs(targetAlpha - displayedAlpha) < 0.008f
+            val progSettled = abs(targetProgress - displayedProgress) < 0.004f
+            val focusActive = SystemClock.uptimeMillis() < focusUntilMs
+
+            if (quadSettled && alphaSettled && progSettled && !focusActive) {
+                if (tq != null) displayedQuad = tq
+                displayedAlpha = targetAlpha
+                displayedProgress = targetProgress
+                animRunning = false
+            } else {
+                postOnAnimation(this)
+            }
+        }
+    }
+
+    private fun ensureAnimating() {
+        if (!animRunning && isAttachedToWindow) {
+            animRunning = true
+            lastAnimMs = SystemClock.uptimeMillis()
+            postOnAnimation(animTick)
+        }
+    }
 
     fun updateQuad(newQuad: DocumentQuad?, progress: Float, imgW: Int = srcImgW, imgH: Int = srcImgH) {
-        quad = newQuad
-        snapProgress = progress
+        targetQuad = newQuad
+        targetProgress = if (newQuad != null) progress.coerceIn(0f, 1f) else 0f
+        targetAlpha = if (newQuad != null) 1f else 0f
+        if (newQuad != null && displayedQuad == null) {
+            displayedQuad = newQuad
+        }
         if (imgW > 0 && imgH > 0) {
             srcImgW = imgW
             srcImgH = imgH
         }
+        ensureAnimating()
+        invalidate()
+    }
+
+    fun resetImmediate() {
+        removeCallbacks(animTick)
+        animRunning = false
+        targetQuad = null
+        displayedQuad = null
+        targetProgress = 0f
+        displayedProgress = 0f
+        targetAlpha = 0f
+        displayedAlpha = 0f
         invalidate()
     }
 
     fun showFocusRing(x: Float, y: Float) {
         focusX = x
         focusY = y
-        focusUntilMs = System.currentTimeMillis() + 900L
+        focusUntilMs = SystemClock.uptimeMillis() + 900L
+        ensureAnimating()
         invalidate()
-        postDelayed({ invalidate() }, 920L)
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        removeCallbacks(animTick)
+        animRunning = false
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -792,68 +1073,91 @@ private class LiveEdgeOverlayView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        // Draw transient Tap-to-Focus ring
-        if (System.currentTimeMillis() < focusUntilMs && focusX >= 0f) {
-            canvas.drawCircle(focusX, focusY, 54f, focusPaint)
+        // Draw transient Tap-to-Focus ring with smooth fade-out
+        val focusRemaining = focusUntilMs - SystemClock.uptimeMillis()
+        if (focusRemaining > 0L && focusX >= 0f) {
+            val fAlpha = (focusRemaining / 900f).coerceIn(0f, 1f)
+            focusPaint.alpha = (255 * fAlpha).toInt()
+            val radius = 50f + (1f - fAlpha) * 10f
+            canvas.drawCircle(focusX, focusY, radius, focusPaint)
         }
 
-        val q = quad ?: return
+        val q = displayedQuad ?: return
+        val a = displayedAlpha.coerceIn(0f, 1f)
+        if (a <= 0.01f) return
 
         // Exact PreviewView FILL_CENTER transform so quad aligns pixel-for-pixel on every aspect ratio
-        val mapX: (Float) -> Float
-        val mapY: (Float) -> Float
+        val drawnW: Float
+        val drawnH: Float
+        val dx: Float
+        val dy: Float
         if (srcImgW > 0 && srcImgH > 0) {
             val scale = max(w / srcImgW.toFloat(), h / srcImgH.toFloat())
-            val drawnW = srcImgW * scale
-            val drawnH = srcImgH * scale
-            val dx = (w - drawnW) / 2f
-            val dy = (h - drawnH) / 2f
-            mapX = { nx -> dx + nx * drawnW }
-            mapY = { ny -> dy + ny * drawnH }
+            drawnW = srcImgW * scale
+            drawnH = srcImgH * scale
+            dx = (w - drawnW) / 2f
+            dy = (h - drawnH) / 2f
         } else {
-            mapX = { nx -> nx * w }
-            mapY = { ny -> ny * h }
+            drawnW = w
+            drawnH = h
+            dx = 0f
+            dy = 0f
         }
 
-        val locked = snapProgress >= 0.25f
+        val locked = displayedProgress >= 0.22f
         val accent = if (locked) Color.parseColor("#22C55E") else Color.parseColor("#38BDF8")
-        fillPaint.color = if (locked) Color.parseColor("#3322C55E") else Color.parseColor("#2638BDF8")
+        fillPaint.color = accent
+        fillPaint.alpha = ((if (locked) 52 else 38) * a).toInt()
         strokePaint.color = accent
+        strokePaint.alpha = (255 * a).toInt()
         cornerPaint.color = accent
+        cornerPaint.alpha = (255 * a).toInt()
+
+        val x0 = dx + q.tl.x * drawnW; val y0 = dy + q.tl.y * drawnH
+        val x1 = dx + q.tr.x * drawnW; val y1 = dy + q.tr.y * drawnH
+        val x2 = dx + q.br.x * drawnW; val y2 = dy + q.br.y * drawnH
+        val x3 = dx + q.bl.x * drawnW; val y3 = dy + q.bl.y * drawnH
 
         path.reset()
-        path.moveTo(mapX(q.tl.x), mapY(q.tl.y))
-        path.lineTo(mapX(q.tr.x), mapY(q.tr.y))
-        path.lineTo(mapX(q.br.x), mapY(q.br.y))
-        path.lineTo(mapX(q.bl.x), mapY(q.bl.y))
+        path.moveTo(x0, y0)
+        path.lineTo(x1, y1)
+        path.lineTo(x2, y2)
+        path.lineTo(x3, y3)
         path.close()
 
         canvas.drawPath(path, fillPaint)
         canvas.drawPath(path, strokePaint)
 
-        for (pt in arrayOf(q.tl, q.tr, q.br, q.bl)) {
-            canvas.drawCircle(mapX(pt.x), mapY(pt.y), 14f, cornerPaint)
-        }
+        canvas.drawCircle(x0, y0, 14f, cornerPaint)
+        canvas.drawCircle(x1, y1, 14f, cornerPaint)
+        canvas.drawCircle(x2, y2, 14f, cornerPaint)
+        canvas.drawCircle(x3, y3, 14f, cornerPaint)
 
-        if (snapProgress > 0.02f) {
+        if (displayedProgress > 0.02f) {
             val barW = w * 0.56f
             val barH = 12f
             val left = (w - barW) / 2f
             val top = h - 240f
-            canvas.drawRoundRect(RectF(left, top, left + barW, top + barH), 6f, 6f, barBgPaint)
-            canvas.drawRoundRect(RectF(left, top, left + barW * snapProgress, top + barH), 6f, 6f, barFillPaint)
+            barBgPaint.alpha = (102 * a).toInt()
+            barFillPaint.alpha = (255 * a).toInt()
+            barRect.set(left, top, left + barW, top + barH)
+            canvas.drawRoundRect(barRect, 6f, 6f, barBgPaint)
+            barRect.set(left, top, left + barW * displayedProgress.coerceIn(0f, 1f), top + barH)
+            canvas.drawRoundRect(barRect, 6f, 6f, barFillPaint)
         }
     }
 }
 
 /**
- * Interactive 4-corner perspective crop view with live scan-filter preview, 48dp draggable handles,
- * and a floating 2.5x Corner Magnifier Loupe so your thumb never covers the paper corner.
+ * Interactive 4-corner perspective crop view with non-blocking async scan-filter preview,
+ * convex-constrained 48dp draggable handles, and a floating 2.5x Corner Magnifier Loupe
+ * so your thumb never covers the paper corner.
  */
 private class InteractiveQuadCropView(context: Context) : View(context) {
     private var displayBitmap: Bitmap? = null
     private val imgRect = RectF()
     private val pts = arrayOf(PointF(0.08f, 0.08f), PointF(0.92f, 0.08f), PointF(0.92f, 0.92f), PointF(0.08f, 0.92f))
+    private val candidatePt = PointF()
     private var draggingIndex = -1
 
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -881,18 +1185,10 @@ private class InteractiveQuadCropView(context: Context) : View(context) {
     private val path = Path()
     private val loupeClip = Path()
 
-    fun setImageAndQuad(raw: Bitmap, quad: DocumentQuad, filter: ScanFilter) {
-        displayBitmap?.recycle()
-        // Lightweight preview bitmap with live filter applied
-        val scale = min(1f, 1100f / max(raw.width, raw.height).toFloat())
-        val preview = if (scale < 0.99f) {
-            Bitmap.createScaledBitmap(raw, max(1, (raw.width * scale).toInt()), max(1, (raw.height * scale).toInt()), true)
-        } else {
-            raw.copy(Bitmap.Config.ARGB_8888, false)
-        }
-        val filtered = DocumentScannerEngine.applyScanFilter(preview, filter)
-        if (filtered !== preview) preview.recycle()
-        displayBitmap = filtered
+    fun setPreviewBitmapAndQuad(preview: Bitmap, quad: DocumentQuad) {
+        val old = displayBitmap
+        displayBitmap = preview
+        if (old != null && old !== preview && !old.isRecycled) old.recycle()
 
         pts[0].set(quad.tl.x, quad.tl.y)
         pts[1].set(quad.tr.x, quad.tr.y)
@@ -900,6 +1196,20 @@ private class InteractiveQuadCropView(context: Context) : View(context) {
         pts[3].set(quad.bl.x, quad.bl.y)
         computeImageRect()
         invalidate()
+    }
+
+    fun setPreviewBitmap(preview: Bitmap) {
+        val old = displayBitmap
+        displayBitmap = preview
+        if (old != null && old !== preview && !old.isRecycled) old.recycle()
+        computeImageRect()
+        invalidate()
+    }
+
+    fun releaseBitmap() {
+        val old = displayBitmap
+        displayBitmap = null
+        if (old != null && !old.isRecycled) old.recycle()
     }
 
     fun currentQuad(): DocumentQuad = DocumentQuad(
@@ -916,7 +1226,7 @@ private class InteractiveQuadCropView(context: Context) : View(context) {
 
     private fun computeImageRect() {
         val bmp = displayBitmap ?: return
-        if (width <= 0 || height <= 0) return
+        if (bmp.isRecycled || width <= 0 || height <= 0) return
         val pad = 24f
         val availW = (width - pad * 2).coerceAtLeast(1f)
         val availH = (height - pad * 2).coerceAtLeast(1f)
@@ -931,6 +1241,7 @@ private class InteractiveQuadCropView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val bmp = displayBitmap ?: return
+        if (bmp.isRecycled) return
         if (imgRect.isEmpty) computeImageRect()
         canvas.drawBitmap(bmp, null, imgRect, bmpPaint)
 
@@ -997,15 +1308,26 @@ private class InteractiveQuadCropView(context: Context) : View(context) {
                     }
                 }
                 draggingIndex = bestIdx
-                if (draggingIndex >= 0) invalidate()
+                if (draggingIndex >= 0) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    invalidate()
+                }
                 return draggingIndex >= 0
             }
             MotionEvent.ACTION_MOVE -> {
                 if (draggingIndex in 0..3) {
                     val nx = ((event.x - imgRect.left) / imgRect.width()).coerceIn(0.01f, 0.99f)
                     val ny = ((event.y - imgRect.top) / imgRect.height()).coerceIn(0.01f, 0.99f)
-                    pts[draggingIndex].set(nx, ny)
-                    invalidate()
+                    candidatePt.set(nx, ny)
+                    val tl = if (draggingIndex == 0) candidatePt else pts[0]
+                    val tr = if (draggingIndex == 1) candidatePt else pts[1]
+                    val br = if (draggingIndex == 2) candidatePt else pts[2]
+                    val bl = if (draggingIndex == 3) candidatePt else pts[3]
+                    // Enforce strict convexity so corners can never cross into a self-intersecting bow-tie
+                    if (DocumentQuad.isPolygonConvex(tl, tr, br, bl)) {
+                        pts[draggingIndex].set(nx, ny)
+                        invalidate()
+                    }
                     return true
                 }
             }

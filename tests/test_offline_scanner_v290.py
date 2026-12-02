@@ -1,0 +1,51 @@
+# Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
+"""Regression guards for the v2.9.0 60 FPS Silky Offline Android Scanner upgrade."""
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ANDROID_SRC = ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "tempura446" / "zpdf"
+CAMERA_ACTIVITY = ANDROID_SRC / "CameraScannerActivity.kt"
+SCANNER_ENGINE = ANDROID_SRC / "DocumentScannerEngine.kt"
+
+
+def test_overlay_uses_display_synced_interpolation_and_hysteresis():
+    src = CAMERA_ACTIVITY.read_text(encoding="utf-8")
+    # 60/120 FPS display-synced postOnAnimation interpolation
+    assert "postOnAnimation(" in src
+    assert "displayedQuad" in src and "targetQuad" in src
+    assert "displayedAlpha" in src and "targetAlpha" in src
+    # 4-frame miss hysteresis prevents single-frame flicker
+    assert "missedFrames <= 4" in src
+    # Time-based auto-snap hold (650ms)
+    assert "AUTO_SNAP_HOLD_MS = 650L" in src
+
+
+def test_analysis_uses_640x480_zero_alloc_bytebuffer():
+    cam_src = CAMERA_ACTIVITY.read_text(encoding="utf-8")
+    eng_src = SCANNER_ENGINE.read_text(encoding="utf-8")
+    assert "Size(640, 480)" in cam_src
+    assert "ResolutionSelector.Builder()" in cam_src
+    assert "detectQuadFromLumaBuffer(" in cam_src
+    # Zero-alloc reusable ThreadLocal scratch buffers + 3x3 Gaussian blur + morphological closing
+    assert "ThreadLocal<GridScratch>" in eng_src
+    assert "detectQuadFromLumaBuffer(" in eng_src
+    assert "val dilated = scratch.dilated" in eng_src
+    assert "val closed = scratch.closed" in eng_src
+
+
+def test_capture_is_in_memory_with_shutter_flash_and_async_review_filters():
+    src = CAMERA_ACTIVITY.read_text(encoding="utf-8")
+    # In-memory capture (no temp raw_scan_*.jpg disk round-trip)
+    assert "OnImageCapturedCallback()" in src
+    assert "decodeUprightBitmapFromBytes(" in src
+    assert "raw_scan_" not in src
+    # Instant shutter flash + viewfinder freeze + haptics
+    assert "shutterFlashView" in src
+    assert "captureFreezeView" in src
+    assert "HapticFeedbackConstants" in src
+    # Non-blocking async filter preview generation with generation token
+    assert "applyFilterAsync(" in src
+    assert "filterRequestGen" in src
+    # Convexity constraint on manual corner drag
+    assert "DocumentQuad.isPolygonConvex(" in src
