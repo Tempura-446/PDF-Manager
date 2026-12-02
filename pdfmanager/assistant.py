@@ -298,7 +298,20 @@ def extract_structured(
     try:
         parsed = json.loads(cleaned)
     except ValueError:
-        parsed = [{"field": "raw_output", "value": raw}]
+        parsed = None
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(cleaned):
+            if ch not in ("[", "{"):
+                continue
+            try:
+                cand, _ = decoder.raw_decode(cleaned, idx)
+                if isinstance(cand, (list, dict)):
+                    parsed = cand
+                    break
+            except ValueError:
+                continue
+        if parsed is None:
+            parsed = [{"field": "raw_output", "value": raw}]
 
     csv_text = _rows_to_csv(parsed)
     return {

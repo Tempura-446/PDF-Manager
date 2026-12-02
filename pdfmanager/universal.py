@@ -284,17 +284,42 @@ def _office_pure_python_fallback(src: Path, output_pdf: Path) -> bool:
     if not zipfile.is_zipfile(src):
         return False
 
+    from pdfmanager.errors import PdfManagerError
+
+    max_member_bytes = 32 * 1024 * 1024
+    max_total_bytes = 64 * 1024 * 1024
+    total_read = 0
+
+    def _read_capped(zf: zipfile.ZipFile, member: str) -> bytes:
+        nonlocal total_read
+        chunks = []
+        got = 0
+        with zf.open(member, "r") as fh:
+            while True:
+                buf = fh.read(65536)
+                if not buf:
+                    break
+                got += len(buf)
+                total_read += len(buf)
+                if got > max_member_bytes or total_read > max_total_bytes:
+                    raise PdfManagerError("Office archive exceeds safe uncompressed size limit")
+                chunks.append(buf)
+        return b"".join(chunks)
+
     with zipfile.ZipFile(src, "r") as zf:
-        names = set(zf.namelist())
+        all_names = zf.namelist()
+        if len(all_names) > 4000:
+            raise PdfManagerError("Office archive contains too many entries")
+        names = set(all_names)
         if ext == ".docx" and "word/document.xml" in names:
-            root = _safe_xml_root(zf.read("word/document.xml"))
+            root = _safe_xml_root(_read_capped(zf, "word/document.xml"))
             for p in root.iter():
                 if p.tag.endswith("}p") or p.tag == "p":
                     txt = "".join(t.text or "" for t in p.iter() if t.tag.endswith("}t") or t.tag == "t").strip()
                     if txt:
                         blocks.append(("body", txt))
         elif ext == ".odt" and "content.xml" in names:
-            root = _safe_xml_root(zf.read("content.xml"))
+            root = _safe_xml_root(_read_capped(zf, "content.xml"))
             for p in root.iter():
                 if p.tag.endswith("}p") or p.tag.endswith("}h"):
                     txt = " ".join("".join(p.itertext()).split())
@@ -306,7 +331,7 @@ def _office_pure_python_fallback(src: Path, output_pdf: Path) -> bool:
                 key=lambda s: int(re.search(r"(\d+)", Path(s).stem).group(1)) if re.search(r"(\d+)", Path(s).stem) else 0,
             )
             for idx, sname in enumerate(slides, 1):
-                root = _safe_xml_root(zf.read(sname))
+                root = _safe_xml_root(_read_capped(zf, sname))
                 texts = [t.text.strip() for t in root.iter() if (t.tag.endswith("}t") or t.tag == "t") and t.text and t.text.strip()]
                 if texts:
                     blocks.append(("h2", f"Slide {idx}"))
@@ -314,13 +339,13 @@ def _office_pure_python_fallback(src: Path, output_pdf: Path) -> bool:
         elif ext == ".xlsx":
             shared: list[str] = []
             if "xl/sharedStrings.xml" in names:
-                sroot = _safe_xml_root(zf.read("xl/sharedStrings.xml"))
+                sroot = _safe_xml_root(_read_capped(zf, "xl/sharedStrings.xml"))
                 for si in sroot.iter():
                     if si.tag.endswith("}si") or si.tag == "si":
                         shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t"))
             sheets = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
             for idx, sname in enumerate(sheets, 1):
-                root = _safe_xml_root(zf.read(sname))
+                root = _safe_xml_root(_read_capped(zf, sname))
                 lines = []
                 for row in root.iter():
                     if not (row.tag.endswith("}row") or row.tag == "row"):

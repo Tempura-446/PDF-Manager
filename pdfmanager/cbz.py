@@ -208,9 +208,24 @@ def cbz_to_pdf(cbz_path, output_pdf, *, rtl_viewer="auto"):
             progress.check()
             progress.report(idx, total, "converting CBZ page")
             try:
-                raw = zf.read(info)
+                remaining = MAX_CBZ_UNCOMPRESSED_BYTES - total_uncompressed + int(info.file_size or 0)
+                limit = max(1, min(64 * 1024 * 1024, remaining))
+                chunks = []
+                got = 0
+                with zf.open(info, "r") as zfh:
+                    while True:
+                        buf = zfh.read(65536)
+                        if not buf:
+                            break
+                        got += len(buf)
+                        if got > limit:
+                            raise core.PdfManagerError("CBZ archive exceeds safe uncompressed size limit")
+                        chunks.append(buf)
+                raw = b"".join(chunks)
                 _append_image_page(writer, raw)
                 used_names.append(info.filename)
+            except core.PdfManagerError:
+                raise
             except Exception as _exc:
                 logging.getLogger("zpdf").debug("cbz.cbz_to_pdf.page %s: %s", info.filename, _exc)
                 continue
@@ -473,10 +488,10 @@ def cbr_to_pdf(cbr_path, output_pdf, *, rtl_viewer="auto"):
                 if m and m.group(1).strip().lower() in ("yes", "yesandrighttoleft"):
                     is_rtl = True
             elif p.suffix.lower() in IMAGE_EXTS:
-                if len(images) >= MAX_PAGES:
-                    raise core.PdfManagerError(f"CBR archive has more than {MAX_PAGES} images")
+                if len(images) >= MAX_CBZ_ENTRIES:
+                    raise core.PdfManagerError(f"CBR archive has more than {MAX_CBZ_ENTRIES} images")
                 total_bytes += p.stat().st_size
-                if total_bytes > MAX_TOTAL_BYTES:
+                if total_bytes > MAX_CBZ_UNCOMPRESSED_BYTES:
                     raise core.PdfManagerError("CBR archive exceeds safe uncompressed size limit")
                 # Preserve relative folder path so multi-chapter CBRs sort in order
                 images.append((rel.as_posix(), p.read_bytes()))

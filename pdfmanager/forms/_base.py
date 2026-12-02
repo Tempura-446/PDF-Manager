@@ -98,8 +98,18 @@ def _qualified_name(field):
     return ".".join(reversed(parts))
 
 
+def _int_or(val, default=0):
+    """Safely convert a PDF value (which may be NullObject or None) to int."""
+    if val is None:
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
 def _kind(field):
-    ft, flags = _inherited(field, "/FT"), int(_inherited(field, "/Ff", 0))
+    ft, flags = _inherited(field, "/FT"), _int_or(_inherited(field, "/Ff", 0), 0)
     if ft == "/Tx":
         return "multiline" if flags & MULTILINE else "text"
     if ft == "/Btn":
@@ -293,12 +303,19 @@ def _visibility_of(annot):
 
 
 def _export_value_of(annot):
+    from pypdf.generic import DictionaryObject, StreamObject
+
     try:
-        states = [str(k)[1:] for k in annot["/AP"]["/N"].keys() if k != "/Off"]
-        if states:
-            return states[0]
+        ap = annot.get("/AP")
+        ap = ap.get_object() if ap is not None else None
+        n = ap.get("/N") if isinstance(ap, DictionaryObject) else None
+        n = n.get_object() if n is not None else None
+        if isinstance(n, DictionaryObject) and not isinstance(n, StreamObject):
+            states = [str(k)[1:] for k in n.keys() if str(k) != "/Off"]
+            if states:
+                return states[0]
     except (KeyError, AttributeError, TypeError):
-        pass
+        return "Yes"
     return "Yes"
 
 

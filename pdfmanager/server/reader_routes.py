@@ -799,7 +799,7 @@ class ReaderRoutesMixin:
             page_num = max(1, int(fields.get("page") or 1))
             password = fields.get("password") or None
         else:
-            data = json.loads(body or b"{}")
+            data = self._json(body)
             uploads = []
             file_id = str(data.get("id") or data.get("file_id") or "").strip()
             page_num = max(1, int(data.get("page") or 1))
@@ -820,7 +820,7 @@ class ReaderRoutesMixin:
     def _tts_speak(self, body):
         from pdfmanager import tts
 
-        data = json.loads(body or b"{}")
+        data = self._json(body)
         text = str(data.get("text") or "").strip()
         if not text:
             raise UserError("no text to speak")
@@ -836,7 +836,7 @@ class ReaderRoutesMixin:
     def _library_progress_clear(self, body):
         from pdfmanager import bookshelf
 
-        data = json.loads(body or b"{}")
+        data = self._json(body)
         if data.get("all"):
             cleared = bookshelf.clear_all_progress()
             return self._send(HTTPStatus.OK, {"ok": True, "removed": cleared > 0, "cleared": cleared})

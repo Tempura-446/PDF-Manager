@@ -74,7 +74,16 @@ def find_text(path, terms=(), patterns=(), case_sensitive=False, whole_words=Fal
     if not regexes:
         return found
     with core.PDFIUM_LOCK:
-        doc = pdfium.PdfDocument(str(path), password=password)
+        try:
+            doc = pdfium.PdfDocument(str(path), password=password)
+        except Exception as exc:
+            # 0-page PDFs are valid empty documents; return no matches cleanly.
+            try:
+                if len(core.open_pdf(path, password).pages) == 0:
+                    return found
+            except Exception as _inner:
+                logging.getLogger("zpdf").debug("redact.find_text empty-check: %s", _inner)
+            raise core.PdfManagerError(f"could not open PDF for redaction search: {exc}") from None
         try:
             for number, page in enumerate(doc):
                 progress.report(number, len(doc), "searching page")

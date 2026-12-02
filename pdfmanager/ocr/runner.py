@@ -47,9 +47,15 @@ def run(path, output, language="eng", force=False, deskew=False, password=None, 
             progress.say(f"the {SCRIPT_NAMES[script]} reading model can't be fetched; using Tesseract")
             chosen, script = "tesseract", None
     if chosen == "builtin" and quality == "best":
-        _best_model("det")
-        if script is None:
-            _best_model("rec")
+        try:
+            _best_model("det")
+            if script is None:
+                _best_model("rec")
+        except core.PdfManagerError:
+            if engine != "auto":
+                raise
+            progress.say("high-accuracy OCR model unavailable offline; using built-in standard model")
+            quality = "standard"
     source = Path(path)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)

@@ -148,10 +148,10 @@ def vlm_ocr_pdf_page(
     dpi=150,
 ):
     """Render a single PDF page and run Vision-LLM OCR or visual translation on it."""
-    import pypdfium2 as pdfium
-
     p_idx = max(0, int(page_num) - 1)
     try:
+        import pypdfium2 as pdfium
+
         with core.PDFIUM_LOCK:
             doc = pdfium.PdfDocument(str(pdf_path), password=password or None)
             try:

@@ -4,6 +4,23 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.7.0
+
+Real-World Document Depth, AI/OCR Glue Hardening & Engine Health Diagnostics:
+
+- **Messy Real-World Document Edge Cases (`cbz.py`, `universal.py`, `fast_search.py`, `forms/`, `dxf.py`, `redact.py`, `textedit/rewrite.py`).**
+  - Fixed guaranteed `NameError` (`MAX_PAGES`/`MAX_TOTAL_BYTES` → `MAX_CBZ_ENTRIES`/`MAX_CBZ_UNCOMPRESSED_BYTES`) on real RAR `.cbr` archives and replaced spoofable ZIP header checks with streaming byte-capped readers in `cbz.py` and Office pure-Python fallback (`universal.py`, capping entry count & decompressed bytes).
+  - Keyed `fast_search._DOC_CACHE` by password digest (preventing encrypted PDF cache bypass), handled empty/wrong passwords cleanly in the `pypdf` fallback, and wrapped `pypdf` decrypt/parse errors into `PdfManagerError`.
+  - Fixed checkbox/radio `/AP /N` `StreamObject` corruption in `forms/data.py` and `forms/_base.py` (never writes `/V /Type`), and hardened `forms/fields.py` against `NullObject` in `/AcroForm`, `/MarkInfo`, `/Ff`, `/Q`, `/MaxLen`, `/MK`, and `/BS`.
+  - Fixed `DXFTableEntryError` on entities referencing undefined layers (`dxf.py`), rejected `scale="1:0"` (`ratio <= 0`), handled 0-page PDFs cleanly in `redact.find_text()`, and projected `textedit.verify_visual_fidelity()` masks through `FPDF_PageToDevice` so rotated pages and non-zero `MediaBox`/`CropBox` origins verify accurately.
+- **AI, OCR, TTS & Translation Glue Isolation (`models_manager.py`, `turborender.py`, `tts.py`, `manga_ai.py`, `ocr/runner.py`, `i18n.py`, `translate/models.py`, `translate/engines.py`, `assistant.py`, `vlm.py`, `reader_routes.py`).**
+  - Fixed guaranteed `AttributeError` downloading Kokoro TTS (`manga_ai._download_file` → atomic `i18n._http_download_to_file`) and fixed `ppocr_v6` / `best_*.onnx` fallback filename detection and cleanup in `models_manager.py`.
+  - Fixed Text Rescue OCR (`turborender.ocr_region()`) to delegate to ZPDF's real RapidOCR v3 engine + Tesseract CLI fallback instead of non-existent `rapidocr_onnxruntime`/`pytesseract` imports.
+  - Fixed TTS backend selection (removed unimplemented `piper` from `preferred`), added automatic Kokoro → OS-native fallback in `auto` mode, wrapped OS subprocess failures into `PdfManagerError`, and added `--` before spoken text to prevent CLI flag parsing.
+  - Added CUDA → CPU ONNX Runtime fallback + JSON validation in `manga_ai.py`, offline `best` → `standard` OCR fallback in `ocr/runner.py`, strict `Content-Length` truncation rejection in `i18n._http_download_to_file()`, CTranslate2/SentencePiece error wrapping in `translate/models.py`, `json.JSONDecoder().raw_decode()` in LLM translation & structured extraction, `self._json()` validation in TTS/library routes, and `pypdfium2` import guarding in `vlm.py`.
+- **Offline Engine Health Diagnostics & Torture Tests (`pdfmanager/doctor.py`, `GET /api/health`, `tests/test_resilience_and_glue.py`).**
+  - Added zero-network `doctor.health_report()` (exposed at loopback-only `GET /api/health`) and `tests/test_resilience_and_glue.py` covering real-world torture documents and optional-engine isolation.
+
 ## 2.6.0
 
 Adversarial Security Hardening Release (LAN Server, Local WebViews & QR Pairing, Installers & Auto-Updaters):

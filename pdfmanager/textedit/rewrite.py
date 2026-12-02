@@ -1847,10 +1847,40 @@ def verify_visual_fidelity(orig_path, edited_path, regions_by_page, *, password=
                     pages_out[idx] = {"ok": False, "reason": "page missing", "changed_ratio": 1.0, "max_diff": 255}
                     continue
                 op, ep = orig_doc[idx], edit_doc[idx]
+                pixel_boxes = []
                 try:
                     pw, ph = op.get_size()
                     o_img = np.asarray(op.render(scale=scale).to_pil().convert("RGB"))
                     e_img = np.asarray(ep.render(scale=scale).to_pil().convert("RGB"))
+                    h, w = o_img.shape[:2]
+                    margin_px = int(math.ceil(margin_pt * scale))
+                    raw_mod = getattr(pdfium, "raw", None)
+                    page_to_dev = getattr(raw_mod, "FPDF_PageToDevice", None) if raw_mod is not None else None
+                    if page_to_dev is not None:
+                        import ctypes
+
+                        dx_c, dy_c = ctypes.c_int(), ctypes.c_int()
+                        for x0, y0, x1, y1 in rects or ():
+                            xs, ys = [], []
+                            for cx, cy in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)):
+                                page_to_dev(op.raw, 0, 0, w, h, 0, float(cx), float(cy),
+                                            ctypes.byref(dx_c), ctypes.byref(dy_c))
+                                xs.append(dx_c.value)
+                                ys.append(dy_c.value)
+                            pixel_boxes.append((
+                                max(0, min(xs) - margin_px),
+                                max(0, min(ys) - margin_px),
+                                min(w, max(xs) + margin_px),
+                                min(h, max(ys) + margin_px),
+                            ))
+                    else:
+                        for x0, y0, x1, y1 in rects or ():
+                            pixel_boxes.append((
+                                max(0, int(math.floor((min(x0, x1) - margin_pt) * scale))),
+                                max(0, int(math.floor((ph - max(y0, y1) - margin_pt) * scale))),
+                                min(w, int(math.ceil((max(x0, x1) + margin_pt) * scale))),
+                                min(h, int(math.ceil((ph - min(y0, y1) + margin_pt) * scale))),
+                            ))
                 finally:
                     op.close()
                     ep.close()
@@ -1864,12 +1894,7 @@ def verify_visual_fidelity(orig_path, edited_path, regions_by_page, *, password=
                     continue
                 h, w = o_img.shape[:2]
                 mask = np.ones((h, w), dtype=bool)
-                for x0, y0, x1, y1 in rects or ():
-                    px0 = max(0, int(math.floor((min(x0, x1) - margin_pt) * scale)))
-                    px1 = min(w, int(math.ceil((max(x0, x1) + margin_pt) * scale)))
-                    # Convert PDF bottom-left y coordinates to image top-left rows
-                    py0 = max(0, int(math.floor((ph - max(y0, y1) - margin_pt) * scale)))
-                    py1 = min(h, int(math.ceil((ph - min(y0, y1) + margin_pt) * scale)))
+                for px0, py0, px1, py1 in pixel_boxes:
                     if px1 > px0 and py1 > py0:
                         mask[py0:py1, px0:px1] = False
                 unmasked_count = int(mask.sum())

@@ -82,7 +82,13 @@ def _ppocr_v6_paths():
     from pdfmanager import ocr
 
     base = Path(ocr.models_dir())
-    return [base / "best_v6_det.onnx", base / "best_v6_rec.onnx"]
+    v6 = [base / "best_v6_det.onnx", base / "best_v6_rec.onnx"]
+    if all(p.is_file() and p.stat().st_size > 0 for p in v6):
+        return v6
+    v5 = [base / "best_det.onnx", base / "best_rec.onnx"]
+    if all(p.is_file() and p.stat().st_size > 0 for p in v5):
+        return v5
+    return v6
 
 
 def _ppocr_v6_tier_paths(tier):
@@ -162,13 +168,12 @@ def download_model(pack_id):
             manga_ai.ensure_manga_ai(components=(comp,), download=True)
             manga_ai.reset(comp)
         elif pack_id == "kokoro_tts":
-            from pdfmanager import tts
-            from pdfmanager.translate import manga_ai
+            from pdfmanager import i18n, tts
 
             dest_dir = tts._kokoro_paths()[0].parent
             dest_dir.mkdir(parents=True, exist_ok=True)
             for fname, url in tts.KOKORO_FILES:
-                manga_ai._download_file(url, dest_dir / fname)
+                i18n._http_download_to_file(url, dest_dir / fname, progress_label=f"Downloading {fname}")
             tts.reset()
         else:
             raise core.PdfManagerError(f"unknown AI model pack: {pack_id!r}")
@@ -195,9 +200,16 @@ def delete_model(pack_id):
             _LOG.debug("models_manager.reset manga_ai: %s", exc)
     elif pack_id in _OCR_V6_TIERS:
         try:
+            from pdfmanager import ocr
             from pdfmanager.ocr import models as ocr_models
 
             ocr_models.reset()
+            if pack_id == "ppocr_v6":
+                base = Path(ocr.models_dir())
+                for extra in ("best_v6_det.onnx", "best_v6_rec.onnx", "best_det.onnx", "best_rec.onnx"):
+                    cand = base / extra
+                    if cand not in paths:
+                        paths.append(cand)
         except Exception as exc:
             _LOG.debug("models_manager.reset ocr: %s", exc)
     elif pack_id == "kokoro_tts":
