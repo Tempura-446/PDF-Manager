@@ -19,7 +19,7 @@ Full-Codebase Bug Sweep across Python Backend, Web Frontend, Packaging, and Andr
   - Added `_COMPANION_SYNC_LOCK` + atomic `appdata.write_private()` writes for `companion_sync.json` in `reader_routes.py`.
   - Made `pdfmanager/fonts.py` thread-safe with `_loaded_lock` + monotonic `_font_seq` and hardened `_hex_codes()` / `parse_to_unicode()` against odd-length hex and `bfrange` overflow.
   - Made `ezdxf` lazy-imported in `pdfmanager/dxf.py` and ensured `pikepdf.new()` is closed via `try/finally`.
-  - Cleaned up `ocr_tmp_dir` on `progress.Cancelled` in `pdfmanager/translate/pipeline.py` and added fallback HTTP 500 handling in `pdfmanager/gui.py` `do_GET()`.
+  - Cleaned up `ocr_tmp_dir` on `progress.Cancelled` in `pdfmanager/translate/pipeline.py`.
 - **Android Kotlin App:**
   - Fixed `/Rotate` page coordinate and text-matrix mapping in `MobilePdfTools.burnInkAnnotations()`, added EXIF orientation handling to `decodeDownsampled()`, and guarded bitmap scaling/recycling in `MobilePdfTools.kt`, `OfflineOcrEngine.kt`, and `DocumentScannerEngine.kt`.
   - Added `@Volatile closed` guards and `4096` px height caps in `DocumentEngine.kt`, clamped Unicode `lowercase()` snippet/span bounds in `DocumentEngine.kt` & `OfflinePdfActivity.kt`, and moved `pageCount`/`pageIndex` UI updates onto the UI thread with `isFinishing || isDestroyed` guards.
