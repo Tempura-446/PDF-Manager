@@ -142,6 +142,21 @@ object MobilePdfTools {
                     val ph = box.height
                     val ox = box.lowerLeftX
                     val oy = box.lowerLeftY
+                    val rot = ((page.rotation % 360) + 360) % 360
+                    val dispW = if (rot == 90 || rot == 270) ph else pw
+
+                    fun mapX(xNorm: Float, yNorm: Float): Float = when (rot) {
+                        90 -> ox + yNorm * pw
+                        180 -> ox + (1f - xNorm) * pw
+                        270 -> ox + (1f - yNorm) * pw
+                        else -> ox + xNorm * pw
+                    }
+                    fun mapY(xNorm: Float, yNorm: Float): Float = when (rot) {
+                        90 -> oy + xNorm * ph
+                        180 -> oy + yNorm * ph
+                        270 -> oy + (1f - xNorm) * ph
+                        else -> oy + (1f - yNorm) * ph
+                    }
 
                     if (strokes.isNotEmpty() || stamps.isNotEmpty()) {
                         PDPageContentStream(
@@ -168,13 +183,13 @@ object MobilePdfTools {
                                 )
                                 cs.setLineCapStyle(1)
                                 cs.setLineJoinStyle(1)
-                                cs.setLineWidth((stroke.widthNorm * pw).coerceIn(0.8f, 36f))
+                                cs.setLineWidth((stroke.widthNorm * dispW).coerceIn(0.8f, 36f))
 
                                 val first = stroke.points[0]
-                                cs.moveTo(ox + first.first * pw, oy + (1f - first.second) * ph)
+                                cs.moveTo(mapX(first.first, first.second), mapY(first.first, first.second))
                                 for (i in 1 until stroke.points.size) {
                                     val pt = stroke.points[i]
-                                    cs.lineTo(ox + pt.first * pw, oy + (1f - pt.second) * ph)
+                                    cs.lineTo(mapX(pt.first, pt.second), mapY(pt.first, pt.second))
                                 }
                                 cs.stroke()
                                 cs.restoreGraphicsState()
@@ -184,7 +199,7 @@ object MobilePdfTools {
                             for (stamp in stamps) {
                                 val safe = stamp.text.replace(Regex("[^\\x20-\\x7E]"), "?").trim()
                                 if (safe.isEmpty()) continue
-                                val fontSize = (stamp.fontSizeNorm * pw).coerceIn(8f, 48f)
+                                val fontSize = (stamp.fontSizeNorm * dispW).coerceIn(8f, 48f)
                                 cs.saveGraphicsState()
                                 cs.setNonStrokingColor(
                                     Color.red(stamp.colorInt),
@@ -193,7 +208,15 @@ object MobilePdfTools {
                                 )
                                 cs.beginText()
                                 cs.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
-                                cs.newLineAtOffset(ox + stamp.xNorm * pw, oy + (1f - stamp.yNorm) * ph)
+                                val sx = mapX(stamp.xNorm, stamp.yNorm)
+                                val sy = mapY(stamp.xNorm, stamp.yNorm)
+                                if (rot == 0) {
+                                    cs.newLineAtOffset(sx, sy)
+                                } else {
+                                    val rad = Math.toRadians(rot.toDouble())
+                                    val mat = com.tom_roush.pdfbox.util.Matrix.getRotateInstance(rad, sx, sy)
+                                    cs.setTextMatrix(mat)
+                                }
                                 cs.showText(safe)
                                 cs.endText()
                                 cs.restoreGraphicsState()
@@ -208,8 +231,8 @@ object MobilePdfTools {
                             titlePopup = "ZPDF Note"
                             contents = note.text
                             color = PDColor(floatArrayOf(0.98f, 0.80f, 0.08f), PDDeviceRGB.INSTANCE)
-                            val nx = ox + note.xNorm * pw
-                            val ny = oy + (1f - note.yNorm) * ph
+                            val nx = mapX(note.xNorm, note.yNorm)
+                            val ny = mapY(note.xNorm, note.yNorm)
                             rectangle = PDRectangle(nx - 10f, ny - 10f, 20f, 20f)
                         }
                         page.annotations.add(ann)
@@ -262,31 +285,34 @@ object MobilePdfTools {
                         val rPage = renderer.openPage(i)
                         val ptW = rPage.width.toFloat().coerceAtLeast(72f)
                         val ptH = rPage.height.toFloat().coerceAtLeast(72f)
-                        val scale = (2200f / max(ptW, ptH)).coerceIn(1.5f, 2.5f)
+                        val scale = (2200f / max(ptW, ptH)).coerceIn(0.1f, 2.5f)
                         val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
                         val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
                         val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-                        try {
-                            val c = Canvas(bmp)
-                            c.drawColor(Color.WHITE)
-                            rPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            for (rb in boxes) {
-                                c.drawRect(
-                                    rb.leftNorm * bmpW,
-                                    rb.topNorm * bmpH,
-                                    rb.rightNorm * bmpW,
-                                    rb.bottomNorm * bmpH,
-                                    blackPaint,
-                                )
-                                boxCount++
+                        val imgObj = try {
+                            try {
+                                val c = Canvas(bmp)
+                                c.drawColor(Color.WHITE)
+                                rPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                for (rb in boxes) {
+                                    c.drawRect(
+                                        rb.leftNorm * bmpW,
+                                        rb.topNorm * bmpH,
+                                        rb.rightNorm * bmpW,
+                                        rb.bottomNorm * bmpH,
+                                        blackPaint,
+                                    )
+                                    boxCount++
+                                }
+                            } finally {
+                                rPage.close()
                             }
+                            JPEGFactory.createFromImage(dstDoc, bmp, 0.92f)
                         } finally {
-                            rPage.close()
+                            if (!bmp.isRecycled) bmp.recycle()
                         }
                         val newPage = PDPage(PDRectangle(ptW, ptH))
                         dstDoc.addPage(newPage)
-                        val imgObj = JPEGFactory.createFromImage(dstDoc, bmp, 0.92f)
-                        bmp.recycle()
                         PDPageContentStream(dstDoc, newPage).use { cs ->
                             cs.drawImage(imgObj, 0f, 0f, ptW, ptH)
                         }
@@ -485,13 +511,34 @@ object MobilePdfTools {
         var sample = 1
         while (max(opts.outWidth, opts.outHeight) / (sample * 2) >= maxDim) sample *= 2
         val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return if (uri.scheme == "file" && !uri.path.isNullOrEmpty()) {
+        val raw = if (uri.scheme == "file" && !uri.path.isNullOrEmpty()) {
             BitmapFactory.decodeFile(uri.path, decOpts)
         } else {
             context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, decOpts)
             }
+        } ?: return null
+
+        val exifDeg = try {
+            val exif = if (uri.scheme == "file" && !uri.path.isNullOrEmpty()) {
+                android.media.ExifInterface(uri.path!!)
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { android.media.ExifInterface(it) }
+            }
+            when (exif?.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } catch (_: Exception) {
+            0f
         }
+        if (exifDeg == 0f) return raw
+        val m = android.graphics.Matrix().apply { postRotate(exifDeg) }
+        val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+        if (rotated !== raw) raw.recycle()
+        return rotated
     }
 
     /**
@@ -653,8 +700,9 @@ object MobilePdfTools {
                         val xobj = try { res.getXObject(name) } catch (_: Exception) { null }
                         if (xobj is PDImageXObject && xobj.width > 128 && xobj.height > 128) {
                             val bmp = try { xobj.image } catch (_: Exception) { null } ?: continue
+                            var scaled: Bitmap? = null
                             try {
-                                val scaled = if (max(bmp.width, bmp.height) > maxImageDim) {
+                                scaled = if (max(bmp.width, bmp.height) > maxImageDim) {
                                     val ratio = maxImageDim.toFloat() / max(bmp.width, bmp.height).toFloat()
                                     Bitmap.createScaledBitmap(
                                         bmp,
@@ -665,10 +713,10 @@ object MobilePdfTools {
                                 } else bmp
                                 val replacement = JPEGFactory.createFromImage(pd, scaled, jpegQuality)
                                 res.put(name, replacement)
-                                if (scaled !== bmp) scaled.recycle()
                             } catch (_: Exception) {
                             } finally {
-                                bmp.recycle()
+                                if (scaled != null && scaled !== bmp && !scaled.isRecycled) scaled.recycle()
+                                if (!bmp.isRecycled) bmp.recycle()
                             }
                         }
                     }
@@ -810,7 +858,7 @@ object MobilePdfTools {
                 val page = renderer.openPage(safeIdx)
                 val ptW = page.width.toFloat().coerceAtLeast(72f)
                 val ptH = page.height.toFloat().coerceAtLeast(72f)
-                val scale = (2400f / max(ptW, ptH)).coerceIn(1.5f, 3.0f)
+                val scale = (2400f / max(ptW, ptH)).coerceIn(0.1f, 3.0f)
                 val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
                 val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
                 val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)

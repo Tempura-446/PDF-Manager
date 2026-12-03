@@ -82,6 +82,7 @@ def translate_pdf(
                     reader = core.open_pdf(work_src, password=password)
                     ocr_applied = True
             except progress.Cancelled:
+                ocr_tmp_dir.cleanup()
                 raise
             except Exception as _exc:  # noqa: BLE001 - continue gracefully if OCR unavailable
                 logging.getLogger("zpdf").debug("pipeline.translate_pdf: %s", _exc)

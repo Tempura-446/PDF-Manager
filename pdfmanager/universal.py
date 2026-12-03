@@ -544,22 +544,24 @@ def extract_text_pages(path) -> list[tuple[int, str]]:
     if isinstance(pdf_bytes, Exception):
         return []
     import pypdfium2 as pdfium
+    from pdfmanager import core as _core
 
-    doc = pdfium.PdfDocument(pdf_bytes)
     out: list[tuple[int, str]] = []
-    try:
-        for i in range(len(doc)):
-            page = doc[i]
-            try:
-                tp = page.get_textpage()
+    with _core.PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(pdf_bytes)
+        try:
+            for i in range(len(doc)):
+                page = doc[i]
                 try:
-                    t = (tp.get_text_range() or "").strip()
-                    if t:
-                        out.append((i + 1, t))
+                    tp = page.get_textpage()
+                    try:
+                        t = (tp.get_text_range() or "").strip()
+                        if t:
+                            out.append((i + 1, t))
+                    finally:
+                        tp.close()
                 finally:
-                    tp.close()
-            finally:
-                page.close()
-    finally:
-        doc.close()
+                    page.close()
+        finally:
+            doc.close()
     return out

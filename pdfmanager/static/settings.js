@@ -753,7 +753,7 @@ async function listen() {
       try { sessionStorage.setItem(seen, String(after)); } catch (e) { /* not kept */ }
       for (const event of data.events) {
         if (event.open && event.open.length) await openInReaderById(event.open);
-        if (event.toast && typeof toast === "function") toast(event.toast);
+        if (event.toast && typeof appToast === "function") appToast(event.toast);
         if (event.action) runAction(event.action);  // (not awaited: its files are still arriving)
       }
     } catch (e) { await new Promise((r) => setTimeout(r, 3000)); }

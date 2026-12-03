@@ -8,6 +8,7 @@ for Chinese, Japanese and Korean.
 """
 
 import logging
+import threading
 import unicodedata
 from pathlib import Path
 
@@ -44,25 +45,31 @@ COMIC_FONTS = [
     "/usr/share/fonts/truetype/comic-neue/ComicNeue-Bold.ttf",
 ]
 _loaded = {}
+_loaded_lock = threading.Lock()
+_font_seq = 0
 
 
 def _try_ttfont(path, needed):
+    global _font_seq
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
     if not Path(path).is_file():
         return None
-    if path not in _loaded:
-        name = "PdfmFont" + str(len(_loaded))
-        try:
-            font = TTFont(name, path, subfontIndex=0) if path.lower().endswith(".ttc") \
-                else TTFont(name, path)
-            pdfmetrics.registerFont(font)
-            _loaded[path] = (name, set(font.face.charToGlyph))
-        except Exception:  # not a TrueType font reportlab can use
-            _loaded[path] = None
-    if _loaded[path] and needed <= _loaded[path][1]:
-        return _loaded[path][0]
+    with _loaded_lock:
+        if path not in _loaded:
+            _font_seq += 1
+            name = f"PdfmFont{_font_seq}"
+            try:
+                font = TTFont(name, path, subfontIndex=0) if path.lower().endswith(".ttc") \
+                    else TTFont(name, path)
+                pdfmetrics.registerFont(font)
+                _loaded[path] = (name, set(font.face.charToGlyph))
+            except Exception:  # not a TrueType font reportlab can use
+                _loaded[path] = None
+        entry = _loaded[path]
+    if entry and needed <= entry[1]:
+        return entry[0]
     return None
 
 
@@ -101,7 +108,13 @@ def font_for(text, family="sans", bold=False, italic=False):
 # ---- the document's own fonts ---------------------------------------------------------
 
 def _hex_codes(token):
-    return bytes.fromhex(token.decode("latin-1"))
+    s = token.decode("latin-1")
+    if len(s) % 2 == 1:
+        s = "0" + s
+    try:
+        return bytes.fromhex(s)
+    except ValueError:
+        return b""
 
 
 def _utf16(data):
@@ -120,12 +133,16 @@ def parse_to_unicode(data):
     for block in re.findall(rb"beginbfchar(.*?)endbfchar", data, re.S):
         for src, dst in re.findall(hexes + rb"\s*" + hexes, block):
             src, dst = _hex_codes(re.sub(rb"\s", b"", src)), _hex_codes(re.sub(rb"\s", b"", dst))
-            found[src] = _utf16(dst)
+            if src:
+                found[src] = _utf16(dst)
     for block in re.findall(rb"beginbfrange(.*?)endbfrange", data, re.S):
         for lo, hi, rest in re.findall(hexes + rb"\s*" + hexes + rb"\s*(<[0-9A-Fa-f\s]*>|\[[^\]]*\])", block):
             lo, hi = re.sub(rb"\s", b"", lo), re.sub(rb"\s", b"", hi)
-            size, first, last = len(lo) // 2, int(lo or b"0", 16), int(hi or b"0", 16)
-            if last < first or last - first > 0xFFFF:
+            if not lo or not hi:
+                continue
+            first, last = int(lo, 16), int(hi, 16)
+            size = max(1, (len(lo) + 1) // 2, (len(hi) + 1) // 2)
+            if last < first or last - first > 0xFFFF or last >= (1 << (8 * size)):
                 continue
             if rest.startswith(b"["):
                 targets = [_hex_codes(re.sub(rb"\s", b"", t)) for t in re.findall(hexes, rest)]
@@ -410,18 +427,22 @@ def installed_font(name, bold=False, italic=False, text=""):
 
 
 def _register(path, number=0):
+    global _font_seq
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
-    if (path, number) not in _loaded:
-        name = "PdfmFont" + str(len(_loaded))
-        try:
-            font = TTFont(name, path, subfontIndex=number)
-            pdfmetrics.registerFont(font)
-            _loaded[(path, number)] = (name, set(font.face.charToGlyph))
-        except Exception:  # noqa: BLE001 - not a font reportlab can use
-            _loaded[(path, number)] = None
-    loaded = _loaded[(path, number)]
+    key = (path, number)
+    with _loaded_lock:
+        if key not in _loaded:
+            _font_seq += 1
+            name = f"PdfmFont{_font_seq}"
+            try:
+                font = TTFont(name, path, subfontIndex=number)
+                pdfmetrics.registerFont(font)
+                _loaded[key] = (name, set(font.face.charToGlyph))
+            except Exception:  # noqa: BLE001 - not a font reportlab can use
+                _loaded[key] = None
+        loaded = _loaded[key]
     return loaded[0] if loaded else None
 
 

@@ -4,6 +4,28 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.9.3
+
+Full-Codebase Bug Sweep across Python Backend, Web Frontend, Packaging, and Android App:
+
+- **Web Frontend & Packaging:**
+  - Fixed `this._bytes()` → `this._currentBytes()` in `pdfmanager/static/reader.js` so Save / Save As / export actions no longer throw `TypeError`.
+  - Replaced all 15 undefined `toast()` calls with `appToast()` in `pdfmanager/static/settings.js` and `pdfmanager/static/tools.js`, and filtered `null` `citeBar` nodes in `shelfAskBox.replaceChildren(...)`.
+  - Added `"static/*.html"`, `"static/*.svg"`, and `"static/*.webmanifest"` to `pyproject.toml` `[tool.setuptools.package-data]` so wheel/pip installs include all static assets.
+  - Added missing `windows` namespace declaration and qualified `windows:SUPPORTED_Windows10` in `packaging/windows/policy/ZPDF.admx`.
+- **Python Backend:**
+  - Fixed `NameError` in `pdfmanager/redact.py` (missing `import logging`) and `pdfmanager/certsign.py` (`timezone.utc` → `dt.timezone.utc`).
+  - Serialized `pypdfium2` calls with `core.PDFIUM_LOCK` in `pdfmanager/universal.py` and `pdfmanager/turborender.py`, and translated low-level render/search errors to `UserError` in `pdfmanager/server/reader_routes.py`.
+  - Added `_COMPANION_SYNC_LOCK` + atomic `appdata.write_private()` writes for `companion_sync.json` in `reader_routes.py`.
+  - Made `pdfmanager/fonts.py` thread-safe with `_loaded_lock` + monotonic `_font_seq` and hardened `_hex_codes()` / `parse_to_unicode()` against odd-length hex and `bfrange` overflow.
+  - Made `ezdxf` lazy-imported in `pdfmanager/dxf.py` and ensured `pikepdf.new()` is closed via `try/finally`.
+  - Cleaned up `ocr_tmp_dir` on `progress.Cancelled` in `pdfmanager/translate/pipeline.py`.
+- **Android Kotlin App:**
+  - Fixed `/Rotate` page coordinate and text-matrix mapping in `MobilePdfTools.burnInkAnnotations()`, added EXIF orientation handling to `decodeDownsampled()`, and guarded bitmap scaling/recycling in `MobilePdfTools.kt`, `OfflineOcrEngine.kt`, and `DocumentScannerEngine.kt`.
+  - Added `@Volatile closed` guards and `4096` px height caps in `DocumentEngine.kt`, clamped Unicode `lowercase()` snippet/span bounds in `DocumentEngine.kt` & `OfflinePdfActivity.kt`, and moved `pageCount`/`pageIndex` UI updates onto the UI thread with `isFinishing || isDestroyed` guards.
+  - Fixed CameraX / ML Kit lifecycle races in `QrPairScannerActivity.kt` and `CameraScannerActivity.kt` (`@Volatile` cross-thread fields, `isFinishing || isDestroyed` guards, safe `barcodeScanner.close()` on `analyzerExecutor`).
+  - Hardened update integrity & LAN pairing in `MainActivity.kt` and `PairedComputersStore.kt`: failed SHA-256 verification (`SecurityException`) no longer falls back to opening the browser, and non-private-LAN URLs are rejected in both `promptServerUrl()` and `PairedComputersStore.upsert()`.
+
 ## 2.9.2
 
 Hybrid Bright-Paper Primary + Ink-Masked White-on-White Scanner Fix (`DocumentScannerEngine.kt`):

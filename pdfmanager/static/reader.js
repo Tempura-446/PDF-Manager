@@ -1732,7 +1732,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       if (tab?.fileId) {
         form.append("id", tab.fileId);
       } else {
-        const bytes = await this._bytes();
+        const bytes = await this._currentBytes();
         form.append("file", new Blob([bytes], { type: "application/pdf" }), tab?.name || "file.pdf");
       }
       form.append("page", String(pageNum));
@@ -1946,7 +1946,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
         });
       } else {
         const form = new FormData();
-        const bytes = await this._bytes();
+        const bytes = await this._currentBytes();
         form.append("file", new Blob([bytes], { type: "application/pdf" }), tab?.name || "file.pdf");
         form.append("page", String(pageNum));
         if (tab?.password) form.append("password", tab.password);
@@ -2047,7 +2047,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       if (tab?.fileId) {
         form.append("id", tab.fileId);
       } else {
-        const bytes = await this._bytes();
+        const bytes = await this._currentBytes();
         form.append("old", new Blob([bytes], { type: "application/pdf" }), tab?.name || "original.pdf");
       }
       if (tab?.password) form.append("password", tab.password);
@@ -2110,7 +2110,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
         });
       } else {
         const form = new FormData();
-        const bytes = await this._bytes();
+        const bytes = await this._currentBytes();
         form.append("file", new Blob([bytes], { type: "application/pdf" }), tab?.name || "document.pdf");
         form.append("format", fmt);
         if (pagesInput.value.trim()) form.append("pages", pagesInput.value.trim());
@@ -2183,7 +2183,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
         });
       } else {
         const form = new FormData();
-        const bytes = await this._bytes();
+        const bytes = await this._currentBytes();
         form.append("file", new Blob([bytes], { type: "application/pdf" }), tab?.name || "document.pdf");
         form.append("style", styleSel.value || "obsidian");
         if (pagesInput.value.trim()) form.append("pages", pagesInput.value.trim());

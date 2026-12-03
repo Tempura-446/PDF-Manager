@@ -21,6 +21,7 @@ that contain the searched words have those words blacked out too (as
 """
 
 import io
+import logging
 import re
 
 from pypdf import PdfReader, Transformation

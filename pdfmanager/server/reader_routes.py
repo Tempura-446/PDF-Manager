@@ -32,6 +32,7 @@ import threading
 _SAFE_OPEN_CACHE = collections.OrderedDict()
 _SAFE_OPEN_LOCK = threading.Lock()
 _SAFE_OPEN_MAX = 4
+_COMPANION_SYNC_LOCK = threading.Lock()
 
 
 def _get_safe_open_cached(cache_key, path):
@@ -960,14 +961,15 @@ class ReaderRoutesMixin:
         from pdfmanager import appdata
 
         sync_file = appdata.data_dir() / "companion_sync.json"
-        items: dict = {}
-        if sync_file.is_file():
-            try:
-                data = json.loads(sync_file.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    items = data
-            except Exception:
-                items = {}
+        with _COMPANION_SYNC_LOCK:
+            items: dict = {}
+            if sync_file.is_file():
+                try:
+                    data = json.loads(sync_file.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        items = data
+                except Exception:
+                    items = {}
         self._blend_desktop_bookshelf_progress(items)
         return self._send(HTTPStatus.OK, {"items": list(items.values())})
 
@@ -983,18 +985,6 @@ class ReaderRoutesMixin:
         if not isinstance(incoming, list):
             raise UserError("items must be a list")
 
-        sync_file = appdata.data_dir() / "companion_sync.json"
-        existing: dict = {}
-        if sync_file.is_file():
-            try:
-                raw = json.loads(sync_file.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    existing = raw
-            except Exception:
-                existing = {}
-        # Blend latest Desktop Bookshelf progress BEFORE merging incoming Android updates
-        self._blend_desktop_bookshelf_progress(existing)
-
         # Index Desktop Bookshelf books by filename so phone progress updates Desktop Continue Reading
         shelf_by_name: dict = {}
         try:
@@ -1005,43 +995,56 @@ class ReaderRoutesMixin:
         except Exception:
             shelf_by_name = {}
 
-        for it in incoming[:200]:
-            if not isinstance(it, dict):
-                continue
-            title = str(it.get("title") or "").strip()
-            if not title:
-                continue
-            key = title.lower()
-            updated_at = int(it.get("updated_at") or 0)
-            prev = existing.get(key)
-            prev_bm = set(int(x) for x in (prev.get("bookmarks") or []) if isinstance(x, (int, float)) and int(x) >= 0) if prev else set()
-            inc_bm = set(int(x) for x in (it.get("bookmarks") or []) if isinstance(x, (int, float)) and int(x) >= 0)
-            merged_bm = sorted(prev_bm | inc_bm)[:100]
-            if prev is None or updated_at >= int(prev.get("updated_at") or 0):
-                page0 = max(0, int(it.get("page") or 0))
-                total = max(0, int(it.get("total_pages") or 0))
-                existing[key] = {
-                    "title": title,
-                    "page": page0,
-                    "total_pages": total,
-                    "favorite": bool(it.get("favorite", False)),
-                    "bookmarks": merged_bm,
-                    "updated_at": updated_at,
-                }
-                if key in shelf_by_name:
-                    try:
-                        bookshelf.save_progress(shelf_by_name[key], page=page0 + 1, total=total)
-                    except (OSError, ValueError, RuntimeError):
-                        shelf_by_name.pop(key, None)
-            elif merged_bm != sorted(prev_bm):
-                prev["bookmarks"] = merged_bm
+        sync_file = appdata.data_dir() / "companion_sync.json"
+        with _COMPANION_SYNC_LOCK:
+            existing: dict = {}
+            if sync_file.is_file():
+                try:
+                    raw = json.loads(sync_file.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        existing = raw
+                except Exception:
+                    existing = {}
+            # Blend latest Desktop Bookshelf progress BEFORE merging incoming Android updates
+            self._blend_desktop_bookshelf_progress(existing)
 
-        try:
-            sync_file.parent.mkdir(parents=True, exist_ok=True)
-            sync_file.write_text(json.dumps(existing, indent=2), encoding="utf-8")
-        except OSError:
-            pass
-        return self._send(HTTPStatus.OK, {"ok": True, "items": list(existing.values())})
+            for it in incoming[:200]:
+                if not isinstance(it, dict):
+                    continue
+                title = str(it.get("title") or "").strip()
+                if not title:
+                    continue
+                key = title.lower()
+                updated_at = int(it.get("updated_at") or 0)
+                prev = existing.get(key)
+                prev_bm = set(int(x) for x in (prev.get("bookmarks") or []) if isinstance(x, (int, float)) and int(x) >= 0) if prev else set()
+                inc_bm = set(int(x) for x in (it.get("bookmarks") or []) if isinstance(x, (int, float)) and int(x) >= 0)
+                merged_bm = sorted(prev_bm | inc_bm)[:100]
+                if prev is None or updated_at >= int(prev.get("updated_at") or 0):
+                    page0 = max(0, int(it.get("page") or 0))
+                    total = max(0, int(it.get("total_pages") or 0))
+                    existing[key] = {
+                        "title": title,
+                        "page": page0,
+                        "total_pages": total,
+                        "favorite": bool(it.get("favorite", False)),
+                        "bookmarks": merged_bm,
+                        "updated_at": updated_at,
+                    }
+                    if key in shelf_by_name:
+                        try:
+                            bookshelf.save_progress(shelf_by_name[key], page=page0 + 1, total=total)
+                        except (OSError, ValueError, RuntimeError):
+                            shelf_by_name.pop(key, None)
+                elif merged_bm != sorted(prev_bm):
+                    prev["bookmarks"] = merged_bm
+
+            try:
+                appdata.write_private(sync_file, json.dumps(existing, indent=2))
+            except OSError:
+                logging.getLogger("zpdf").debug("companion_sync write failed for %s", sync_file)
+            result_items = list(existing.values())
+        return self._send(HTTPStatus.OK, {"ok": True, "items": result_items})
 
     def _fast_doc_search(self, body):
         """Instant trigram-indexed full-text search across an open PDF document (<5ms on repeat queries)."""
@@ -1275,25 +1278,32 @@ class ReaderRoutesMixin:
             rot_val = 0
 
         is_book = opened_path.suffix.lower() in _BOOK_OPEN_EXTS
-        if is_book:
-            with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
-                src = _resolve_opened_pdf(opened_path, tmp)
+        try:
+            if is_book:
+                with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
+                    src = _resolve_opened_pdf(opened_path, tmp)
+                    info = turborender.render_page_info(
+                        src, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, pool=False, clip=clip_tuple,
+                    )
+            else:
                 info = turborender.render_page_info(
-                    src, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, pool=False, clip=clip_tuple,
+                    opened_path, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, clip=clip_tuple,
                 )
-        else:
-            info = turborender.render_page_info(
-                opened_path, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, clip=clip_tuple,
-            )
-            if clip_tuple is None and str(prefetch or "1").strip() not in ("0", "false", "no"):
-                turborender.prefetch_neighbors(
-                    opened_path,
-                    page_num,
-                    total_pages=info["total_pages"],
-                    dpi=dpi_val,
-                    fmt=fmt,
-                    rotation=rot_val,
-                )
+                if clip_tuple is None and str(prefetch or "1").strip() not in ("0", "false", "no"):
+                    turborender.prefetch_neighbors(
+                        opened_path,
+                        page_num,
+                        total_pages=info["total_pages"],
+                        dpi=dpi_val,
+                        fmt=fmt,
+                        rotation=rot_val,
+                    )
+        except (ValueError, RuntimeError) as exc:
+            raise UserError(str(exc)) from None
+        except Exception as exc:
+            if exc.__class__.__name__ == "PdfiumError":
+                raise UserError(f"Could not render PDF page: {exc}") from None
+            raise
 
         headers = {
             "Cache-Control": "private, max-age=120",
@@ -1336,20 +1346,27 @@ class ReaderRoutesMixin:
         query = str(q or "").strip()
 
         is_book = opened_path.suffix.lower() in _BOOK_OPEN_EXTS
-        if is_book:
-            with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
-                src = _resolve_opened_pdf(opened_path, tmp)
+        try:
+            if is_book:
+                with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
+                    src = _resolve_opened_pdf(opened_path, tmp)
+                    payload = (
+                        turborender.search_page_text(src, page_num, query, rotation=rot_val, pool=False)
+                        if query
+                        else turborender.extract_page_text(src, page_num, pool=False)
+                    )
+            else:
                 payload = (
-                    turborender.search_page_text(src, page_num, query, rotation=rot_val, pool=False)
+                    turborender.search_page_text(opened_path, page_num, query, rotation=rot_val)
                     if query
-                    else turborender.extract_page_text(src, page_num, pool=False)
+                    else turborender.extract_page_text(opened_path, page_num)
                 )
-        else:
-            payload = (
-                turborender.search_page_text(opened_path, page_num, query, rotation=rot_val)
-                if query
-                else turborender.extract_page_text(opened_path, page_num)
-            )
+        except (ValueError, RuntimeError) as exc:
+            raise UserError(str(exc)) from None
+        except Exception as exc:
+            if exc.__class__.__name__ == "PdfiumError":
+                raise UserError(f"Could not read PDF text: {exc}") from None
+            raise
         return self._send(
             HTTPStatus.OK,
             json.dumps(payload).encode("utf-8"),
@@ -1375,12 +1392,19 @@ class ReaderRoutesMixin:
         query = str(q or "").strip()
 
         is_book = opened_path.suffix.lower() in _BOOK_OPEN_EXTS
-        if is_book:
-            with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
-                src = _resolve_opened_pdf(opened_path, tmp)
-                payload = turborender.find_next_page(src, page_num, query, direction=dir_val, pool=False)
-        else:
-            payload = turborender.find_next_page(opened_path, page_num, query, direction=dir_val)
+        try:
+            if is_book:
+                with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
+                    src = _resolve_opened_pdf(opened_path, tmp)
+                    payload = turborender.find_next_page(src, page_num, query, direction=dir_val, pool=False)
+            else:
+                payload = turborender.find_next_page(opened_path, page_num, query, direction=dir_val)
+        except (ValueError, RuntimeError) as exc:
+            raise UserError(str(exc)) from None
+        except Exception as exc:
+            if exc.__class__.__name__ == "PdfiumError":
+                raise UserError(f"Could not search PDF: {exc}") from None
+            raise
         return self._send(
             HTTPStatus.OK,
             json.dumps(payload).encode("utf-8"),

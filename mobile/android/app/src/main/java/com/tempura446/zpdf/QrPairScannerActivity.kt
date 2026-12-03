@@ -47,6 +47,7 @@ class QrPairScannerActivity : AppCompatActivity() {
     private var camera: Camera? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private var torchEnabled: Boolean = false
+    @Volatile
     private var scannerInitialized: Boolean = false
     private val handled = AtomicBoolean(false)
     private val analyzerExecutor = Executors.newSingleThreadExecutor()
@@ -170,6 +171,7 @@ class QrPairScannerActivity : AppCompatActivity() {
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
+            if (isFinishing || isDestroyed) return@addListener
             try {
                 val provider = future.get()
                 cameraProvider = provider
@@ -200,6 +202,7 @@ class QrPairScannerActivity : AppCompatActivity() {
                                     if (parsed != null && handled.compareAndSet(false, true)) {
                                         val (normUrl, name) = parsed
                                         runOnUiThread {
+                                            if (isFinishing || isDestroyed) return@runOnUiThread
                                             val res = Intent().apply {
                                                 putExtra(EXTRA_SCANNED_URL, normUrl)
                                                 putExtra(EXTRA_SCANNED_NAME, name)
@@ -222,6 +225,7 @@ class QrPairScannerActivity : AppCompatActivity() {
                 camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
             } catch (e: Exception) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(this, "Camera error: ${e.message}", Toast.LENGTH_LONG).show()
                     finish()
                 }
@@ -233,10 +237,16 @@ class QrPairScannerActivity : AppCompatActivity() {
         super.onDestroy()
         handled.set(true)
         try { cameraProvider?.unbindAll() } catch (_: Exception) {}
-        analyzerExecutor.shutdown()
         if (scannerInitialized) {
-            try { barcodeScanner.close() } catch (_: Exception) {}
+            try {
+                analyzerExecutor.execute {
+                    try { barcodeScanner.close() } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {
+                try { barcodeScanner.close() } catch (_: Exception) {}
+            }
         }
+        analyzerExecutor.shutdown()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

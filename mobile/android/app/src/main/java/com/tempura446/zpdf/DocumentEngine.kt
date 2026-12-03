@@ -165,8 +165,8 @@ internal fun buildSnippet(fullText: String, query: String): Pair<String, Int>? {
         pos = lower.indexOf(qLower, pos + qLower.length)
     }
 
-    val start = max(0, firstIdx - 48)
-    val end = min(fullText.length, firstIdx + q.length + 72)
+    val start = max(0, min(fullText.length, firstIdx - 48))
+    val end = max(start, min(fullText.length, firstIdx + q.length + 72))
     val raw = fullText.substring(start, end).replace(Regex("\\s+"), " ").trim()
     val prefix = if (start > 0) "…" else ""
     val suffix = if (end < fullText.length) "…" else ""
@@ -243,16 +243,18 @@ class PdfOfflineDocument private constructor(
 ) : OfflineDocument {
     private val renderLock = Any()
     private val textLock = Any()
+    @Volatile
+    private var closed = false
     private var pdDoc: PDDocument? = null
     private val pageTextCache = HashMap<Int, String>()
     private var tocCache: List<TocEntry>? = null
 
     override val formatBadge: String = "PDF"
-    override val pageCount: Int get() = synchronized(renderLock) { renderer.pageCount }
+    override val pageCount: Int get() = synchronized(renderLock) { if (closed) 0 else renderer.pageCount }
 
     override fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean, rotationDeg: Int): Bitmap? {
         val raw = synchronized(renderLock) {
-            if (index !in 0 until renderer.pageCount) return null
+            if (closed || index !in 0 until renderer.pageCount) return null
             val page = renderer.openPage(index)
             try {
                 val safeW = targetWidthPx.coerceIn(180, 3840)
@@ -275,7 +277,9 @@ class PdfOfflineDocument private constructor(
     }
 
     private fun ensurePdDocLocked(): PDDocument? {
+        if (closed) return null
         if (pdDoc != null) return pdDoc
+        if (!cacheFile.isFile) return null
         return try {
             DocumentOpener.ensurePdfBox(appContext)
             pdDoc = PDDocument.load(cacheFile)
@@ -286,8 +290,9 @@ class PdfOfflineDocument private constructor(
     }
 
     override fun extractPageText(index: Int): String {
-        if (index !in 0 until pageCount) return ""
+        if (closed || index !in 0 until pageCount) return ""
         synchronized(textLock) {
+            if (closed) return ""
             pageTextCache[index]?.let { return it }
             val doc = ensurePdDocLocked() ?: return ""
             val txt = try {
@@ -358,6 +363,7 @@ class PdfOfflineDocument private constructor(
     }
 
     override fun close() {
+        closed = true
         synchronized(textLock) {
             try { pdDoc?.close() } catch (_: Exception) {}
             pdDoc = null
@@ -425,19 +431,24 @@ class CbzOfflineDocument private constructor(
     private val entries: List<ZipEntry>,
 ) : OfflineDocument {
     private val lock = Any()
+    @Volatile
+    private var closed = false
     override val formatBadge: String = "CBZ"
-    override val pageCount: Int get() = entries.size
+    override val pageCount: Int get() = if (closed) 0 else entries.size
 
     override fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean, rotationDeg: Int): Bitmap? {
-        if (index !in entries.indices) return null
+        if (closed || index !in entries.indices) return null
         val bytes = synchronized(lock) {
+            if (closed) return null
             zip.getInputStream(entries[index]).use { it.readBytes() }
         }
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
         var sample = 1
         val target = targetWidthPx.coerceIn(180, 3200)
-        while (opts.outWidth / (sample * 2) >= target) sample *= 2
+        val maxH = 4096
+        while (opts.outWidth / (sample * 2) >= target || opts.outHeight / (sample * 2) >= maxH) sample *= 2
         val raw = BitmapFactory.decodeByteArray(
             bytes, 0, bytes.size,
             BitmapFactory.Options().apply { inSampleSize = sample }
@@ -448,6 +459,7 @@ class CbzOfflineDocument private constructor(
     }
 
     override fun close() {
+        closed = true
         synchronized(lock) {
             try { zip.close() } catch (_: Exception) {}
             try { cacheFile.delete() } catch (_: Exception) {}
@@ -504,9 +516,11 @@ class ImageOfflineDocument private constructor(
         if (index != 0) return null
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
         var sample = 1
         val target = targetWidthPx.coerceIn(180, 3200)
-        while (opts.outWidth / (sample * 2) >= target) sample *= 2
+        val maxH = 4096
+        while (opts.outWidth / (sample * 2) >= target || opts.outHeight / (sample * 2) >= maxH) sample *= 2
         val raw = BitmapFactory.decodeByteArray(
             rawBytes, 0, rawBytes.size,
             BitmapFactory.Options().apply { inSampleSize = sample }
