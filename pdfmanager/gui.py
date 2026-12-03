@@ -159,6 +159,9 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
             return self._do_get()
         except (UserError, core.PdfManagerError) as exc:
             return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+        except Exception as exc:
+            logging.getLogger("zpdf").debug("GET %s failed: %s", path, exc)
+            return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
 
     def _do_get(self):
         path = self.path.split("?", 1)[0]

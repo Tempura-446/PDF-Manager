@@ -1017,13 +1017,13 @@ object DocumentScannerEngine {
         val bgH = max(24, (bgW * h) / max(1, w)).coerceAtMost(48)
         val tiny = Bitmap.createScaledBitmap(src, bgW, bgH, true)
         val bgBmp = Bitmap.createScaledBitmap(tiny, w, h, true)
-        if (tiny !== src) tiny.recycle()
+        if (tiny !== src && tiny !== bgBmp) tiny.recycle()
 
         val srcPx = IntArray(w * h)
         val bgPx = IntArray(w * h)
         src.getPixels(srcPx, 0, w, 0, 0, w, h)
         bgBmp.getPixels(bgPx, 0, w, 0, 0, w, h)
-        bgBmp.recycle()
+        if (bgBmp !== src) bgBmp.recycle()
 
         val outPx = IntArray(w * h)
         if (bwMode) {

@@ -25,12 +25,21 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import ezdxf
-from ezdxf import colors as dxf_colors
 import pikepdf
 from pikepdf import Array, Dictionary, Name, Stream
 
 from pdfmanager import core, update, viewports
+
+
+def _require_ezdxf():
+    try:
+        import ezdxf
+        from ezdxf import colors as dxf_colors
+        return ezdxf, dxf_colors
+    except ImportError:
+        raise core.PdfManagerError(
+            "DXF conversion requires the optional 'ezdxf' package. Install it with: pip install ezdxf"
+        ) from None
 
 # Paper sizes in PDF points (portrait width, height; auto-rotated to match drawing).
 PAPERS = {
@@ -74,6 +83,7 @@ def _nearest_lw(pt_width: float) -> int:
 
 
 def _rgb_to_int(rgb: tuple[float, float, float]) -> int:
+    _, dxf_colors = _require_ezdxf()
     r = max(0, min(255, int(round(rgb[0] * 255))))
     g = max(0, min(255, int(round(rgb[1] * 255))))
     b = max(0, min(255, int(round(rgb[2] * 255))))
@@ -298,6 +308,7 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
             pt_factor = 1.0
             insunits = 0
 
+        ezdxf, _ = _require_ezdxf()
         doc = ezdxf.new("R2010")
         doc.header["$INSUNITS"] = insunits
         msp = doc.modelspace()
@@ -699,6 +710,7 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
 def _entity_rgb(entity, doc, monochrome: bool) -> tuple[float, float, float]:
     if monochrome:
         return (0.0, 0.0, 0.0)
+    _, dxf_colors = _require_ezdxf()
     rgb = None
     if entity.dxf.hasattr("true_color"):
         rgb = dxf_colors.int2rgb(entity.dxf.true_color)
@@ -914,6 +926,7 @@ def dxf_to_pdf(path, output, layout=None, paper="A3", scale="fit", monochrome=Fa
     out = Path(output)
     out.parent.mkdir(parents=True, exist_ok=True)
 
+    ezdxf, _ = _require_ezdxf()
     try:
         dxf_doc = ezdxf.readfile(str(src))
     except Exception as exc:
@@ -971,98 +984,100 @@ def dxf_to_pdf(path, output, layout=None, paper="A3", scale="fit", monochrome=Fa
         return y * pt_per_dxf + oy
 
     pdf = pikepdf.new()
-    # Collect all DXF layers (preserving order; include used layers).
-    layer_names = []
-    seen_layers = set()
-    for lyr in dxf_doc.layers:
-        lname = lyr.dxf.name
-        if lname in by_layer and lname not in seen_layers:
-            layer_names.append(lname)
-            seen_layers.add(lname)
-    for lname in by_layer:
-        if lname not in seen_layers:
-            layer_names.append(lname)
-            seen_layers.add(lname)
+    try:
+        # Collect all DXF layers (preserving order; include used layers).
+        layer_names = []
+        seen_layers = set()
+        for lyr in dxf_doc.layers:
+            lname = lyr.dxf.name
+            if lname in by_layer and lname not in seen_layers:
+                layer_names.append(lname)
+                seen_layers.add(lname)
+        for lname in by_layer:
+            if lname not in seen_layers:
+                layer_names.append(lname)
+                seen_layers.add(lname)
 
-    ocgs = Array()
-    on_arr = Array()
-    off_arr = Array()
-    props_dict = Dictionary()
-    stream_chunks: list[str] = ["1 J 1 j\n"]
+        ocgs = Array()
+        on_arr = Array()
+        off_arr = Array()
+        props_dict = Dictionary()
+        stream_chunks: list[str] = ["1 J 1 j\n"]
 
-    for idx, lname in enumerate(layer_names):
-        ocg = pdf.make_indirect(Dictionary(Type=Name.OCG, Name=lname))
-        ocgs.append(ocg)
-        dxf_lyr = dxf_doc.layers.get(lname) if lname in dxf_doc.layers else None
-        is_on = True if dxf_lyr is None else (dxf_lyr.is_on() and not dxf_lyr.is_frozen())
-        (on_arr if is_on else off_arr).append(ocg)
-        oc_key = Name(f"/L{idx}")
-        props_dict[oc_key] = ocg
+        for idx, lname in enumerate(layer_names):
+            ocg = pdf.make_indirect(Dictionary(Type=Name.OCG, Name=lname))
+            ocgs.append(ocg)
+            dxf_lyr = dxf_doc.layers.get(lname) if lname in dxf_doc.layers else None
+            is_on = True if dxf_lyr is None else (dxf_lyr.is_on() and not dxf_lyr.is_frozen())
+            (on_arr if is_on else off_arr).append(ocg)
+            oc_key = Name(f"/L{idx}")
+            props_dict[oc_key] = ocg
 
-        stream_chunks.append(f"/OC /L{idx} BDC\n")
-        for item in by_layer.get(lname, ()):
-            kind = item[0]
-            if kind == "poly":
-                _, pts, closed, rgb, lw = item
-                stream_chunks.append(f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} RG {lw:.2f} w\n")
-                x0, y0 = px(pts[0][0]), py(pts[0][1])
-                stream_chunks.append(f"{x0:.3f} {y0:.3f} m ")
-                for x, y in pts[1:]:
-                    stream_chunks.append(f"{px(x):.3f} {py(y):.3f} l ")
-                stream_chunks.append("s\n" if closed else "S\n")
-            elif kind == "fill":
-                _, pts, rgb = item
-                stream_chunks.append(f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} rg\n")
-                x0, y0 = px(pts[0][0]), py(pts[0][1])
-                stream_chunks.append(f"{x0:.3f} {y0:.3f} m ")
-                for x, y in pts[1:]:
-                    stream_chunks.append(f"{px(x):.3f} {py(y):.3f} l ")
-                stream_chunks.append("h f\n")
-            elif kind == "text":
-                _, (tx, ty), h, rot, txt, rgb = item
-                font_pt = max(2.0, h * pt_per_dxf)
-                rad = math.radians(rot)
-                c, s = math.cos(rad), math.sin(rad)
-                stream_chunks.append(
-                    f"BT {rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} rg /F1 {font_pt:.2f} Tf "
-                    f"{c:.4f} {s:.4f} {-s:.4f} {c:.4f} {px(tx):.3f} {py(ty):.3f} Tm "
-                    f"({_pdf_escape(txt)}) Tj ET\n"
-                )
-        stream_chunks.append("EMC\n")
+            stream_chunks.append(f"/OC /L{idx} BDC\n")
+            for item in by_layer.get(lname, ()):
+                kind = item[0]
+                if kind == "poly":
+                    _, pts, closed, rgb, lw = item
+                    stream_chunks.append(f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} RG {lw:.2f} w\n")
+                    x0, y0 = px(pts[0][0]), py(pts[0][1])
+                    stream_chunks.append(f"{x0:.3f} {y0:.3f} m ")
+                    for x, y in pts[1:]:
+                        stream_chunks.append(f"{px(x):.3f} {py(y):.3f} l ")
+                    stream_chunks.append("s\n" if closed else "S\n")
+                elif kind == "fill":
+                    _, pts, rgb = item
+                    stream_chunks.append(f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} rg\n")
+                    x0, y0 = px(pts[0][0]), py(pts[0][1])
+                    stream_chunks.append(f"{x0:.3f} {y0:.3f} m ")
+                    for x, y in pts[1:]:
+                        stream_chunks.append(f"{px(x):.3f} {py(y):.3f} l ")
+                    stream_chunks.append("h f\n")
+                elif kind == "text":
+                    _, (tx, ty), h, rot, txt, rgb = item
+                    font_pt = max(2.0, h * pt_per_dxf)
+                    rad = math.radians(rot)
+                    c, s = math.cos(rad), math.sin(rad)
+                    stream_chunks.append(
+                        f"BT {rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} rg /F1 {font_pt:.2f} Tf "
+                        f"{c:.4f} {s:.4f} {-s:.4f} {c:.4f} {px(tx):.3f} {py(ty):.3f} Tm "
+                        f"({_pdf_escape(txt)}) Tj ET\n"
+                    )
+            stream_chunks.append("EMC\n")
 
-    content_bytes = "".join(stream_chunks).encode("latin-1")
-    font_dict = Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica, Encoding=Name.WinAnsiEncoding)
-    resources = Dictionary(Font=Dictionary(F1=font_dict), Properties=props_dict)
+        content_bytes = "".join(stream_chunks).encode("latin-1")
+        font_dict = Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica, Encoding=Name.WinAnsiEncoding)
+        resources = Dictionary(Font=Dictionary(F1=font_dict), Properties=props_dict)
 
-    # /VP /Measure so ZPDF measures in real units immediately.
-    # 1 PDF pt = 1 / pt_per_dxf DXF units (= 1 / pt_per_dxf real units of unit_name).
-    per_pt = float(1.0 / pt_per_dxf)
-    pw, ph = float(pw), float(ph)
-    measure = Dictionary(
-        Type=Name.Measure,
-        Subtype=Name.RL,
-        R=scale_label,
-        X=Array([Dictionary(Type=Name.NumberFormat, U=unit_name, C=per_pt, D=100)]),
-        D=Array([Dictionary(Type=Name.NumberFormat, U=unit_name, C=1.0, D=100)]),
-        A=Array([Dictionary(Type=Name.NumberFormat, U=f"sq {unit_name}", C=1.0, D=100)]),
-    )
-    vp = Array([Dictionary(Type=Name.Viewport, Name=layout or "Model", BBox=Array([0, 0, pw, ph]), Measure=measure)])
+        # /VP /Measure so ZPDF measures in real units immediately.
+        # 1 PDF pt = 1 / pt_per_dxf DXF units (= 1 / pt_per_dxf real units of unit_name).
+        per_pt = float(1.0 / pt_per_dxf)
+        pw, ph = float(pw), float(ph)
+        measure = Dictionary(
+            Type=Name.Measure,
+            Subtype=Name.RL,
+            R=scale_label,
+            X=Array([Dictionary(Type=Name.NumberFormat, U=unit_name, C=per_pt, D=100)]),
+            D=Array([Dictionary(Type=Name.NumberFormat, U=unit_name, C=1.0, D=100)]),
+            A=Array([Dictionary(Type=Name.NumberFormat, U=f"sq {unit_name}", C=1.0, D=100)]),
+        )
+        vp = Array([Dictionary(Type=Name.Viewport, Name=layout or "Model", BBox=Array([0, 0, pw, ph]), Measure=measure)])
 
-    page_dict = Dictionary(
-        Type=Name.Page,
-        MediaBox=Array([0, 0, pw, ph]),
-        Resources=resources,
-        Contents=pdf.make_stream(content_bytes),
-        VP=vp,
-    )
-    pdf.pages.append(pikepdf.Page(page_dict))
+        page_dict = Dictionary(
+            Type=Name.Page,
+            MediaBox=Array([0, 0, pw, ph]),
+            Resources=resources,
+            Contents=pdf.make_stream(content_bytes),
+            VP=vp,
+        )
+        pdf.pages.append(pikepdf.Page(page_dict))
 
-    if len(ocgs) > 0:
-        d_cfg = Dictionary(Name="Default", BaseState=Name.ON, ON=on_arr, OFF=off_arr, Order=Array(list(ocgs)))
-        pdf.Root[Name.OCProperties] = Dictionary(OCGs=ocgs, D=d_cfg)
+        if len(ocgs) > 0:
+            d_cfg = Dictionary(Name="Default", BaseState=Name.ON, ON=on_arr, OFF=off_arr, Order=Array(list(ocgs)))
+            pdf.Root[Name.OCProperties] = Dictionary(OCGs=ocgs, D=d_cfg)
 
-    pdf.save(str(out))
-    pdf.close()
+        pdf.save(str(out))
+    finally:
+        pdf.close()
     return {"layers": layer_names, "paper": paper_key, "scale": scale_label, "units": unit_name, "ratio": float(ratio)}
 
 

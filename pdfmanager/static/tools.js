@@ -341,7 +341,7 @@ async function renderHome() {
         await jsonApi("/api/library/progress/clear", { all: true });
         refreshShelf(shelfFilter.value);
       } catch (err) {
-        if (typeof toast === "function") toast(err?.message || "Could not clear Continue Reading");
+        if (typeof appToast === "function") appToast(err?.message || "Could not clear Continue Reading");
       }
     },
   }, "Clear all");
@@ -382,13 +382,13 @@ async function renderHome() {
         const pages = Number(st.total_pages ?? st.pages) || 0;
         shelfIndexBadge.textContent = `${books.toLocaleString()} book${books === 1 ? "" : "s"} · ${pages.toLocaleString()} p. indexed`;
         shelfIndexBadge.hidden = books === 0;
-        if (typeof toast === "function") {
+        if (typeof appToast === "function") {
           const updated = Number(st.sync?.indexed) || 0;
-          toast(updated ? `Bookshelf index updated (${updated} book${updated === 1 ? "" : "s"} re-indexed).` : "Bookshelf index is up to date.");
+          appToast(updated ? `Bookshelf index updated (${updated} book${updated === 1 ? "" : "s"} re-indexed).` : "Bookshelf index is up to date.");
         }
       } catch (err) {
         shelfIndexBadge.textContent = prev;
-        if (typeof toast === "function") toast(err?.message || "Re-index failed");
+        if (typeof appToast === "function") appToast(err?.message || "Re-index failed");
       } finally {
         reindexing = false;
         shelfIndexBadge.disabled = false;
@@ -452,7 +452,7 @@ async function renderHome() {
               await jsonApi("/api/library/progress/clear", { id: item.id });
               refreshShelf(shelfFilter.value);
             } catch (err) {
-              if (typeof toast === "function") toast(err?.message || "Could not dismiss item");
+              if (typeof appToast === "function") appToast(err?.message || "Could not dismiss item");
             }
           },
           onkeydown: (e) => {
@@ -478,7 +478,7 @@ async function renderHome() {
               await jsonApi("/api/library/favorite", { id: item.id });
               refreshShelf(shelfFilter.value);
             } catch (err) {
-              if (typeof toast === "function") toast(err?.message || "Could not update favorite");
+              if (typeof appToast === "function") appToast(err?.message || "Could not update favorite");
             }
           },
           onkeydown: (e) => {
@@ -509,7 +509,7 @@ async function renderHome() {
                 await jsonApi("/api/library/tags", { id: item.id, tags: raw });
                 refreshShelf(shelfFilter.value);
               } catch (err) {
-                if (typeof toast === "function") toast(err?.message || "Could not save tags");
+                if (typeof appToast === "function") appToast(err?.message || "Could not save tags");
               }
             },
             onkeydown: (e) => {
@@ -540,7 +540,7 @@ async function renderHome() {
             await openInReaderById([opened.id], goto);
           }
         } catch (err) {
-          if (typeof toast === "function") toast(err?.message || "Could not open book");
+          if (typeof appToast === "function") appToast(err?.message || "Could not open book");
         }
       },
     },
@@ -579,7 +579,7 @@ async function renderHome() {
             await jsonApi("/api/library/folder", { action: "remove", path: f });
             refreshShelf(shelfFilter.value);
           } catch (err) {
-            if (typeof toast === "function") toast(err?.message || "Could not remove folder");
+            if (typeof appToast === "function") appToast(err?.message || "Could not remove folder");
           }
         } }, "×");
         chip.append(rm);
@@ -677,7 +677,7 @@ async function renderHome() {
               const opened = await jsonApi("/api/library/open", { id: hit.id });
               if (opened?.id) await openInReaderById([opened.id], { page: hit.page, find: trimmed });
             } catch (err) {
-              if (typeof toast === "function") toast(err?.message || "Could not open book");
+              if (typeof appToast === "function") appToast(err?.message || "Could not open book");
             }
           },
         },
@@ -717,7 +717,7 @@ async function renderHome() {
     const q = String(question || "").trim();
     if (q.length < 2) {
       shelfFilter.focus();
-      if (typeof toast === "function") toast("Type a question in the Bookshelf box first, then click Ask AI.");
+      if (typeof appToast === "function") appToast("Type a question in the Bookshelf box first, then click Ask AI.");
       return;
     }
     shelfAskBox.hidden = false;
@@ -737,7 +737,7 @@ async function renderHome() {
                   const opened = await jsonApi("/api/library/open", { id: c.id });
                   if (opened?.id) await openInReaderById([opened.id], { page: c.page });
                 } catch (err) {
-                  if (typeof toast === "function") toast(err?.message || "Could not open source");
+                  if (typeof appToast === "function") appToast(err?.message || "Could not open source");
                 }
               },
             }, `[${c.num}] ${c.stem} · p. ${c.page}`)))
@@ -747,15 +747,16 @@ async function renderHome() {
         class: "btn secondary pb-small",
         onclick: () => { shelfAskBox.hidden = true; },
       }, "Close");
-      shelfAskBox.replaceChildren(
+      const nodes = [
         el("div", { class: "shelf-ask-head" },
           el("span", { class: "shelf-ask-title" },
             data.model ? `Bookshelf AI (${data.model})` : "Bookshelf AI"),
           closeBtn,
         ),
         el("div", { class: "shelf-ask-answer" }, String(data.answer || "")),
-        citeBar,
-      );
+      ];
+      if (citeBar) nodes.push(citeBar);
+      shelfAskBox.replaceChildren(...nodes);
     } catch (err) {
       shelfAskBox.replaceChildren(el("p", { class: "start-empty" },
         `Bookshelf AI failed: ${err?.message || err}`));
@@ -813,7 +814,7 @@ async function renderHome() {
             el("button", { type: "button", class: "btn secondary pb-small", onclick: async () => {
               try {
                 await navigator.clipboard.writeText(urlBox.value);
-                if (typeof toast === "function") toast("Copied phone companion URL.");
+                if (typeof appToast === "function") appToast("Copied phone companion URL.");
               } catch {}
             } }, "Copy"),
           ),
@@ -822,7 +823,7 @@ async function renderHome() {
         document.body.append(modal);
         modal.showModal();
       } catch (err) {
-        if (typeof toast === "function") toast(err?.message || "Could not load QR pairing info");
+        if (typeof appToast === "function") appToast(err?.message || "Could not load QR pairing info");
       }
     },
   }, "Connect Phone");
@@ -837,12 +838,12 @@ async function renderHome() {
       try {
         const res = await jsonApi("/api/library/auto-tag", {});
         await refreshShelf(shelfFilter.value);
-        if (typeof toast === "function") {
+        if (typeof appToast === "function") {
           const n = Number(res.tagged_books) || 0;
-          toast(n ? `Auto-tagged ${n} book${n === 1 ? "" : "s"}.` : "All books are already tagged.");
+          appToast(n ? `Auto-tagged ${n} book${n === 1 ? "" : "s"}.` : "All books are already tagged.");
         }
       } catch (err) {
-        if (typeof toast === "function") toast(err?.message || "Auto-tag failed");
+        if (typeof appToast === "function") appToast(err?.message || "Auto-tag failed");
       } finally {
         autoTagBtn.textContent = prev;
         autoTagBtn.disabled = false;

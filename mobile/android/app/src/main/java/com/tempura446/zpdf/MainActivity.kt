@@ -918,9 +918,11 @@ class MainActivity : AppCompatActivity() {
         val legacyPrefs = getPreferences(Context.MODE_PRIVATE)
         val legacy = legacyPrefs.getString(KEY_SERVER_URL, null)?.trim()
         if (!legacy.isNullOrBlank() && legacy != LEGACY_EMULATOR_URL) {
-            val migrated = PairedComputersStore.upsert(this, legacy).url
             legacyPrefs.edit().remove(KEY_SERVER_URL).apply()
-            return migrated
+            val parsed = PairedComputersStore.parsePairingPayload(legacy)
+            if (parsed != null) {
+                return PairedComputersStore.upsert(this, parsed.first, parsed.second).url
+            }
         }
         return null
     }
@@ -930,7 +932,8 @@ class MainActivity : AppCompatActivity() {
             PairedComputersStore.getActive(this)?.let { PairedComputersStore.remove(this, it.id) }
             getPreferences(Context.MODE_PRIVATE).edit().remove(KEY_SERVER_URL).apply()
         } else {
-            val saved = PairedComputersStore.upsert(this, url, name)
+            val parsed = PairedComputersStore.parsePairingPayload(url) ?: return
+            val saved = PairedComputersStore.upsert(this, parsed.first, name ?: parsed.second)
             getPreferences(Context.MODE_PRIVATE).edit().putString(KEY_SERVER_URL, saved.url).apply()
         }
     }
@@ -1812,6 +1815,17 @@ class MainActivity : AppCompatActivity() {
                     statusView?.text = "Downloaded v${info.latestVersion} · Opening installer…"
                     launchApkInstaller(apkFile)
                 }
+            } catch (e: SecurityException) {
+                runOnUiThread {
+                    isDownloadingUpdate = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    statusView?.text = "Update verification failed — download blocked."
+                    Toast.makeText(
+                        this,
+                        "Update integrity check failed: ${e.message ?: "checksum mismatch"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             } catch (e: Exception) {
                 runOnUiThread {
                     isDownloadingUpdate = false
@@ -2253,10 +2267,17 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Pair & Activate") { _, _ ->
                 val url = urlInput.text.toString().trim()
                 val name = nameInput.text.toString().trim().ifEmpty { null }
-                if (url.startsWith("http://") || url.startsWith("https://")) {
-                    val saved = PairedComputersStore.upsert(this, url, name)
+                val parsed = PairedComputersStore.parsePairingPayload(url)
+                if (parsed != null) {
+                    val saved = PairedComputersStore.upsert(this, parsed.first, name ?: parsed.second)
                     showHomeScreen("Paired with ${saved.name}.")
                     showDesktopHubSheet()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Enter a private LAN ZPDF URL (e.g. http://192.168.1.20:8765/#token=...).",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             }
             .setNeutralButton("Scan QR") { _, _ ->

@@ -242,10 +242,12 @@ object PairedComputersStore {
      * Automatically sets it as the active computer.
      */
     fun upsert(context: Context, rawUrl: String, customName: String? = null): PairedComputer {
-        val parsed = parsePairingPayload(rawUrl)
-        val normUrl = parsed?.first ?: rawUrl.trim()
+        val parsed = requireNotNull(parsePairingPayload(rawUrl)) {
+            "Only private LAN ZPDF desktop URLs are allowed"
+        }
+        val normUrl = parsed.first
         val suggestedName = customName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: parsed?.second
+            ?: parsed.second
             ?: CompanionSync.parseBaseAndToken(normUrl).first.removePrefix("http://").removePrefix("https://")
         val targetBase = CompanionSync.parseBaseAndToken(normUrl).first.lowercase()
 

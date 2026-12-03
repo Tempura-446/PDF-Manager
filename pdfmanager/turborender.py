@@ -51,23 +51,28 @@ def _normalize_rotation(rotation: int) -> int:
 
 
 def _close_doc_entry(entry: dict) -> None:
+    from pdfmanager import core as _core
+
     doc = entry.get("doc")
     lock = entry.get("lock")
     if doc is None:
         return
-    if lock is not None:
-        with lock:
+    with _core.PDFIUM_LOCK:
+        if lock is not None:
+            with lock:
+                if entry.get("doc") is None:
+                    return
+                try:
+                    doc.close()
+                except Exception as exc:
+                    _LOG.debug("turborender doc.close failed: %s", exc)
+                entry["doc"] = None
+        else:
             try:
                 doc.close()
             except Exception as exc:
                 _LOG.debug("turborender doc.close failed: %s", exc)
             entry["doc"] = None
-    else:
-        try:
-            doc.close()
-        except Exception as exc:
-            _LOG.debug("turborender doc.close failed: %s", exc)
-        entry["doc"] = None
 
 
 def close_doc_pool() -> None:
@@ -110,20 +115,22 @@ def cache_stats() -> dict:
 
 @contextmanager
 def _acquire_doc(p: Path, mtime_ns: int, password: str | None = None, pool: bool = True):
-    """Yield ``(PdfDocument, total_pages)`` with serialized per-document access.
+    """Yield ``(PdfDocument, total_pages)`` with serialized global PDFium access.
 
     Password-protected documents and ``pool=False`` ephemeral temp files are
     never kept in the handle pool (avoiding credential retention and Windows
     WinError 32 file-lock errors when ``TemporaryDirectory`` cleans up).
     """
     import pypdfium2 as pdfium
+    from pdfmanager import core as _core
 
     if password or not pool:
-        doc = pdfium.PdfDocument(str(p), password=password or None)
-        try:
-            yield doc, len(doc)
-        finally:
-            doc.close()
+        with _core.PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(str(p), password=password or None)
+            try:
+                yield doc, len(doc)
+            finally:
+                doc.close()
         return
 
     pool_key = (str(p.resolve()), mtime_ns)
@@ -133,8 +140,10 @@ def _acquire_doc(p: Path, mtime_ns: int, password: str | None = None, pool: bool
         if entry is not None and entry.get("doc") is not None:
             _DOC_POOL.move_to_end(pool_key)
         else:
-            doc = pdfium.PdfDocument(str(p))
-            entry = {"doc": doc, "lock": threading.Lock(), "total": len(doc)}
+            with _core.PDFIUM_LOCK:
+                doc = pdfium.PdfDocument(str(p))
+                total = len(doc)
+            entry = {"doc": doc, "lock": threading.Lock(), "total": total}
             _DOC_POOL[pool_key] = entry
             while len(_DOC_POOL) > _MAX_OPEN_DOCS:
                 _, evicted = _DOC_POOL.popitem(last=False)
@@ -142,17 +151,18 @@ def _acquire_doc(p: Path, mtime_ns: int, password: str | None = None, pool: bool
     if evicted is not None:
         _close_doc_entry(evicted)
 
-    with entry["lock"]:
-        doc = entry.get("doc")
-        if doc is None:
-            # Handle was evicted/closed while waiting; open one-shot fallback.
-            doc = pdfium.PdfDocument(str(p))
-            try:
-                yield doc, len(doc)
-            finally:
-                doc.close()
-            return
-        yield doc, entry["total"]
+    with _core.PDFIUM_LOCK:
+        with entry["lock"]:
+            doc = entry.get("doc")
+            if doc is None:
+                # Handle was evicted/closed while waiting; open one-shot fallback.
+                doc = pdfium.PdfDocument(str(p))
+                try:
+                    yield doc, len(doc)
+                finally:
+                    doc.close()
+                return
+            yield doc, entry["total"]
 
 
 def _ensure_prefetch_worker() -> None:

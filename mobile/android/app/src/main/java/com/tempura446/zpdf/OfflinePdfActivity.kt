@@ -550,8 +550,6 @@ class OfflinePdfActivity : AppCompatActivity() {
                 synchronized(docLock) {
                     try { document?.close() } catch (_: Exception) {}
                     document = opened
-                    pageCount = opened.pageCount
-                    pageIndex = startIdx
                 }
                 bitmapCache.clear()
                 renderGen.incrementAndGet()
@@ -575,6 +573,9 @@ class OfflinePdfActivity : AppCompatActivity() {
                 }
 
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    pageCount = opened.pageCount
+                    pageIndex = startIdx
                     titleView.text = opened.title
                     formatBadgeView.text = opened.formatBadge
                     pageSeek.max = max(0, pageCount - 1)
@@ -585,11 +586,13 @@ class OfflinePdfActivity : AppCompatActivity() {
                 }
             } catch (pw: PdfPasswordRequiredException) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     pageLabel.text = "Password required"
                     promptPdfPassword(uri, pw.wrongPassword)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     pageLabel.text = "Could not open file"
                     Toast.makeText(this, "Failed to open: ${e.message}", Toast.LENGTH_LONG).show()
                 }
@@ -1723,17 +1726,23 @@ class OfflinePdfActivity : AppCompatActivity() {
                         val span = SpannableString(hit.snippet)
                         val lower = hit.snippet.lowercase()
                         val ql = q.lowercase()
-                        var p = lower.indexOf(ql)
-                        while (p >= 0) {
-                            span.setSpan(
-                                BackgroundColorSpan(Color.parseColor("#854D0E")),
-                                p, p + ql.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                            )
-                            span.setSpan(
-                                ForegroundColorSpan(Color.WHITE),
-                                p, p + ql.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                            )
-                            p = lower.indexOf(ql, p + ql.length)
+                        if (ql.isNotEmpty()) {
+                            var p = lower.indexOf(ql)
+                            while (p >= 0) {
+                                val start = p.coerceIn(0, span.length)
+                                val end = (p + ql.length).coerceIn(start, span.length)
+                                if (end > start) {
+                                    span.setSpan(
+                                        BackgroundColorSpan(Color.parseColor("#854D0E")),
+                                        start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                                    )
+                                    span.setSpan(
+                                        ForegroundColorSpan(Color.WHITE),
+                                        start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                                    )
+                                }
+                                p = lower.indexOf(ql, p + ql.length)
+                            }
                         }
                         card.addView(TextView(this).apply {
                             text = span

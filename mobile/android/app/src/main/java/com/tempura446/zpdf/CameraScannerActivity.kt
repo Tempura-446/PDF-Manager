@@ -106,8 +106,11 @@ class CameraScannerActivity : AppCompatActivity() {
     // Live edge smoothing, hysteresis & time-based auto-snap stability state
     @Volatile
     private var smoothedQuad: DocumentQuad? = null
+    @Volatile
     private var missedFrames = 0
+    @Volatile
     private var steadySinceMs = 0L
+    @Volatile
     private var lockHapticPlayed = false
     private var lastFrameMs = 0L
 
@@ -438,6 +441,7 @@ class CameraScannerActivity : AppCompatActivity() {
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
+            if (isFinishing || isDestroyed) return@addListener
             try {
                 val provider = future.get()
                 cameraProvider = provider
@@ -620,68 +624,80 @@ class CameraScannerActivity : AppCompatActivity() {
         val currentFilter = activeFilter
 
         // In-memory JPEG capture (zero temp file write / EXIF disk round-trip)
-        capture.takePicture(
-            workerExecutor,
-            object : ImageCapture.OnImageCapturedCallback() {
-                override fun onCaptureSuccess(image: ImageProxy) {
-                    try {
-                        val rot = image.imageInfo.rotationDegrees
-                        val buf = image.planes.firstOrNull()?.buffer
-                        val jpegBytes = if (buf != null) {
-                            ByteArray(buf.remaining()).also { buf.get(it) }
-                        } else {
-                            null
-                        }
-                        image.close()
-
-                        val decoded = if (jpegBytes != null) {
-                            decodeUprightBitmapFromBytes(jpegBytes, rot, maxDim = 2200)
-                        } else {
-                            null
-                        }
-                        if (decoded == null) {
-                            runOnUiThread {
-                                clearCaptureFreeze()
-                                captureInFlight = false
-                                Toast.makeText(this@CameraScannerActivity, "Capture failed — try again.", Toast.LENGTH_SHORT).show()
-                            }
-                            return
-                        }
-                        val detected = DocumentScannerEngine.detectQuadFromBitmap(decoded)
-                            ?: fallbackQuad
-                            ?: DocumentQuad.defaultInset(0.06f)
-                        val previewBase = scalePreviewBase(decoded)
-                        val filteredPreview = DocumentScannerEngine.applyScanFilter(previewBase, currentFilter)
-                        runOnUiThread {
-                            clearCaptureFreeze()
-                            captureInFlight = false
+        try {
+            capture.takePicture(
+                workerExecutor,
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        try {
                             if (isFinishing || isDestroyed) {
-                                decoded.recycle()
-                                previewBase.recycle()
-                                if (filteredPreview !== previewBase) filteredPreview.recycle()
-                                return@runOnUiThread
+                                image.close()
+                                return
                             }
-                            enterReviewMode(decoded, previewBase, filteredPreview, detected)
-                        }
-                    } catch (e: Exception) {
-                        try { image.close() } catch (_: Exception) {}
-                        runOnUiThread {
-                            clearCaptureFreeze()
-                            captureInFlight = false
-                            Toast.makeText(this@CameraScannerActivity, "Scan error: ${e.message}", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
+                            val rot = image.imageInfo.rotationDegrees
+                            val buf = image.planes.firstOrNull()?.buffer
+                            val jpegBytes = if (buf != null) {
+                                ByteArray(buf.remaining()).also { buf.get(it) }
+                            } else {
+                                null
+                            }
+                            image.close()
 
-                override fun onError(exception: ImageCaptureException) {
-                    runOnUiThread {
-                        clearCaptureFreeze()
-                        captureInFlight = false
-                        Toast.makeText(this@CameraScannerActivity, "Capture failed: ${exception.message}", Toast.LENGTH_SHORT).show()
+                            val decoded = if (jpegBytes != null) {
+                                decodeUprightBitmapFromBytes(jpegBytes, rot, maxDim = 2200)
+                            } else {
+                                null
+                            }
+                            if (decoded == null) {
+                                runOnUiThread {
+                                    captureInFlight = false
+                                    if (isFinishing || isDestroyed) return@runOnUiThread
+                                    clearCaptureFreeze()
+                                    Toast.makeText(this@CameraScannerActivity, "Capture failed — try again.", Toast.LENGTH_SHORT).show()
+                                }
+                                return
+                            }
+                            val detected = DocumentScannerEngine.detectQuadFromBitmap(decoded)
+                                ?: fallbackQuad
+                                ?: DocumentQuad.defaultInset(0.06f)
+                            val previewBase = scalePreviewBase(decoded)
+                            val filteredPreview = DocumentScannerEngine.applyScanFilter(previewBase, currentFilter)
+                            runOnUiThread {
+                                captureInFlight = false
+                                if (isFinishing || isDestroyed) {
+                                    decoded.recycle()
+                                    previewBase.recycle()
+                                    if (filteredPreview !== previewBase) filteredPreview.recycle()
+                                    return@runOnUiThread
+                                }
+                                clearCaptureFreeze()
+                                enterReviewMode(decoded, previewBase, filteredPreview, detected)
+                            }
+                        } catch (e: Exception) {
+                            try { image.close() } catch (_: Exception) {}
+                            runOnUiThread {
+                                captureInFlight = false
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                clearCaptureFreeze()
+                                Toast.makeText(this@CameraScannerActivity, "Scan error: ${e.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        runOnUiThread {
+                            captureInFlight = false
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            clearCaptureFreeze()
+                            Toast.makeText(this@CameraScannerActivity, "Capture failed: ${exception.message}", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
-            }
-        )
+            )
+        } catch (_: Exception) {
+            clearCaptureFreeze()
+            captureInFlight = false
+        }
     }
 
     private fun clearCaptureFreeze() {

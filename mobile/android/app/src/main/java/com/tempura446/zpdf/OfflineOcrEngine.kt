@@ -113,29 +113,33 @@ object OfflineOcrEngine {
                         val page = renderer.openPage(i)
                         val ptW = page.width.toFloat().coerceAtLeast(72f)
                         val ptH = page.height.toFloat().coerceAtLeast(72f)
-                        // Render at crisp ~180 DPI (capped at 1800px max edge for fast on-device OCR)
-                        val scale = (1800f / max(ptW, ptH)).coerceIn(1.2f, 2.5f)
+                        // Render at crisp ~180 DPI (genuinely capped at 1800px max edge for large blueprints)
+                        val scale = (1800f / max(ptW, ptH)).coerceIn(0.1f, 2.5f)
                         val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
                         val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
                         val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-                        try {
-                            Canvas(bmp).drawColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        } finally {
-                            page.close()
-                        }
+                        val ocr: OcrPageResult
+                        val imgObj = try {
+                            try {
+                                Canvas(bmp).drawColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            } finally {
+                                page.close()
+                            }
 
-                        val ocr = try {
-                            recognizeBitmap(bmp)
-                        } catch (_: Exception) {
-                            OcrPageResult("", emptyList())
+                            ocr = try {
+                                recognizeBitmap(bmp)
+                            } catch (_: Exception) {
+                                OcrPageResult("", emptyList())
+                            }
+                            totalLines += ocr.lines.size
+                            JPEGFactory.createFromImage(outDoc, bmp, 0.88f)
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
                         }
-                        totalLines += ocr.lines.size
 
                         val pdPage = PDPage(PDRectangle(ptW, ptH))
                         outDoc.addPage(pdPage)
-                        val imgObj = JPEGFactory.createFromImage(outDoc, bmp, 0.88f)
-                        bmp.recycle()
 
                         PDPageContentStream(outDoc, pdPage).use { cs ->
                             cs.drawImage(imgObj, 0f, 0f, ptW, ptH)

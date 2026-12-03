@@ -6,6 +6,7 @@
                    xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
   <policyNamespaces>
     <target prefix="zpdf" namespace="Tempura446.Policies.ZPDF" />
+    <using prefix="windows" namespace="Microsoft.Policies.Windows" />
   </policyNamespaces>
   <resources minRequiredRevision="1.0" />
   <categories>
@@ -16,7 +17,7 @@
             explainText="$(string.DisableNetwork_Help)" key="Software\Policies\ZPDF"
             valueName="disable_network">
       <parentCategory ref="ZPDF" />
-      <supportedOn ref="SUPPORTED_Windows10" />
+      <supportedOn ref="windows:SUPPORTED_Windows10" />
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
@@ -24,7 +25,7 @@
             explainText="$(string.DisableUpdates_Help)" key="Software\Policies\ZPDF"
             valueName="disable_updates">
       <parentCategory ref="ZPDF" />
-      <supportedOn ref="SUPPORTED_Windows10" />
+      <supportedOn ref="windows:SUPPORTED_Windows10" />
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
@@ -32,7 +33,7 @@
             explainText="$(string.RequireMakeSafeOnOpen_Help)" key="Software\Policies\ZPDF"
             valueName="require_make_safe_on_open">
       <parentCategory ref="ZPDF" />
-      <supportedOn ref="SUPPORTED_Windows10" />
+      <supportedOn ref="windows:SUPPORTED_Windows10" />
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
@@ -40,7 +41,7 @@
             explainText="$(string.DisablePasswordRemoval_Help)" key="Software\Policies\ZPDF"
             valueName="disable_password_removal">
       <parentCategory ref="ZPDF" />
-      <supportedOn ref="SUPPORTED_Windows10" />
+      <supportedOn ref="windows:SUPPORTED_Windows10" />
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
@@ -48,7 +49,7 @@
             explainText="$(string.FipsMode_Help)" key="Software\Policies\ZPDF"
             valueName="fips_mode">
       <parentCategory ref="ZPDF" />
-      <supportedOn ref="SUPPORTED_Windows10" />
+      <supportedOn ref="windows:SUPPORTED_Windows10" />
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
@@ -56,7 +57,7 @@
             explainText="$(string.OfflineUpdateDir_Help)" key="Software\Policies\ZPDF"
             presentation="$(presentation.OfflineUpdateDir)">
       <parentCategory ref="ZPDF" />
-      <supportedOn ref="SUPPORTED_Windows10" />
+      <supportedOn ref="windows:SUPPORTED_Windows10" />
       <elements>
         <text id="OfflineUpdateDirText" valueName="offline_update_dir" />
       </elements>
@@ -65,7 +66,7 @@
             explainText="$(string.ForceSecurityProfile_Help)" key="Software\Policies\ZPDF"
             presentation="$(presentation.ForceSecurityProfile)">
       <parentCategory ref="ZPDF" />
-      <supportedOn ref="SUPPORTED_Windows10" />
+      <supportedOn ref="windows:SUPPORTED_Windows10" />
       <elements>
         <text id="ForceSecurityProfileText" valueName="force_security_profile" />
       </elements>
