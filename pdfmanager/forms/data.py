@@ -316,6 +316,9 @@ def _parse_fdf(raw_bytes):
         start = i
         while i < n and text[i] not in " \t\r\n\x00\x0c/[]<>()":
             i += 1
+        if i == start:
+            i += 1
+            return None
         return text[start:i]
 
     out = {}

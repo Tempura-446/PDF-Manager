@@ -186,16 +186,18 @@ object PairedComputersStore {
                 ?: p.getString("server_url", null))?.trim()
             if (!legacy.isNullOrBlank() && legacy != "http://10.0.2.2:8765/") {
                 val parsed = parsePairingPayload(legacy)
-                val normUrl = parsed?.first ?: legacy
-                val normName = parsed?.second ?: CompanionSync.parseBaseAndToken(legacy).first
-                val migrated = PairedComputer(
-                    id = UUID.randomUUID().toString(),
-                    name = normName,
-                    url = normUrl,
-                    lastConnectedMs = System.currentTimeMillis(),
-                )
-                list.add(migrated)
-                saveRaw(context, list, migrated.id)
+                if (parsed != null) {
+                    val normUrl = parsed.first
+                    val normName = parsed.second ?: CompanionSync.parseBaseAndToken(normUrl).first
+                    val migrated = PairedComputer(
+                        id = UUID.randomUUID().toString(),
+                        name = normName,
+                        url = normUrl,
+                        lastConnectedMs = System.currentTimeMillis(),
+                    )
+                    list.add(migrated)
+                    saveRaw(context, list, migrated.id)
+                }
             }
         }
         return list
@@ -227,9 +229,11 @@ object PairedComputersStore {
         ed.apply()
     }
 
+    @Synchronized
     fun list(context: Context): List<PairedComputer> =
         loadRaw(context).sortedByDescending { it.lastConnectedMs }
 
+    @Synchronized
     fun getActive(context: Context): PairedComputer? {
         val all = loadRaw(context)
         if (all.isEmpty()) return null
@@ -241,6 +245,7 @@ object PairedComputersStore {
      * Add a new computer or update an existing one matching the same `host:port` (keeps unlimited PCs).
      * Automatically sets it as the active computer.
      */
+    @Synchronized
     fun upsert(context: Context, rawUrl: String, customName: String? = null): PairedComputer {
         val parsed = requireNotNull(parsePairingPayload(rawUrl)) {
             "Only private LAN ZPDF desktop URLs are allowed"
@@ -274,6 +279,7 @@ object PairedComputersStore {
         return saved
     }
 
+    @Synchronized
     fun setActive(context: Context, id: String): PairedComputer? {
         val all = loadRaw(context)
         val idx = all.indexOfFirst { it.id == id }
@@ -284,6 +290,7 @@ object PairedComputersStore {
         return updated
     }
 
+    @Synchronized
     fun rename(context: Context, id: String, newName: String) {
         val clean = newName.trim()
         if (clean.isEmpty()) return
@@ -295,6 +302,7 @@ object PairedComputersStore {
         saveRaw(context, all, activeId)
     }
 
+    @Synchronized
     fun remove(context: Context, id: String) {
         val all = loadRaw(context)
         all.removeAll { it.id == id }

@@ -194,10 +194,21 @@ object CompanionSync {
             require(outFile.canonicalFile.parentFile == syncDir.canonicalFile) {
                 "Invalid synced filename"
             }
-            conn.inputStream.use { input ->
-                FileOutputStream(outFile).use { output ->
-                    input.copyTo(output, bufferSize = 65536)
+            val partFile = File(syncDir, "$safeName.part")
+            try {
+                conn.inputStream.use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        input.copyTo(output, bufferSize = 65536)
+                    }
                 }
+                if (outFile.exists()) outFile.delete()
+                if (!partFile.renameTo(outFile)) {
+                    partFile.copyTo(outFile, overwrite = true)
+                    partFile.delete()
+                }
+            } catch (e: Exception) {
+                try { partFile.delete() } catch (_: Exception) {}
+                throw e
             }
             return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
         } finally {
@@ -293,7 +304,7 @@ object CompanionSync {
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val merged = JSONObject(body).optJSONArray("items") ?: return 0
             val byTitle = HashMap<String, RecentDoc>()
-            for (d in localDocs) byTitle[d.title.lowercase()] = d
+            for (d in localDocs) byTitle.putIfAbsent(d.title.lowercase(), d)
             val posPrefs = context.getSharedPreferences("zpdf_offline_pos", Context.MODE_PRIVATE)
             var updatedCount = 0
             for (i in 0 until merged.length()) {
@@ -308,6 +319,13 @@ object CompanionSync {
                     posPrefs.edit().putInt(local.uri, remotePage).apply()
                     RecentDocsStore.updateProgress(context, local.uri, remotePage, maxOf(local.totalPages, remoteTotal))
                     changed = true
+                }
+                if (o.has("favorite") && remoteUpdated > local.lastOpenedMs) {
+                    val remoteFav = o.optBoolean("favorite", local.favorite)
+                    if (remoteFav != local.favorite) {
+                        RecentDocsStore.toggleFavorite(context, local.uri)
+                        changed = true
+                    }
                 }
                 val remoteBms = o.optJSONArray("bookmarks")
                 if (remoteBms != null && remoteBms.length() > 0) {

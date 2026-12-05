@@ -71,10 +71,8 @@ def _cards_from_ai(text_blocks: list[tuple[int, str]], max_cards: int, model: st
         f"{joined}"
     )
     reply, _used_model = assistant._chat(
-        [
-            {"role": "system", "content": "You are a precise study tutor creating Anki flashcards."},
-            {"role": "user", "content": prompt},
-        ],
+        "You are a precise study tutor creating Anki flashcards.",
+        prompt,
         model=model,
     )
     cards = []
@@ -107,7 +105,7 @@ def generate_flashcards(
     reader = core.open_pdf(src, password)
     total_pages = len(reader.pages)
     if pages and str(pages).strip():
-        selected = pageranges.parse_page_ranges(str(pages), total_pages)
+        selected = [idx + 1 for idx in pageranges.parse_page_ranges(str(pages), total_pages)]
     else:
         selected = list(range(1, min(total_pages, 40) + 1))
     selected_set = set(selected)

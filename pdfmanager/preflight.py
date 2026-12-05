@@ -1557,6 +1557,8 @@ def compute_ink_grid(path, password=None, *, page=1, dpi=72, max_dim=480):
     src = Path(path)
     reader = core.open_pdf(src, password=password)
     total = len(reader.pages)
+    if total == 0:
+        raise core.PdfManagerError(f"{src.name} has no pages")
     page_idx0 = max(0, min(total - 1, int(page) - 1))
 
     channels = []
@@ -1599,6 +1601,8 @@ def render_plate_preview(path, password=None, *, page=1, plate="all", max_tac=30
     src = Path(path)
     reader = core.open_pdf(src, password=password)
     total = len(reader.pages)
+    if total == 0:
+        raise core.PdfManagerError(f"{src.name} has no pages")
     page_idx0 = max(0, min(total - 1, int(page) - 1))
     tac_limit = float(max_tac)
 

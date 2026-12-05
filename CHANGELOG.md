@@ -4,6 +4,24 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.9.7
+
+Deep Full-Stack Bug Sweep (31 Confirmed Bugs Fixed Across Web Frontend, Python Backend & Android):
+
+- **Web Frontend (6 fixes):**
+  - Fixed OCR Find & Replace (`checkocr.js`) crashing `_changeDocument` by returning the raw `Response` from `make()` and reloading inside `after:`.
+  - Fixed Turbo Zoom In (`reader.js`) shrinking the page by normalizing `t.zoom` as a multiplier of `baseScale`.
+  - Added `.gif` support to `openImageFiles` (`tabs.js`), cleared stale uploaded signature state on canvas draw/clear (`sign.js`), forwarded active PDF passwords to `/api/text/rescue-ocr` (`textedit-ui.js`), and moved Crop/Attachments/Preflight success toasts into `_changeDocument`'s `after:` callback so errors/cancellations aren't masked.
+- **Python Backend & Server (13 fixes):**
+  - Fixed broken `assistant._chat()` call signatures in `receipts.py` and `study.py`, and fixed 0-based vs. 1-based page range indexing in `study.generate_flashcards()`.
+  - Fixed Windows file-handle leaks (`WinError 32`) in warm OCR worker pools (`ocr/runner.py`) by closing `pdfium.PdfDocument` in `try/finally`.
+  - Fixed infinite-loop / OOM DoS on malformed FDF delimiters (`forms/data.py`), 0-page crashes in `preflight.py` (`compute_ink_grid`, `render_plate_preview`), LAN SSRF/host-process exposure in `tool_routes.py` (`web`, `sign-cert`, `from-office`, `from-drawing`), and missing MIME types (`.tsv`, `.md`, `.xml`, `.wav`, `.cbz`, `.zip`) in `operations/runner.py`.
+  - Hardened thread safety and resource cleanup across `scanner.py`, `sessions.py`, `update.py`, `sane.py`, `tray.py`, and `gui.py`.
+- **Android App (12 fixes):**
+  - Fixed pinch-zoom re-render zoom reset (`OfflinePdfActivity.kt`), vertical-mode override during annotation, and pinch-to-zoom pointer jump on `ACTION_POINTER_UP`.
+  - Fixed `PdfRenderer.Page` leaks on OOM (`MobilePdfTools.kt`, `OfflineOcrEngine.kt`), stencil/alpha-mask corruption and file-bloat regressions in `compressPdf()`, temp cache file leaks on open failures (`DocumentEngine.kt`, `MobilePdfTools.kt`), and `RecentDocsStore.clearAll()` deleting unrelated app caches.
+  - Hardened `CompanionSync.kt` (atomic `.part` downloads, duplicate-title progress collision, favorite sync), `PairedComputersStore.kt` (legacy URL validation + `@Synchronized`), `UpdateChecker.kt` (HTTP disconnect on error), `DocumentScannerEngine.kt` (in-place pixel transform saving ~20 MB per pass + bitmap recycling), and `MainActivity.kt` (3-thread background pool).
+
 ## 2.9.6
 
 High-Speed, Low-Memory Print Engine Optimization (`reader-save.js`, `reader.css`):

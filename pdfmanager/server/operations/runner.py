@@ -218,13 +218,19 @@ def _run_files(op, files, opts, password, extra_files, work, notes):
                  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                  ".xfdf": "application/vnd.adobe.xfdf", ".csv": "text/csv; charset=utf-8",
+                 ".tsv": "text/tab-separated-values; charset=utf-8",
+                 ".md": "text/markdown; charset=utf-8",
+                 ".xml": "application/xml; charset=utf-8",
+                 ".wav": "audio/wav",
+                 ".cbz": "application/vnd.comicbook+zip",
+                 ".zip": "application/zip",
                  # -- pptx and html --
                  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml."
                           "presentation",
                  ".html": "text/html; charset=utf-8",
                  ".dxf": "application/dxf",
                  # -- end of pptx and html --
-                 }.get(path.suffix, "application/pdf")
+                 }.get(path.suffix.lower(), "application/pdf")
         return path.name, path.read_bytes(), ctype
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:

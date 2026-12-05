@@ -627,7 +627,7 @@ export const TextEditing = (Base) => class extends Base {
           const res = await fetch("/api/text/rescue-ocr", {
             method: "POST",
             headers,
-            body: JSON.stringify({ id: fid, page: pageNumber, rect }),
+            body: JSON.stringify({ id: fid, page: pageNumber, rect, password: this.activeTab?.password || "" }),
           });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();

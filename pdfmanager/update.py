@@ -73,23 +73,30 @@ def _settings_file():
     return data_dir() / "settings.json"
 
 
+import threading as _threading
+
+_SETTINGS_LOCK = _threading.RLock()
+
+
 def settings():
-    try:
-        data = json.loads(_settings_file().read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    with _SETTINGS_LOCK:
+        try:
+            data = json.loads(_settings_file().read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
 
 def save_settings(**changes):
-    data = settings()
-    for key, value in changes.items():
-        if value is None or value == "":
-            data.pop(key, None)
-        else:
-            data[key] = value
-    write_private(_settings_file(), json.dumps(data, indent=2))  # holds the token
-    return data
+    with _SETTINGS_LOCK:
+        data = settings()
+        for key, value in changes.items():
+            if value is None or value == "":
+                data.pop(key, None)
+            else:
+                data[key] = value
+        write_private(_settings_file(), json.dumps(data, indent=2))  # holds the token
+        return data
 
 
 def public_settings():

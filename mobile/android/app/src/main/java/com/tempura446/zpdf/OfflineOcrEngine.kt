@@ -111,21 +111,24 @@ object OfflineOcrEngine {
                     for (i in 0 until pageCount) {
                         onProgress?.invoke(i + 1, pageCount)
                         val page = renderer.openPage(i)
-                        val ptW = page.width.toFloat().coerceAtLeast(72f)
-                        val ptH = page.height.toFloat().coerceAtLeast(72f)
-                        // Render at crisp ~180 DPI (genuinely capped at 1800px max edge for large blueprints)
-                        val scale = (1800f / max(ptW, ptH)).coerceIn(0.1f, 2.5f)
-                        val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
-                        val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
-                        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                        val ptW: Float
+                        val ptH: Float
+                        val bmp = try {
+                            ptW = page.width.toFloat().coerceAtLeast(72f)
+                            ptH = page.height.toFloat().coerceAtLeast(72f)
+                            // Render at crisp ~180 DPI (genuinely capped at 1800px max edge for large blueprints)
+                            val scale = (1800f / max(ptW, ptH)).coerceIn(0.1f, 2.5f)
+                            val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
+                            val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
+                            Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888).also { target ->
+                                Canvas(target).drawColor(Color.WHITE)
+                                page.render(target, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            }
+                        } finally {
+                            page.close()
+                        }
                         val ocr: OcrPageResult
                         val imgObj = try {
-                            try {
-                                Canvas(bmp).drawColor(Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            } finally {
-                                page.close()
-                            }
 
                             ocr = try {
                                 recognizeBitmap(bmp)

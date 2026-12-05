@@ -78,7 +78,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var isDownloadingUpdate: Boolean = false
 
-    private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val bgExecutor = Executors.newFixedThreadPool(3)
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPdfUri: Uri? = null
     @Volatile

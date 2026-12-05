@@ -381,9 +381,14 @@ class PdfOfflineDocument private constructor(
         fun open(context: Context, uri: Uri, title: String, password: String? = null): PdfOfflineDocument {
             val appCtx = context.applicationContext
             val rawFile = File(appCtx.cacheDir, "offline_doc_${System.nanoTime()}.pdf")
-            appCtx.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(rawFile).use { output -> input.copyTo(output, bufferSize = 65536) }
-            } ?: throw IllegalStateException("Cannot read selected PDF")
+            try {
+                appCtx.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(rawFile).use { output -> input.copyTo(output, bufferSize = 65536) }
+                } ?: throw IllegalStateException("Cannot read selected PDF")
+            } catch (e: Exception) {
+                try { rawFile.delete() } catch (_: Exception) {}
+                throw e
+            }
 
             var activeFile = rawFile
             if (!password.isNullOrEmpty()) {
@@ -407,7 +412,12 @@ class PdfOfflineDocument private constructor(
                 activeFile = unlockedFile
             }
 
-            val pfd = ParcelFileDescriptor.open(activeFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            val pfd = try {
+                ParcelFileDescriptor.open(activeFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            } catch (e: Exception) {
+                try { activeFile.delete() } catch (_: Exception) {}
+                throw e
+            }
             val renderer = try {
                 PdfRenderer(pfd)
             } catch (_: SecurityException) {
@@ -478,29 +488,35 @@ class CbzOfflineDocument private constructor(
 
         fun open(context: Context, uri: Uri, title: String): CbzOfflineDocument {
             val cacheFile = File(context.cacheDir, "offline_cbz_${System.nanoTime()}.cbz")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(cacheFile).use { output -> input.copyTo(output, bufferSize = 65536) }
-            } ?: throw IllegalStateException("Cannot read selected CBZ archive")
-            val zip = ZipFile(cacheFile)
-            val entries = zip.entries().asSequence()
-                .filter { !it.isDirectory && !it.name.startsWith("__MACOSX/") }
-                .filter { it.name.substringAfterLast('.', "").lowercase() in IMG_EXTS }
-                .sortedWith(Comparator { a, b ->
-                    val ka = naturalKey(a.name)
-                    val kb = naturalKey(b.name)
-                    for (i in 0 until min(ka.size, kb.size)) {
-                        val c = ka[i].compareTo(kb[i])
-                        if (c != 0) return@Comparator c
-                    }
-                    ka.size.compareTo(kb.size)
-                })
-                .toList()
-            if (entries.isEmpty()) {
-                try { zip.close() } catch (_: Exception) {}
+            var zip: ZipFile? = null
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(cacheFile).use { output -> input.copyTo(output, bufferSize = 65536) }
+                } ?: throw IllegalStateException("Cannot read selected CBZ archive")
+                val z = ZipFile(cacheFile)
+                zip = z
+                val entries = z.entries().asSequence()
+                    .filter { !it.isDirectory && !it.name.startsWith("__MACOSX/") }
+                    .filter { it.name.substringAfterLast('.', "").lowercase() in IMG_EXTS }
+                    .sortedWith(Comparator { a, b ->
+                        val ka = naturalKey(a.name)
+                        val kb = naturalKey(b.name)
+                        for (i in 0 until min(ka.size, kb.size)) {
+                            val c = ka[i].compareTo(kb[i])
+                            if (c != 0) return@Comparator c
+                        }
+                        ka.size.compareTo(kb.size)
+                    })
+                    .toList()
+                if (entries.isEmpty()) {
+                    throw IllegalStateException("CBZ archive contains no images")
+                }
+                return CbzOfflineDocument(title, cacheFile, z, entries)
+            } catch (e: Exception) {
+                try { zip?.close() } catch (_: Exception) {}
                 try { cacheFile.delete() } catch (_: Exception) {}
-                throw IllegalStateException("CBZ archive contains no images")
+                throw e
             }
-            return CbzOfflineDocument(title, cacheFile, zip, entries)
         }
     }
 }

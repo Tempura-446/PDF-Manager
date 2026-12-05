@@ -183,7 +183,12 @@ object UpdateChecker {
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", "ZPDF-Android/${currentVersionName(context)}")
             }
-            val code = c.responseCode
+            val code = try {
+                c.responseCode
+            } catch (e: Exception) {
+                c.disconnect()
+                throw e
+            }
             if (code in 301..303 || code == 307 || code == 308) {
                 val loc = c.getHeaderField("Location")
                 c.disconnect()

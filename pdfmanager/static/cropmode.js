@@ -262,8 +262,10 @@ export const CropMode = (Base) => class extends Base {
         pages,
         trim_permanently: trimPermanently ? "true" : "false",
       }),
-      { failure: "Could not crop pages: " },
+      {
+        failure: "Could not crop pages: ",
+        after: () => this.toast(trimPermanently ? "Pages cropped permanently." : "Pages cropped."),
+      },
     );
-    this.toast(trimPermanently ? "Pages cropped permanently." : "Pages cropped.");
   }
 };
