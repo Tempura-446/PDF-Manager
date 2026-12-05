@@ -458,51 +458,256 @@ export const ReaderSave = (Base) => class extends Base {
     }
   }
 
-  print() {
-    // (Another tab shown while the pages are prepared: nothing is printed.)
-    return this._print().catch((e) => { if (!e?.closed) throw e; });
+  /** Parse a 1-indexed page range string like "1-3, 5" into sorted unique 1-based page numbers. */
+  _parsePrintPages(spec, total) {
+    const picked = new Set();
+    const parts = String(spec || "").split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean);
+    for (const part of parts) {
+      const m = part.match(/^(\d+)\s*-\s*(\d+)$/);
+      if (m) {
+        const a = Math.max(1, Math.min(total, parseInt(m[1], 10)));
+        const b = Math.max(1, Math.min(total, parseInt(m[2], 10)));
+        const lo = Math.min(a, b), hi = Math.max(a, b);
+        for (let p = lo; p <= hi; p++) picked.add(p);
+      } else if (/^\d+$/.test(part)) {
+        const p = parseInt(part, 10);
+        if (p >= 1 && p <= total) picked.add(p);
+      } else {
+        return null;
+      }
+    }
+    return picked.size ? [...picked].sort((a, b) => a - b) : null;
   }
 
-  async _print() {
+  /** Clean up any previous print container and revoke its blob URLs. */
+  _cleanupPrintDom(box = document.getElementById("rd-print"), orientation = document.getElementById("rd-print-page")) {
+    document.body.classList.remove("rd-printing");
+    if (box) {
+      for (const img of box.querySelectorAll("img")) {
+        if (img.src && img.src.startsWith("blob:")) {
+          try { URL.revokeObjectURL(img.src); } catch (_) {}
+        }
+      }
+      box.remove();
+    }
+    orientation?.remove();
+  }
+
+  print(opts = null) {
+    if (!this.doc) return Promise.resolve();
+    if (this._printing) {
+      this.toast("Already preparing pages for printing…", 3000);
+      return Promise.resolve();
+    }
+    // (Another tab shown while the pages are prepared: nothing is printed.)
+    return this._print(opts).catch((e) => {
+      if (!e?.closed) {
+        this.toast(`Could not print: ${e?.message || e}`, 6000);
+      }
+    });
+  }
+
+  async _print(opts = null) {
     if (!this.doc) return;
     const doc = this.doc, total = doc.numPages;
-    if (total > 300 && await this.ask(`Print all ${total} pages?`, "Preparing them can take a while.",
-      [["cancel", "Cancel"], ["print", "Prepare to print", true]]) !== "print") return;
-    let box = document.getElementById("rd-print");
-    if (box) box.remove();
-    box = el("div", { id: "rd-print" });
-    document.body.append(box);
-    // The print dialog starts in the document's orientation (a landscape
-    // sheet on portrait paper prints small).
-    const first = (await doc.getPage(1)).getViewport({ scale: 1 });
-    const orientation = el("style", { id: "rd-print-page" }, `@media print { @page { size: ${first.width > first.height ? "landscape" : "portrait"}; margin: 0; } }`);
-    document.getElementById("rd-print-page")?.remove();
-    document.head.append(orientation);
-    const layers = this._printLayers();  // the layers shown (undefined: the document has none)
-    try {
-      for (let n = 1; n <= total; n++) {
-        this.toast(`Preparing page ${n} of ${total} for printing…`, 60000);
-        const page = await doc.getPage(n);
-        const viewport = page.getViewport({ scale: 150 / 72 });  // 150 dpi
-        const canvas = el("canvas", { width: Math.ceil(viewport.width), height: Math.ceil(viewport.height) });
-        await page.render({ canvas, viewport, intent: "print", annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE,
-          printAnnotationStorage: doc.annotationStorage.print, optionalContentConfigPromise: layers }).promise;
+    const curPage = Math.max(1, Math.min(total, this.pdfViewer?.currentPageNumber || 1));
 
-        const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
-        box.append(el("div", { class: "rd-print-page" }, el("img", { src: URL.createObjectURL(blob), alt: "" })));
+    let pageNums = null;
+    let orientChoice = opts?.orientation || "auto";
+    let dpi = Number(opts?.dpi) || 150;
+    let includeAnnots = opts?.annotations !== false;
+
+    if (opts?.skipDialog) {
+      if (Array.isArray(opts.pages) && opts.pages.length) {
+        pageNums = opts.pages.filter((n) => Number.isInteger(n) && n >= 1 && n <= total);
+      } else if (typeof opts.pages === "string" && opts.pages.trim()) {
+        pageNums = this._parsePrintPages(opts.pages, total);
+      }
+      if (!pageNums || !pageNums.length) {
+        pageNums = Array.from({ length: total }, (_, i) => i + 1);
+      }
+    } else {
+      const scopeSel = el("select", { class: "rd-input" },
+        el("option", { value: "all" }, `All pages (1–${total})`),
+        el("option", { value: "current" }, `Current page (Page ${curPage})`),
+        el("option", { value: "custom" }, "Custom page range…"),
+      );
+      const rangeInput = el("input", {
+        type: "text",
+        class: "rd-input",
+        placeholder: `e.g. 1-3, ${curPage}`,
+        value: `1-${Math.min(total, 5)}`,
+        hidden: true,
+        "aria-label": "Custom page range",
+      });
+      const rangeHint = el("div", { class: "rd-print-hint", hidden: true }, "");
+      const updateRangeUi = () => {
+        const custom = scopeSel.value === "custom";
+        rangeInput.hidden = !custom;
+        rangeHint.hidden = !custom;
+        if (custom) {
+          const parsed = this._parsePrintPages(rangeInput.value, total);
+          rangeHint.textContent = parsed
+            ? `${parsed.length} page${parsed.length === 1 ? "" : "s"} selected`
+            : `Enter page numbers between 1 and ${total} (e.g. 1-3, 5)`;
+          rangeHint.classList.toggle("err", !parsed);
+        }
+      };
+      scopeSel.addEventListener("change", () => {
+        updateRangeUi();
+        if (scopeSel.value === "custom") rangeInput.focus();
+      });
+      rangeInput.addEventListener("input", updateRangeUi);
+
+      const orientSel = el("select", { class: "rd-input" },
+        el("option", { value: "auto" }, "Auto (match document)"),
+        el("option", { value: "portrait" }, "Portrait"),
+        el("option", { value: "landscape" }, "Landscape"),
+      );
+      const dpiSel = el("select", { class: "rd-input" },
+        el("option", { value: "150" }, "Standard (150 DPI — fast)"),
+        el("option", { value: "300" }, "High quality (300 DPI — crisp text & drawings)"),
+      );
+      const annotCb = el("input", { type: "checkbox", checked: true });
+
+      const form = el("div", { class: "rd-print-form" },
+        el("label", { class: "rd-field" }, "Pages", scopeSel),
+        rangeInput,
+        rangeHint,
+        el("label", { class: "rd-field" }, "Orientation", orientSel),
+        el("label", { class: "rd-field" }, "Print quality", dpiSel),
+        el("label", { class: "rd-check" }, annotCb, "Include annotations & filled form fields"),
+      );
+
+      const choice = await this._dialog(
+        `Print “${this.name || "Document"}”`,
+        [form],
+        [["cancel", "Cancel"], ["print", "Print", true]],
+      );
+      if (choice !== "print" || doc !== this.doc) return;
+
+      if (scopeSel.value === "current") {
+        pageNums = [curPage];
+      } else if (scopeSel.value === "custom") {
+        pageNums = this._parsePrintPages(rangeInput.value, total);
+        if (!pageNums) {
+          this.toast(`Invalid page range. Enter pages between 1 and ${total} (e.g. 1-3, 5).`, 5000);
+          return;
+        }
+      } else {
+        pageNums = Array.from({ length: total }, (_, i) => i + 1);
+      }
+      orientChoice = orientSel.value || "auto";
+      dpi = parseInt(dpiSel.value, 10) || 150;
+      includeAnnots = !!annotCb.checked;
+    }
+
+    if (pageNums.length > 300 && await this.ask(`Print all ${pageNums.length} pages?`, "Preparing them can take a while.",
+      [["cancel", "Cancel"], ["print", "Prepare to print", true]]) !== "print") return;
+
+    this._printing = true;
+    if (this.printBtn) this.printBtn.disabled = true;
+
+    // Clean up any leftover print container & blob URLs from an earlier session.
+    this._cleanupPrintDom();
+    const box = el("div", { id: "rd-print" });
+    document.body.append(box);
+
+    const viewRot = this.pdfViewer?.pagesRotation || 0;
+    const firstPage = await doc.getPage(pageNums[0]);
+    const firstRot = ((firstPage.rotate || 0) + viewRot) % 360;
+    const first = firstPage.getViewport({ scale: 1, rotation: firstRot });
+    const pageOrient = orientChoice === "auto"
+      ? (first.width > first.height ? "landscape" : "portrait")
+      : orientChoice;
+    const orientation = el("style", { id: "rd-print-page" }, `@media print { @page { size: ${pageOrient}; margin: 0; } }`);
+    document.head.append(orientation);
+
+    const layers = this._printLayers();  // the layers shown (undefined: the document has none)
+    const MAX_DIM = 4096;
+    const MAX_PIXELS = 12_000_000;
+    let printInvoked = false;
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      this._cleanupPrintDom(box, orientation);
+      this._printing = false;
+      if (this.printBtn) this.printBtn.disabled = !this.doc;
+    };
+
+    try {
+      for (let i = 0; i < pageNums.length; i++) {
+        const n = pageNums[i];
+        this.toast(`Preparing page ${i + 1} of ${pageNums.length} for printing…`, 60000);
+        const page = await doc.getPage(n);
+        try {
+          const rot = ((page.rotate || 0) + viewRot) % 360;
+          const baseVp = page.getViewport({ scale: 1, rotation: rot });
+          let scale = dpi / 72;
+          // Clamp canvas size so giant CAD/blueprint sheets never fail canvas.toBlob()
+          const maxScaleByDim = MAX_DIM / Math.max(1, baseVp.width, baseVp.height);
+          const maxScaleByArea = Math.sqrt(MAX_PIXELS / Math.max(1, baseVp.width * baseVp.height));
+          scale = Math.min(scale, maxScaleByDim, maxScaleByArea);
+          const viewport = page.getViewport({ scale, rotation: rot });
+          const canvas = el("canvas", {
+            width: Math.max(1, Math.ceil(viewport.width)),
+            height: Math.max(1, Math.ceil(viewport.height)),
+          });
+          const renderParams = {
+            canvas,
+            viewport,
+            intent: "print",
+            annotationMode: includeAnnots
+              ? pdfjs.AnnotationMode.ENABLE_STORAGE
+              : pdfjs.AnnotationMode.DISABLE,
+            optionalContentConfigPromise: layers,
+          };
+          if (includeAnnots && doc.annotationStorage?.print) {
+            renderParams.printAnnotationStorage = doc.annotationStorage.print;
+          }
+          await page.render(renderParams).promise;
+
+          let blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+          if (!blob) blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.95));
+          // Release GPU backing store immediately
+          canvas.width = 0;
+          canvas.height = 0;
+          if (!blob) throw new Error(`Page ${n} could not be rasterized for printing.`);
+
+          box.append(el("div", { class: "rd-print-page" }, el("img", { src: URL.createObjectURL(blob), alt: "" })));
+        } finally {
+          try { page.cleanup(); } catch (_) {}
+        }
         if (doc !== this.doc) return;
       }
       if (this.toastEl) this.toastEl.remove();
       await Promise.all([...box.querySelectorAll("img")].map((img) => img.decode().catch(() => {})));
+      if (doc !== this.doc) return;
+
       document.body.classList.add("rd-printing");
+      // Tear down print DOM only AFTER the browser's print dialog closes (not on a 1s timer!).
+      const onAfterPrint = () => {
+        window.removeEventListener("afterprint", onAfterPrint);
+        if (mql) {
+          try { mql.removeEventListener("change", onMediaChange); } catch (_) {}
+        }
+        cleanup();
+      };
+      const mql = window.matchMedia ? window.matchMedia("print") : null;
+      const onMediaChange = (ev) => {
+        if (!ev.matches) onAfterPrint();
+      };
+      window.addEventListener("afterprint", onAfterPrint, { once: true });
+      if (mql && mql.addEventListener) mql.addEventListener("change", onMediaChange);
+
+      printInvoked = true;
       window.print();
     } finally {
-      setTimeout(() => {
-        document.body.classList.remove("rd-printing");
-        for (const img of box.querySelectorAll("img")) URL.revokeObjectURL(img.src);
-        box.remove();
-        orientation.remove();
-      }, 1000);
+      if (!printInvoked) {
+        if (this.toastEl) this.toastEl.remove();
+        cleanup();
+      }
     }
   }
 
