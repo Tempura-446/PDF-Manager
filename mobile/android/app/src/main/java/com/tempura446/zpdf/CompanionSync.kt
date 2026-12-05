@@ -321,8 +321,8 @@ object CompanionSync {
                     changed = true
                 }
                 if (o.has("favorite") && remoteUpdated > local.lastOpenedMs) {
-                    val remoteFav = o.optBoolean("favorite", local.isFavorite)
-                    if (remoteFav != local.isFavorite) {
+                    val remoteFav = o.optBoolean("favorite", local.favorite)
+                    if (remoteFav != local.favorite) {
                         RecentDocsStore.toggleFavorite(context, local.uri)
                         changed = true
                     }
