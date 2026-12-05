@@ -51,22 +51,44 @@ def _book_id(path):
     return hashlib.sha256(str(Path(path).resolve()).encode("utf-8", errors="ignore")).hexdigest()[:16]
 
 
+_FOLDERS_LOCK = threading.Lock()
+
+
+def _atomic_write_json(path, data):
+    import os
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def list_folders():
     """Return the saved list of library folder paths."""
-    p = _config_path()
-    if not p.is_file():
-        return []
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return [str(f) for f in (data.get("folders") or []) if isinstance(f, str) and f.strip()]
-    except Exception:
-        return []
+    with _FOLDERS_LOCK:
+        p = _config_path()
+        if not p.is_file():
+            return []
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            return [str(f) for f in (data.get("folders") or []) if isinstance(f, str) and f.strip()]
+        except Exception:
+            return []
 
 
 def _save_folders(folders):
     p = _config_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"folders": list(dict.fromkeys(folders))}, indent=2), encoding="utf-8")
+    _atomic_write_json(p, {"folders": list(dict.fromkeys(folders))})
     _invalidate_cache()
 
 
@@ -78,11 +100,19 @@ def add_folder(folder_path):
     if not raw or "\x00" in raw:
         raise core.PdfManagerError("enter a valid folder path")
     norm = os.path.normpath(os.path.expanduser(raw))
-    folders = list_folders()
-    if norm not in folders:
-        folders.append(norm)
-        _save_folders(folders)
-    return folders
+    with _FOLDERS_LOCK:
+        p = _config_path()
+        folders = []
+        if p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                folders = [str(f) for f in (data.get("folders") or []) if isinstance(f, str) and f.strip()]
+            except Exception:
+                folders = []
+        if norm not in folders:
+            folders.append(norm)
+            _save_folders(folders)
+        return folders
 
 
 def remove_folder(folder_path):
@@ -91,9 +121,18 @@ def remove_folder(folder_path):
 
     raw = str(folder_path or "").strip()
     norm = os.path.normpath(os.path.expanduser(raw)) if raw else ""
-    folders = [f for f in list_folders() if f != raw and f != norm]
-    _save_folders(folders)
-    return folders
+    with _FOLDERS_LOCK:
+        p = _config_path()
+        folders = []
+        if p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                folders = [str(f) for f in (data.get("folders") or []) if isinstance(f, str) and f.strip()]
+            except Exception:
+                folders = []
+        folders = [f for f in folders if f != raw and f != norm]
+        _save_folders(folders)
+        return folders
 
 
 def _folders_fingerprint(folders):
@@ -173,7 +212,8 @@ def scan_library(query="", *, tag="", favorite_only=False, max_items=400):
     folders = list_folders()
     all_items = _all_items_cached(folders)
     prog_map = _load_progress()
-    meta_map = _load_meta()
+    with _META_LOCK:
+        meta_map = _load_meta()
 
     tag_counts = {}
     favorites_count = 0
@@ -739,9 +779,7 @@ def _load_meta():
 
 
 def _write_meta(data):
-    p = _meta_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    _atomic_write_json(_meta_path(), data)
 
 
 def _clean_tags(tags):

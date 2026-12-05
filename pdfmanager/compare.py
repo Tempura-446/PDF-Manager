@@ -78,8 +78,8 @@ def _analyze(path, password):
     fields = _field_values(path, password)  # pdfium's text leaves out form fields
     with core.PDFIUM_LOCK:
         doc = pdfium.PdfDocument(str(path), password=password)
-        doc.init_forms()
         try:
+            doc.init_forms()
             total = len(doc)
             for number in range(total):
                 progress.check()
@@ -124,8 +124,13 @@ class _PageRenderer:
         import pypdfium2 as pdfium
 
         with core.PDFIUM_LOCK:
-            self._doc = pdfium.PdfDocument(self.path, password=self.password)
-            self._doc.init_forms()
+            doc = pdfium.PdfDocument(self.path, password=self.password)
+            try:
+                doc.init_forms()
+            except BaseException:
+                doc.close()
+                raise
+            self._doc = doc
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -161,8 +166,8 @@ def _load(path, password, dpi):
     fields = _field_values(path, password)
     with core.PDFIUM_LOCK:
         doc = pdfium.PdfDocument(str(path), password=password)
-        doc.init_forms()
         try:
+            doc.init_forms()
             for number, page in enumerate(doc):
                 progress.report(number, len(doc), "page")
                 try:

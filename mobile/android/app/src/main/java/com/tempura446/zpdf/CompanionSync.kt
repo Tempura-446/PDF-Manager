@@ -187,8 +187,13 @@ object CompanionSync {
                 throw IllegalStateException("Download failed (HTTP ${conn.responseCode})")
             }
             val syncDir = File(context.applicationContext.filesDir, "desktop_sync").apply { mkdirs() }
-            val safeName = file.name.replace(Regex("[^A-Za-z0-9._-]+"), "_").ifBlank { "desktop_doc.pdf" }
+            val safeName = file.name.replace(Regex("[^A-Za-z0-9._-]+"), "_")
+                .trimStart('.')
+                .ifBlank { "desktop_doc.pdf" }
             val outFile = File(syncDir, safeName)
+            require(outFile.canonicalFile.parentFile == syncDir.canonicalFile) {
+                "Invalid synced filename"
+            }
             conn.inputStream.use { input ->
                 FileOutputStream(outFile).use { output ->
                     input.copyTo(output, bufferSize = 65536)

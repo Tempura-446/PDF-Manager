@@ -308,19 +308,20 @@ def link_sheets(path, output, region=None, password=None) -> dict:
     if not known:
         raise core.PdfManagerError("No sheet numbers found to link to (run Name pages first or check title blocks).")
 
-    doc = _open_pdfium(src, password)
     page_refs: dict[int, list[tuple[str, int, list[float]]]] = {}
-    try:
-        for pno in range(1, len(doc) + 1):
-            page = doc[pno - 1]
-            try:
-                refs = _find_reference_rects(page, known, pno)
-                if refs:
-                    page_refs[pno] = refs
-            finally:
-                page.close()
-    finally:
-        doc.close()
+    with core.PDFIUM_LOCK:
+        doc = _open_pdfium(src, password)
+        try:
+            for pno in range(1, len(doc) + 1):
+                page = doc[pno - 1]
+                try:
+                    refs = _find_reference_rects(page, known, pno)
+                    if refs:
+                        page_refs[pno] = refs
+                finally:
+                    page.close()
+        finally:
+            doc.close()
 
     reader = core.open_pdf(src, password)
     writer = core.clone_document(reader)

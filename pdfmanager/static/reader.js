@@ -22,7 +22,7 @@
 // document, the sidebar, saving, printing, pages, dialogs.
 
 import * as files from "./files.js";
-import { COLORS, el, fadeOut, heldTimer, ICON, isTyping, MIN_ZOOM, MAX_ZOOM, pdfjs, store, svg, viewer } from "./readerkit.js";
+import { COLORS, el, fadeOut, heldTimer, ICON, isTyping, MIN_ZOOM, MAX_ZOOM, pdfjs, store, svg, viewer, ZOOM_PRESETS } from "./readerkit.js";
 import { Annotating } from "./annotate.js";
 import { CheckOcrMode } from "./checkocr.js";
 import { CropMode } from "./cropmode.js";
@@ -102,12 +102,6 @@ function formScriptsOnly(doc) {
   return new Proxy(doc, { get: (t, p) => (p === "getJSActions" ? none : p === "getFieldObjects" ? fields
     : p === "getPage" ? async (n) => quietPage(await t.getPage(n)) : bound(t, p)) });
 }
-
-
-const ZOOM_PRESETS = [
-  ["auto", "Automatic"], ["page-fit", "Fit page"], ["page-width", "Fit width"], ["page-actual", "Actual size"], ["true-size", "True paper size"],
-  ["0.5", "50%"], ["0.75", "75%"], ["1", "100%"], ["1.25", "125%"], ["1.5", "150%"], ["2", "200%"], ["3", "300%"], ["4", "400%"],
-];
 
 
 /** Single keys for the annotate bar's labelled tools, while it's open (n, p, r,
@@ -1493,7 +1487,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
 
   async translateCurrentPage(opts = null) {
     const tab = this.activeTab;
-    if (!tab?.doc) return;
+    if (!tab || !this.doc) return;
     let fromCode = opts?.from ?? store.get("pdfm-tr-from", "auto");
     let toCode = opts?.to ?? store.get("pdfm-tr-to", "es");
     if (!opts?.skipPicker) {
@@ -1636,7 +1630,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     btnOrig.addEventListener("click", () => setView(true));
     const bar = el("div", { style: "display:flex;gap:6px;margin-bottom:8px;align-items:center;" }, btnTrans, btnOrig);
 
-    const hasNext = pageNum < (tab.doc.numPages || 1);
+    const hasNext = pageNum < (this.doc?.numPages || 1);
     const buttons = [
       ["copy", "Copy text", false],
       ...(hasNext ? [["next", "Next page →", false]] : []),
@@ -1729,7 +1723,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     let data = null;
     try {
       const form = new FormData();
-      if (tab?.fileId) {
+      if (tab?.fileId && this.isPristine()) {
         form.append("id", tab.fileId);
       } else {
         const bytes = await this._currentBytes();
@@ -1938,7 +1932,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     try {
       const tab = this.activeTab;
       let res;
-      if (tab?.fileId) {
+      if (tab?.fileId && this.isPristine()) {
         res = await fetch("/api/tts/page-text", {
           method: "POST",
           headers: { "Content-Type": "application/json", ...(this.token ? { "X-Pdfm-Token": this.token } : {}) },
@@ -2044,7 +2038,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     try {
       const tab = this.activeTab;
       const form = new FormData();
-      if (tab?.fileId) {
+      if (tab?.fileId && this.isPristine()) {
         form.append("id", tab.fileId);
       } else {
         const bytes = await this._currentBytes();
@@ -2096,7 +2090,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     try {
       const tab = this.activeTab;
       let res;
-      if (tab?.fileId) {
+      if (tab?.fileId && this.isPristine()) {
         res = await fetch("/api/study/export", {
           method: "POST",
           headers: { "Content-Type": "application/json", ...(this.token ? { "X-Pdfm-Token": this.token } : {}) },
@@ -2168,7 +2162,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     try {
       const tab = this.activeTab;
       let res;
-      if (tab?.fileId) {
+      if (tab?.fileId && this.isPristine()) {
         res = await fetch("/api/export/kb-bundle", {
           method: "POST",
           headers: { "Content-Type": "application/json", ...(this.token ? { "X-Pdfm-Token": this.token } : {}) },

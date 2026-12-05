@@ -32,6 +32,11 @@ export function heldTimer(node, ms, done) {
 export let pdfjs = null;   // pdf.js display API
 export let viewer = null;  // pdf.js viewer components
 
+export const ZOOM_PRESETS = [
+  ["auto", "Automatic"], ["page-fit", "Fit page"], ["page-width", "Fit width"], ["page-actual", "Actual size"], ["true-size", "True paper size"],
+  ["0.5", "50%"], ["0.75", "75%"], ["1", "100%"], ["1.25", "125%"], ["1.5", "150%"], ["2", "200%"], ["3", "300%"], ["4", "400%"],
+];
+
 /** Fetch a script or stylesheet the page is about to need, alongside what's loading now. */
 function preload(rel, href, as = null) {
   if (document.querySelector(`link[rel="${rel}"][href="${href}"]`)) return;

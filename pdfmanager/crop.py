@@ -55,7 +55,9 @@ def resolve_scope_pages(total_pages, scope="page", page_num=1, pages_spec=None):
     if scope == "range":
         if not pages_spec or not str(pages_spec).strip():
             raise core.PdfManagerError("specify a page range (e.g. 1-3, 5)")
-        idxs = core.parse_pages(str(pages_spec), total_pages)
+        from pdfmanager import pageranges
+
+        idxs = pageranges.parse_page_ranges(str(pages_spec), total_pages)
         return sorted({i + 1 for i in idxs})
     # default: single page
     n = max(1, min(total_pages, int(page_num or 1)))

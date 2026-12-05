@@ -463,7 +463,7 @@ def batch_run(items, fn, *, max_workers=None, on_progress=None, processes=False,
                 fut = _submit(executor, item_list[next_index])
                 in_flight[fut] = next_index
                 next_index += 1
-    except progress.Cancelled:
+    except BaseException:
         for pending in in_flight:
             pending.cancel()
         executor.shutdown(wait=False, cancel_futures=True)

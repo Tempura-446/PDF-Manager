@@ -197,11 +197,13 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val n = MobilePdfTools.mergePdfs(this, uris, destUri)
                         runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                             Toast.makeText(this, "Merged $n PDFs!", Toast.LENGTH_SHORT).show()
                             OfflinePdfActivity.launch(this, destUri)
                         }
                     } catch (e: Exception) {
                         runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                             Toast.makeText(this, "Merge failed: ${e.message}", Toast.LENGTH_LONG).show()
                         }
                     }
@@ -229,11 +231,13 @@ class MainActivity : AppCompatActivity() {
                             try {
                                 val count = MobilePdfTools.extractPages(this, srcUri, spec, destUri)
                                 runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                                     Toast.makeText(this, "Extracted $count page(s)!", Toast.LENGTH_SHORT).show()
                                     OfflinePdfActivity.launch(this, destUri)
                                 }
                             } catch (e: Exception) {
                                 runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                                     Toast.makeText(this, "Extract failed: ${e.message}", Toast.LENGTH_LONG).show()
                                 }
                             }
@@ -255,6 +259,7 @@ class MainActivity : AppCompatActivity() {
                         val (origB, newB) = MobilePdfTools.compressPdf(this, srcUri, destUri)
                         val savedPct = if (origB > 0) (((origB - newB) * 100) / origB).coerceAtLeast(0) else 0
                         runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                             Toast.makeText(
                                 this,
                                 "Compressed PDF (${savedPct}% smaller)!",
@@ -264,6 +269,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     } catch (e: Exception) {
                         runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                             Toast.makeText(this, "Compress failed: ${e.message}", Toast.LENGTH_LONG).show()
                         }
                     }
@@ -292,11 +298,13 @@ class MainActivity : AppCompatActivity() {
                             try {
                                 MobilePdfTools.protectPdf(this, srcUri, destUri, userPassword = pw)
                                 runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                                     Toast.makeText(this, "Saved AES-256 encrypted PDF!", Toast.LENGTH_LONG).show()
                                     OfflinePdfActivity.launch(this, destUri)
                                 }
                             } catch (e: Exception) {
                                 runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                                     Toast.makeText(this, "Protect failed: ${e.message}", Toast.LENGTH_LONG).show()
                                 }
                             }
@@ -317,6 +325,7 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val (pages, lines) = OfflineOcrEngine.ocrPdfToSearchablePdf(this, srcUri, destUri)
                         runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                             Toast.makeText(
                                 this,
                                 "Searchable PDF saved ($pages pages, $lines OCR lines)!",
@@ -326,6 +335,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     } catch (e: Exception) {
                         runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                             Toast.makeText(this, "OCR failed: ${e.message}", Toast.LENGTH_LONG).show()
                         }
                     }
@@ -354,11 +364,13 @@ class MainActivity : AppCompatActivity() {
                             try {
                                 val pages = MobilePdfTools.watermarkPdf(this, srcUri, destUri, label)
                                 runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                                     Toast.makeText(this, "Watermarked $pages page(s)!", Toast.LENGTH_LONG).show()
                                     OfflinePdfActivity.launch(this, destUri)
                                 }
                             } catch (e: Exception) {
                                 runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                                     Toast.makeText(this, "Watermark failed: ${e.message}", Toast.LENGTH_LONG).show()
                                 }
                             }
@@ -396,6 +408,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                         val msg = if (beamed) {
                             "Saved $pageCount-page scan & beamed to ZPDF Desktop!"
                         } else {
@@ -406,6 +419,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "Save scan failed: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -448,12 +462,16 @@ class MainActivity : AppCompatActivity() {
     inner class ZpdfAndroidBridge {
         @JavascriptInterface
         fun openSettings() {
-            runOnUiThread { promptServerUrl() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                promptServerUrl()
+            }
         }
 
         @JavascriptInterface
         fun retryConnection() {
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 val url = savedServerUrl()
                 if (url.isNullOrBlank()) promptServerUrl() else probeAndConnect(url, userInitiated = true)
             }
@@ -462,6 +480,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openOfflineReader() {
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 val uri = pendingPdfUri
                 pendingPdfUri = null
                 if (uri != null) OfflinePdfActivity.launch(this@MainActivity, uri)
@@ -1188,6 +1207,7 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val updated = CompanionSync.syncReadingProgress(this@MainActivity, currentUrl)
                             runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
                                 refreshLibrary()
                                 Toast.makeText(
                                     this@MainActivity,
@@ -1197,6 +1217,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         } catch (e: Exception) {
                             runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
                                 Toast.makeText(this@MainActivity, "Sync failed: ${e.message}", Toast.LENGTH_LONG).show()
                             }
                         }
@@ -1285,6 +1306,7 @@ class MainActivity : AppCompatActivity() {
         bgExecutor.execute {
             val found = CompanionSync.discoverDesktops(timeoutMs = 750)
             runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (!sheet.isShowing) return@runOnUiThread
                 discoveredBox.removeAllViews()
                 if (found.isEmpty()) {
@@ -1337,6 +1359,7 @@ class MainActivity : AppCompatActivity() {
                     Result.failure(e)
                 }
                 runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
                     if (!sheet.isShowing) return@runOnUiThread
                     openTabsBox.removeAllViews()
                     filesResult.onFailure { err ->
@@ -1374,11 +1397,13 @@ class MainActivity : AppCompatActivity() {
                                             try {
                                                 val localUri = CompanionSync.pullDesktopFile(this@MainActivity, currentUrl, f)
                                                 runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
                                                     Toast.makeText(this@MainActivity, "Saved ${f.name} offline!", Toast.LENGTH_SHORT).show()
                                                     OfflinePdfActivity.launch(this@MainActivity, localUri)
                                                 }
                                             } catch (e: Exception) {
                                                 runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
                                                     Toast.makeText(this@MainActivity, "Pull failed: ${e.message}", Toast.LENGTH_LONG).show()
                                                 }
                                             }
@@ -1424,10 +1449,12 @@ class MainActivity : AppCompatActivity() {
             try {
                 val sentName = CompanionSync.sendFileToDesktop(this, url, uri)
                 runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(this, "Opened \"$sentName\" on ZPDF Desktop!", Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(this, "Send to Desktop failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
@@ -2198,11 +2225,13 @@ class MainActivity : AppCompatActivity() {
             try {
                 val pages = MobilePdfTools.imagesToPdf(this, uris, destUri, enhanceScan = enhance)
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(this, "Created $pages-page PDF!", Toast.LENGTH_SHORT).show()
                     OfflinePdfActivity.launch(this, destUri)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(this, "Scan to PDF failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }

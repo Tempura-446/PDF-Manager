@@ -6,7 +6,7 @@
 import { BASE, DOC_OPTIONS, destroyTask, openDocument } from "./pdfjs.js";
 import * as files from "./files.js";
 import { Overlay } from "./overlay.js";
-import { el, ICON, pdfjs, store, svg, viewer, loadPdfjs } from "./readerkit.js";
+import { el, ICON, pdfjs, store, svg, viewer, loadPdfjs, ZOOM_PRESETS } from "./readerkit.js";
 
 /** pdf.js's form fields ({name: [field...]}, a Map since pdf.js 5) as [name, list] pairs. */
 function fieldEntries(fields) {
