@@ -4,6 +4,15 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.9.5
+
+1-Click Print Toolbar Button, Print Options Dialog & Print Engine Bug Fixes (`reader.js`, `reader-save.js`, `reader-render.js`, `reader.css`):
+
+- **1-Click Print in the Reader Toolbar:** Added a dedicated **Print (`Ctrl+P`)** button directly in the main Reader toolbar beside Find and Annotate (no longer buried inside the overflow `…` menu) and added `Ctrl+P print` to the empty-state shortcut hints.
+- **Interactive Print Options Dialog:** Opening Print now lets you choose **Pages** (*All pages*, *Current page*, or *Custom range* with live validation), **Orientation** (*Auto*, *Portrait*, *Landscape*), **Quality** (*150 DPI* or *300 DPI*), and **Include annotations & filled form fields**.
+- **Fixed Premature 1-Second Teardown Bug:** Replaced the broken `setTimeout(..., 1000)` cleanup (which deleted `#rd-print` and revoked `blob:` URLs while the print dialog was still open on WebView2/Chromium/macOS, producing blank pages or printing app chrome) with `afterprint` + `matchMedia("print")` teardown.
+- **Fixed Re-Entrancy, Giant-Sheet `toBlob` Null Crash & View Rotation:** Added a `this._printing` re-entrancy guard, clamped print canvas dimensions (`4096` px / `12M` px) with JPEG fallback + immediate GPU canvas release + `page.cleanup()`, applied `this.pdfViewer.pagesRotation` to printed orientation and viewports, and forced a clean white light-mode sheet in `@media print` even when Smart Night or Dark Mode is active.
+
 ## 2.9.4
 
 Second-Pass Full-Codebase Bug Sweep across Python Backend, Web Frontend, and Android App (24 confirmed bugs fixed):

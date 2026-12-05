@@ -183,8 +183,9 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.homeBtn = this.onHome ? b("home", "Home: all of ZPDF's tools (your documents stay open)") : null;
 
     const t = (name, label, title, attrs = {}) => el("button", { class: "rd-btn rd-labelled", type: "button", title, html: svg(name) + `<span>${label}</span>`, ...attrs });
-    this.findBtn = b("search", "Find in document (Ctrl+F)", { "aria-pressed": "false" });
-    this.annotateBtn = t("pen", "Annotate & sign", "Annotate and sign", { "aria-pressed": "false" });
+    this.findBtn = b("search", "Find in document (Ctrl+F)", { "aria-pressed": "false", disabled: true });
+    this.printBtn = b("print", "Print (Ctrl+P)", { disabled: true });
+    this.annotateBtn = t("pen", "Annotate & sign", "Annotate and sign", { "aria-pressed": "false", disabled: true });
     this.moreBtn = b("more", "More", { "aria-haspopup": "menu", "aria-expanded": "false" });
 
     // The toolbar keeps what reading needs; the More menu has the rest, and
@@ -198,7 +199,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       el("div", { class: "rd-group rd-zoomgroup" }, this.zoomOutBtn, this.zoomInput, this.zoomMenuBtn, this.zoomInBtn),
       el("span", { class: "rd-sep" }),
       this.undoNowBtn, this.saveNowBtn, this.scaleBtn,
-      el("div", { class: "rd-group" }, this.findBtn, this.annotateBtn, this.moreBtn, this.panelBtn));
+      el("div", { class: "rd-group" }, this.findBtn, this.printBtn, this.annotateBtn, this.moreBtn, this.panelBtn));
 
     this._buildFind();  // the find bar (find.js)
 
@@ -331,7 +332,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
         el("p", {}, "Drop a PDF here, or open one from your computer."),
         this.emptyOpenBtn,
         // (Each key with its word stays on one line; the lines come out even.)
-        el("p", { class: "keys" }, ...["Ctrl+K commands", "T file panel", "E edit text", "M measure", "Ctrl+F find", "N / P pages"]
+        el("p", { class: "keys" }, ...["Ctrl+K commands", "Ctrl+P print", "T file panel", "E edit text", "M measure", "Ctrl+F find", "N / P pages"]
           .flatMap((keys, i) => [i ? " · " : "", el("span", {}, keys)]))),
       this.recentBox = el("section", { class: "rd-recent", hidden: true, "aria-label": "Recent files" },
         el("h3", {}, "Recent"), this.recentList = el("div", {})));
@@ -640,6 +641,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     document.addEventListener("pointerdown", (e) => { if (!this.zoomMenu.hidden && !this.zoomMenu.contains(e.target) && !this.zoomMenuBtn.contains(e.target)) this.#closeZoomMenu(); });
     this.scaleBtn.addEventListener("click", () => this.toggleScaleBar());
     this.findBtn.addEventListener("click", () => (this.findbar.hidden ? this.openFind() : this.closeFind()));
+    this.printBtn.addEventListener("click", () => this.print());
     this.moreBtn.addEventListener("click", () => this.#toggleMenu());
     this.panelBtn.addEventListener("click", () => this.togglePanel());
     this.sideScrim.addEventListener("click", () => this.setPanel(false, { focus: true }));
