@@ -99,9 +99,12 @@ def run_to_excel(a, src, out, pw):
 
 
 def run_to_dxf(a, src, out, pw):
-    from pdfmanager import dxf
+    from pdfmanager import dxf, pageranges
 
-    pages = core.parse_pages(a.pages, core.open_pdf(src, pw).get_num_pages()) if a.pages else None
+    pages = None
+    if a.pages:
+        total = len(core.open_pdf(src, pw).pages)
+        pages = [i + 1 for i in pageranges.parse_page_ranges(a.pages, total)]
     made = dxf.pdf_to_dxf(src, out, pages=pages, scale=a.scale, password=pw)
     return f"{out}  ({made['entities']} entities, {made['units']})"
 

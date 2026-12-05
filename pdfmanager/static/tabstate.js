@@ -113,7 +113,7 @@ export class TabState {
   get brokenSaid() { return this.#brokenSaid; }
   get forgotten() { return this.#forgotten; }
   get gone() { return this.#gone; }
-  get closed() { return this.#closed; }
+  get isClosed() { return this.#closed; }
   /** Unsaved: changes not saved to a file, or a tool's result not saved anywhere (the dot). */
   get needsSaving() { return this.#dirty || this.#unsaved; }
 

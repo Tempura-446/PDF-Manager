@@ -550,9 +550,9 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
         out = out_dir / f"{src.stem}.md"
         made = markdown_export.pdf_to_markdown(
             src, out, password=password, pages=_pages(opts),
-            extract_images=bool(opts.get("images")),
-            page_breaks=bool(opts.get("page_breaks")),
-            front_matter=bool(opts.get("front_matter")),
+            extract_images=_bool(opts.get("images")),
+            page_breaks=_bool(opts.get("page_breaks")),
+            front_matter=_bool(opts.get("front_matter")),
         )
         summary = f"{made['pages']} page{'s' if made['pages'] != 1 else ''}"
         if made["tables"]:
@@ -625,6 +625,7 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
             f"{src.name}: translated {res['total_pages']} manga page{'s' if res['total_pages'] != 1 else ''} "
             f"({source_lang} → {target_lang}, .{res['export_format']})"
         )
+        return [Path(p) for p in res["outputs"]]
     elif op == "audiobook":
         from pdfmanager import tts
 
@@ -652,7 +653,7 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
             pages=str(opts.get("pages") or "").strip() or None,
             password=password,
             max_cards=max(5, min(200, int(opts.get("max_cards") or 40))),
-            use_ai=bool(opts.get("use_ai", False)),
+            use_ai=_bool(opts.get("use_ai", False)),
         )
         notes.append(
             f"{src.name}: generated {len(deck['cards'])} study card(s) "
@@ -667,8 +668,8 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
             src, out,
             password=password,
             pages=str(opts.get("pages") or "").strip() or None,
-            include_images=bool(opts.get("include_images", True)),
-            include_notes=bool(opts.get("include_notes", True)),
+            include_images=_bool(opts.get("include_images", True)),
+            include_notes=_bool(opts.get("include_notes", True)),
             style=style,
         )
         notes.append(
@@ -684,12 +685,13 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
         _, program = office.html_to_pdf(src, out)
         notes.append(f"{src.name}: printed with {program}")
     elif op == "to-dxf":
-        from pdfmanager import dxf
+        from pdfmanager import dxf, pageranges
 
         out = out_dir / f"{src.stem}.dxf"
         pages = _pages(opts)
         if pages:
-            pages = core.parse_pages(pages, core.open_pdf(src, password).get_num_pages())
+            total = len(core.open_pdf(src, password).pages)
+            pages = [i + 1 for i in pageranges.parse_page_ranges(pages, total)]
         made = dxf.pdf_to_dxf(src, out, pages=pages, scale=(opts.get("scale") or "").strip() or None, password=password)
         notes.append(f"{src.name}: {made['entities']} entities ({made['units']})")
     elif op == "from-drawing":

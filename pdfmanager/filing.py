@@ -165,7 +165,7 @@ def extract_fields(path, password=None, ocr_if_scanned=False):
             from pdfmanager import ocr
             with tempfile.TemporaryDirectory(prefix="pdfm-file-ocr-") as tmp:
                 tmp_out = Path(tmp) / "ocr.pdf"
-                ocr.ocr_pdf(src, tmp_out, password=password)
+                ocr.run(src, tmp_out, password=password)
                 ocr_reader = core.open_pdf(tmp_out)
                 page1_text = (ocr_reader.pages[0].extract_text() or "").strip() if ocr_reader.pages else ""
                 full_text = "\n".join((p.extract_text() or "").strip() for p in ocr_reader.pages[:3]).strip()

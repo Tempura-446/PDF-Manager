@@ -4,6 +4,33 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.9.4
+
+Second-Pass Full-Codebase Bug Sweep across Python Backend, Web Frontend, and Android App (24 confirmed bugs fixed):
+
+- **Python Backend:**
+  - Replaced nonexistent `core.parse_pages()` with `pageranges.parse_page_ranges()` in `assistant.py`, `crop.py`, `server/operations/dispatch.py`, and `cli/commands_convert.py`, and converted to 1-indexed page numbers for `dxf.pdf_to_dxf()`.
+  - Fixed `manga-batch` in `dispatch.py` to return `[Path(p) for p in res["outputs"]]` instead of falling through to a nonexistent `*_manga-batch.pdf`.
+  - Replaced `bool(opts.get(...))` with `_bool(opts.get(...))` for multipart string options in `to-md`, `study`, and `kb-bundle` (`dispatch.py`).
+  - Acquired `core.PDFIUM_LOCK` around `pypdfium2` calls in `sheetsets.link_sheets()`.
+  - Fixed `filing.extract_fields()` calling nonexistent `ocr.ocr_pdf()` → `ocr.run()`.
+  - Passed `dst_lang` argument to `tr_layout._shape_rtl()` in `epub.epub_to_pdf()`.
+  - Fixed `ThreadPoolExecutor`/`ProcessPoolExecutor` leak on non-`Cancelled` exceptions in `core/io.py` `batch_run()`.
+  - Made `bookshelf.py` JSON writes atomic (`os.replace`) and locked `_load_meta()` in `scan_library()` and folder mutations.
+  - Moved `doc.init_forms()` inside `try/finally` in `compare.py` so native PDFium handles are never leaked on error.
+- **Web Frontend:**
+  - Imported `pdfjs` in `reader-nav.js` (fixed blank sidebar page thumbnails) and exported/imported `ZOOM_PRESETS` via `readerkit.js` (fixed `ReferenceError` on every `scalechanging` zoom event).
+  - Replaced nonexistent `tab.doc` with `this.doc` / `r.doc` in `reader.js`, `manga-lens.js`, and `splitview.js` (restoring Translate Page, Manga Lens, and Live Translation Split View).
+  - Renamed duplicate `TabState` getter `get closed()` → `get isClosed()` in `tabstate.js`.
+  - Added `this.isPristine()` checks before sending on-disk `fileId` in `vlmOcrCurrentPage`, `_startReadAloud`, `redlineWithFile`, `exportStudyPack`, and `exportKnowledgeBundle` (`reader.js`).
+  - Decoded percent-encoded `X-Pdfm-Filename` headers in `mobile-drop.html`.
+- **Android Kotlin App:**
+  - Fixed `RejectedExecutionException` crash when closing `OfflinePdfActivity` mid-save, guarded `openDocumentUri()`/`renderSinglePage()`/adapter/tool/sync `runOnUiThread` callbacks with `isFinishing || isDestroyed`, and added monotonic `searchGen` in `showSearchSheet()`.
+  - Fixed `OfflinePdfActivity.goToPage()` to re-render `singlePageView` when navigating pages during Annotate mode from Vertical Scroll.
+  - Fixed `CameraScannerActivity` review state corruption after cancelling the SAF Save picker (no duplicate pages on "+ Scan Next", no stale edits on re-save, no phantom page on Retake).
+  - Added password decryption support and 0-page guards to `MobilePdfTools.exportPageAsImage()` and `parsePageSpec()`, and passed `currentPassword` from `exportPagePngLauncher`.
+  - Fixed Read Aloud (`TextToSpeech`) init-failure recovery and Stop-during-init cancellation in `OfflinePdfActivity.kt`, and hardened `CompanionSync.pullDesktopFile()` against dot-only filenames.
+
 ## 2.9.3
 
 Full-Codebase Bug Sweep across Python Backend, Web Frontend, Packaging, and Android App:

@@ -166,6 +166,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                         redactions,
                     )
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         inkOverlay.clearAll()
                         setAnnotateMode(false)
                         Toast.makeText(this, "Saved $count annotation(s) into PDF!", Toast.LENGTH_LONG).show()
@@ -173,6 +174,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -184,6 +186,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             val srcUri = currentDocUri ?: return@registerForActivityResult
             if (destUri == null) return@registerForActivityResult
             val targetPage = pageIndex
+            val pw = currentPassword
             Toast.makeText(this, "Exporting page ${targetPage + 1} as high-res PNG…", Toast.LENGTH_SHORT).show()
             renderExecutor.execute {
                 try {
@@ -193,12 +196,15 @@ class OfflinePdfActivity : AppCompatActivity() {
                         targetPage,
                         destUri,
                         Bitmap.CompressFormat.PNG,
+                        password = pw,
                     )
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "Exported page ${targetPage + 1} (${w}x${h} PNG)!", Toast.LENGTH_LONG).show()
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "PNG export failed: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -217,11 +223,13 @@ class OfflinePdfActivity : AppCompatActivity() {
                 try {
                     val count = MobilePdfTools.organizePages(this, srcUri, destUri, ops, pw)
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "Saved organized PDF ($count pages)!", Toast.LENGTH_LONG).show()
                         openDocumentUri(destUri)
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "Organize failed: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -244,6 +252,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                 try {
                     val count = MobilePdfTools.fillFormFields(this, srcUri, destUri, vals, flatten, pw)
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(
                             this,
                             "Saved $count filled field(s)${if (flatten) " (flattened)" else ""}!",
@@ -253,6 +262,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "Form save failed: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -534,6 +544,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     private fun bookmarkPrefs() = getSharedPreferences("zpdf_offline_bookmarks", MODE_PRIVATE)
 
     private fun openDocumentUri(uri: Uri, password: String? = null) {
+        if (isFinishing || isDestroyed || renderExecutor.isShutdown) return
         currentDocUri = uri
         currentDocKey = uri.toString()
         currentPassword = password
@@ -631,7 +642,7 @@ class OfflinePdfActivity : AppCompatActivity() {
         if (pageCount <= 0) return
         val clamped = targetIndex.coerceIn(0, pageCount - 1)
         onPageChanged(clamped, scrollVertical = true)
-        if (readingMode != MODE_VERTICAL) {
+        if (readingMode != MODE_VERTICAL || annotateMode) {
             renderSinglePage(clamped)
         }
         prefetchAround(clamped)
@@ -658,6 +669,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     }
 
     private fun renderSinglePage(idx: Int, targetW: Int = defaultPageWidthPx()) {
+        if (isFinishing || isDestroyed || renderExecutor.isShutdown) return
         val gen = renderGen.get()
         val widthBucket = (targetW / 120) * 120
         val cacheKey = bitmapCache.key(idx, widthBucket, cropMargins, rotationDeg)
@@ -673,7 +685,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             } ?: return@execute
             bitmapCache.put(cacheKey, bmp)
             runOnUiThread {
-                if (gen != renderGen.get() || idx != pageIndex) return@runOnUiThread
+                if (isFinishing || isDestroyed || gen != renderGen.get() || idx != pageIndex) return@runOnUiThread
                 singlePageView.setPageBitmap(bmp, resetZoom = (targetW <= defaultPageWidthPx()))
                 applyReadingTheme()
             }
@@ -1485,6 +1497,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             return
         }
         if (ttsEngine == null) {
+            ttsSpeaking = true
             ttsStatusLabel.text = "Starting offline voice…"
             ttsBar.visibility = View.VISIBLE
             ttsEngine = TextToSpeech(this) { status ->
@@ -1507,12 +1520,16 @@ class OfflinePdfActivity : AppCompatActivity() {
                         }
                     })
                     runOnUiThread {
-                        if (!isFinishing && !isDestroyed && !renderExecutor.isShutdown) {
+                        if (ttsSpeaking && !isFinishing && !isDestroyed && !renderExecutor.isShutdown) {
                             speakCurrentPage()
                         }
                     }
                 } else {
                     runOnUiThread {
+                        ttsSpeaking = false
+                        ttsReady = false
+                        try { ttsEngine?.shutdown() } catch (_: Exception) {}
+                        ttsEngine = null
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         ttsBar.visibility = View.GONE
                         Toast.makeText(this, "Text-to-Speech engine unavailable on this device.", Toast.LENGTH_LONG).show()
@@ -1683,9 +1700,11 @@ class OfflinePdfActivity : AppCompatActivity() {
         }
         container.addView(scroll)
 
+        var searchGen = 0
         fun runSearch() {
             val q = input.text.toString().trim()
-            if (q.isEmpty()) return
+            if (q.isEmpty() || isFinishing || isDestroyed || renderExecutor.isShutdown) return
+            val myGen = ++searchGen
             statusView.text = "Searching $pageCount pages…"
             resultsList.removeAllViews()
             renderExecutor.execute {
@@ -1695,7 +1714,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                     emptyList()
                 }
                 runOnUiThread {
-                    if (!sheet.isShowing) return@runOnUiThread
+                    if (isFinishing || isDestroyed || !sheet.isShowing || myGen != searchGen) return@runOnUiThread
                     val totalMatches = hits.sumOf { it.matchCount }
                     statusView.text = if (hits.isEmpty()) {
                         "No matches found for \"$q\"."
@@ -2303,7 +2322,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                 } ?: return@execute
                 bitmapCache.put(k, bmp)
                 runOnUiThread {
-                    if (gen == renderGen.get() && holder.boundPage == position) {
+                    if (!isFinishing && !isDestroyed && gen == renderGen.get() && holder.boundPage == position) {
                         holder.image.setImageBitmap(bmp)
                         holder.image.colorFilter = currentColorFilter()
                     }
@@ -2398,7 +2417,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                 } ?: return@execute
                 bitmapCache.put(thumbKey, bmp)
                 runOnUiThread {
-                    if (gen == renderGen.get() && holder.boundPage == position) {
+                    if (!isFinishing && !isDestroyed && gen == renderGen.get() && holder.boundPage == position) {
                         holder.img.setImageBitmap(bmp)
                     }
                 }

@@ -143,12 +143,14 @@ class CameraScannerActivity : AppCompatActivity() {
                 try {
                     val count = MobilePdfTools.imagesToPdf(this, pages, destUri, enhanceScan = false)
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "Saved $count-page scanned PDF!", Toast.LENGTH_LONG).show()
                         OfflinePdfActivity.launch(this, destUri)
                         finish()
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "Failed to save PDF: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -528,7 +530,7 @@ class CameraScannerActivity : AppCompatActivity() {
                 steadySinceMs = 0L
                 lockHapticPlayed = false
                 runOnUiThread {
-                    if (inReviewMode || captureInFlight) return@runOnUiThread
+                    if (isFinishing || isDestroyed || inReviewMode || captureInFlight) return@runOnUiThread
                     liveOverlay.updateQuad(null, 0f, uprightW, uprightH)
                     statusPill.text = "Point at a document — auto-detecting edges…"
                 }
@@ -569,7 +571,7 @@ class CameraScannerActivity : AppCompatActivity() {
             }
 
             runOnUiThread {
-                if (inReviewMode || captureInFlight) return@runOnUiThread
+                if (isFinishing || isDestroyed || inReviewMode || captureInFlight) return@runOnUiThread
                 if (triggerLockHaptic) {
                     liveOverlay.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 }
@@ -753,7 +755,21 @@ class CameraScannerActivity : AppCompatActivity() {
         reviewStage.visibility = View.VISIBLE
     }
 
+    private var committedReviewQuad: DocumentQuad? = null
+    private var committedReviewFilter: ScanFilter? = null
+
+    private fun discardCommittedCurrentPage() {
+        if (currentPageCommitted && processedPageUris.isNotEmpty()) {
+            processedPageUris.removeAt(processedPageUris.lastIndex)
+            currentPageCommitted = false
+            committedReviewQuad = null
+            committedReviewFilter = null
+            updatePageCounterUi()
+        }
+    }
+
     private fun exitReviewToCamera() {
+        discardCommittedCurrentPage()
         inReviewMode = false
         filterRequestGen.incrementAndGet()
         missedFrames = 0
@@ -766,6 +782,7 @@ class CameraScannerActivity : AppCompatActivity() {
     }
 
     private fun rotateCapturedBitmap() {
+        discardCommittedCurrentPage()
         val cur = rawCapturedBitmap ?: return
         if (cur.isRecycled) return
         val srcCopy = cur.copy(cur.config ?: Bitmap.Config.ARGB_8888, false) ?: return
@@ -844,6 +861,7 @@ class CameraScannerActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     if (activeFilter == f) return@setOnClickListener
+                    discardCommittedCurrentPage()
                     activeFilter = f
                     rebuildFilterRow()
                     applyFilterAsync(f)
@@ -854,15 +872,30 @@ class CameraScannerActivity : AppCompatActivity() {
 
     private fun commitCurrentPage(finishAndSave: Boolean) {
         if (commitInFlight) return
-        if (currentPageCommitted && finishAndSave && processedPageUris.isNotEmpty()) {
-            launchSaveMultiPagePdf()
+        val quad = cropView.currentQuad()
+        val filter = activeFilter
+        val unchangedSinceCommit = currentPageCommitted &&
+            processedPageUris.isNotEmpty() &&
+            committedReviewQuad == quad &&
+            committedReviewFilter == filter
+        if (unchangedSinceCommit) {
+            if (finishAndSave) {
+                launchSaveMultiPagePdf()
+            } else {
+                currentPageCommitted = false
+                committedReviewQuad = null
+                committedReviewFilter = null
+                exitReviewToCamera()
+                Toast.makeText(this, "Page ${processedPageUris.size} added! Point at next page.", Toast.LENGTH_SHORT).show()
+            }
             return
         }
+        // User adjusted crop/filter after cancelling Save — replace the previous tail entry
+        discardCommittedCurrentPage()
+
         val orig = rawCapturedBitmap ?: return
         if (orig.isRecycled) return
         val bmpCopy = orig.copy(orig.config ?: Bitmap.Config.ARGB_8888, false) ?: return
-        val quad = cropView.currentQuad()
-        val filter = activeFilter
         commitInFlight = true
         Toast.makeText(this, "Straightening & enhancing page…", Toast.LENGTH_SHORT).show()
         workerExecutor.execute {
@@ -882,11 +915,15 @@ class CameraScannerActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     processedPageUris.add(uri)
                     currentPageCommitted = true
+                    committedReviewQuad = quad
+                    committedReviewFilter = filter
                     updatePageCounterUi()
                     if (finishAndSave) {
                         launchSaveMultiPagePdf()
                     } else {
                         currentPageCommitted = false
+                        committedReviewQuad = null
+                        committedReviewFilter = null
                         exitReviewToCamera()
                         Toast.makeText(this, "Page ${processedPageUris.size} added! Point at next page.", Toast.LENGTH_SHORT).show()
                     }

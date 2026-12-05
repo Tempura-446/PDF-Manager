@@ -201,7 +201,11 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
       const hdrName = res.headers.get("X-Pdfm-Filename");
-      const dlName = (hdrName && hdrName.trim()) || file.name || "document.pdf";
+      let dlName = file.name || "document.pdf";
+      if (hdrName && hdrName.trim()) {
+        try { dlName = decodeURIComponent(hdrName.trim()); }
+        catch (_) { dlName = hdrName.trim(); }
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

@@ -4,7 +4,7 @@
 // A part of Reader (see ReaderNav below).
 
 import * as files from "./files.js";
-import { el, ICON, store, svg, viewer } from "./readerkit.js";
+import { el, ICON, pdfjs, store, svg, viewer } from "./readerkit.js";
 
 // Thumbnails (see #buildThumbs): the list's padding above its first row; what a
 // row is taller than its picture (its padding, the gap and the page number:

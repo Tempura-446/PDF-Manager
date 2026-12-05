@@ -172,7 +172,7 @@ export class MangaLens {
   async translateCurrentPage() {
     const r = this.reader;
     const tab = r.activeTab;
-    if (!tab?.doc) return;
+    if (!tab || !r.doc) return;
     const seq = (this._reqSeq = (this._reqSeq || 0) + 1);
     const pageNum = r.currentPage || 1;
     this.pageNum = pageNum;

@@ -397,6 +397,7 @@ object MobilePdfTools {
      * Parse a 1-indexed page specification like "1-3, 5, 7-9" into sorted 0-indexed page numbers.
      */
     fun parsePageSpec(spec: String, totalPages: Int): List<Int> {
+        if (totalPages <= 0) return emptyList()
         val out = LinkedHashSet<Int>()
         for (rawPart in spec.split(",", ";")) {
             val part = rawPart.trim()
@@ -846,15 +847,30 @@ object MobilePdfTools {
         pageIndex: Int,
         destUri: Uri,
         format: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
+        password: String? = null,
     ): Pair<Int, Int> {
         val tmpIn = copyToTemp(context, srcUri, "exp_in", ".pdf")
+        var decryptedTmp: File? = null
         try {
+            val renderFile = if (!password.isNullOrEmpty()) {
+                DocumentOpener.ensurePdfBox(context)
+                val dec = File(context.cacheDir, "exp_dec_${System.nanoTime()}.pdf")
+                PDDocument.load(tmpIn, password).use { doc ->
+                    doc.isAllSecurityToBeRemoved = true
+                    doc.save(dec)
+                }
+                decryptedTmp = dec
+                dec
+            } else {
+                tmpIn
+            }
             var pfd: ParcelFileDescriptor? = null
             var renderer: PdfRenderer? = null
             try {
-                pfd = ParcelFileDescriptor.open(tmpIn, ParcelFileDescriptor.MODE_READ_ONLY)
+                pfd = ParcelFileDescriptor.open(renderFile, ParcelFileDescriptor.MODE_READ_ONLY)
                 renderer = PdfRenderer(pfd)
-                val safeIdx = pageIndex.coerceIn(0, (renderer.pageCount - 1).coerceAtLeast(0))
+                require(renderer.pageCount > 0) { "PDF has no pages" }
+                val safeIdx = pageIndex.coerceIn(0, renderer.pageCount - 1)
                 val page = renderer.openPage(safeIdx)
                 val ptW = page.width.toFloat().coerceAtLeast(72f)
                 val ptH = page.height.toFloat().coerceAtLeast(72f)
@@ -879,6 +895,7 @@ object MobilePdfTools {
                 try { pfd?.close() } catch (_: Exception) {}
             }
         } finally {
+            try { decryptedTmp?.delete() } catch (_: Exception) {}
             try { tmpIn.delete() } catch (_: Exception) {}
         }
     }

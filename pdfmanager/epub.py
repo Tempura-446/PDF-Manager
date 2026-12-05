@@ -317,7 +317,7 @@ def epub_to_pdf(epub_path, output_pdf):
                     try:
                         from pdfmanager.translate import layout as tr_layout
 
-                        safe_text = tr_layout._shape_rtl(safe_text)
+                        safe_text = tr_layout._shape_rtl(safe_text, "ar")
                     except Exception as _exc:
                         logging.getLogger("zpdf").debug("epub.rtl_shape: %s", _exc)
                 para = Paragraph(prefix + _xml_escape(safe_text), style)

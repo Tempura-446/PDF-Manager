@@ -80,7 +80,9 @@ def extract_pages(path: str | Path, password: str | None = None, pages_spec: str
     reader = core.open_pdf(path, password)
     total = len(reader.pages)
     if pages_spec and str(pages_spec).strip():
-        indices = core.parse_pages(str(pages_spec).strip(), total)
+        from pdfmanager import pageranges
+
+        indices = pageranges.parse_page_ranges(str(pages_spec).strip(), total)
     else:
         indices = list(range(total))
     out = []

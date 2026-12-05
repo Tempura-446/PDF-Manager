@@ -479,7 +479,7 @@ export const SplitView = (Base) => class extends Base {
 
   async _refreshSplitTranslation() {
     const tab = this.activeTab;
-    if (!tab?.doc || this._splitSourceValue !== "__translate__") return;
+    if (!tab || !this.doc || this._splitSourceValue !== "__translate__") return;
     await this._initSplitTranslateLangs();
     const pageNum = this.currentPage || 1;
     const fromCode = this.splitTrFrom.value || "auto";
