@@ -1126,8 +1126,10 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
         throw new Error(msg);
       }
       return res;
-    }, { failure: "Could not update attachments: " });
-    this.toast(action.type === "remove" ? `Removed attachment "${action.name}".` : `Attached ${action.files.length} file${action.files.length === 1 ? "" : "s"}.`);
+    }, {
+      failure: "Could not update attachments: ",
+      after: () => this.toast(action.type === "remove" ? `Removed attachment "${action.name}".` : `Attached ${action.files.length} file${action.files.length === 1 ? "" : "s"}.`),
+    });
   }
 
   // -- accessibility --
@@ -1431,6 +1433,12 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
 
     if (choice === "normalize" || choice === "bleed" || choice === "white_op" || choice === "fix_all") {
       const fixAll = choice === "fix_all";
+      const msgMap = {
+        normalize: "Normalized page sizes.",
+        bleed: "Added 3 mm bleed and crop marks.",
+        white_op: "Cleared overprint on white objects and text.",
+        fix_all: `Applied CMYK press fixes (RGB→CMYK, TAC ≤ ${curMaxTac}%, hairlines, rich-black text, overprint, PDF/X OutputIntent).`,
+      };
       await this._changeDocument(
         (bytes, t) => this._post("/api/preflight/fix", bytes, t, {
           normalize_size: choice === "normalize" ? "true" : "false",
@@ -1443,15 +1451,11 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
           convert_rgb_to_cmyk: fixAll ? "true" : "false",
           add_pdfx_intent: fixAll ? "true" : "false",
         }),
-        { failure: "Could not apply print fix: " },
+        {
+          failure: "Could not apply print fix: ",
+          after: () => this.toast(msgMap[choice]),
+        },
       );
-      const msgMap = {
-        normalize: "Normalized page sizes.",
-        bleed: "Added 3 mm bleed and crop marks.",
-        white_op: "Cleared overprint on white objects and text.",
-        fix_all: `Applied CMYK press fixes (RGB→CMYK, TAC ≤ ${curMaxTac}%, hairlines, rich-black text, overprint, PDF/X OutputIntent).`,
-      };
-      this.toast(msgMap[choice]);
     }
   }
 
@@ -2483,19 +2487,18 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     if (!t?.active || !t.natW || !t.natH) return;
     const availW = Math.max(240, t.stage.clientWidth - 36);
     const availH = Math.max(240, t.stage.clientHeight - 36);
+    const baseScale = Math.min(availW / t.natW, availH / t.natH);
     let targetW;
     if (t.fitMode === "page") {
-      const s = Math.min(availW / t.natW, availH / t.natH);
-      targetW = Math.round(t.natW * s);
-      t.zoom = Number(s.toFixed(2));
+      targetW = Math.round(t.natW * baseScale);
+      t.zoom = 1;
       t.zoomLbl.textContent = "Fit";
     } else if (t.fitMode === "width") {
       const s = availW / t.natW;
       targetW = Math.round(availW);
-      t.zoom = Number(s.toFixed(2));
+      t.zoom = Number((s / Math.max(0.01, baseScale)).toFixed(2));
       t.zoomLbl.textContent = "Width";
     } else {
-      const baseScale = Math.min(availW / t.natW, availH / t.natH);
       targetW = Math.round(t.natW * baseScale * t.zoom);
       t.zoomLbl.textContent = `${Math.round(t.zoom * 100)}%`;
     }

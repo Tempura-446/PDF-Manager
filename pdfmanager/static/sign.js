@@ -147,7 +147,7 @@ export const Signing = (Base) => class extends Base {
     ctx.lineCap = ctx.lineJoin = "round"; ctx.lineWidth = 2.6; ctx.strokeStyle = "#111";
     let drawn = false, last = null;
     const point = (e) => { const r = pad.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height]; };
-    pad.addEventListener("pointerdown", (e) => { pad.setPointerCapture(e.pointerId); last = point(e); drawn = true; ctx.beginPath(); ctx.arc(last[0], last[1], 1.2, 0, 7); ctx.fillStyle = "#111"; ctx.fill(); });
+    pad.addEventListener("pointerdown", (e) => { picked = null; pad.setPointerCapture(e.pointerId); last = point(e); drawn = true; ctx.beginPath(); ctx.arc(last[0], last[1], 1.2, 0, 7); ctx.fillStyle = "#111"; ctx.fill(); });
     pad.addEventListener("pointermove", (e) => {
       if (!last) return;
       const p = point(e);
@@ -161,7 +161,7 @@ export const Signing = (Base) => class extends Base {
     // are typed, and a signature isn't a form entry.
     const typed = el("input", { type: "text", class: "rd-sigtext", placeholder: "Or type your name", "aria-label": "Type your name",
       autocomplete: "off", autofocus: true, spellcheck: "false" });
-    const clear = () => { ctx.clearRect(0, 0, W, H); drawn = false; };
+    const clear = () => { picked = null; ctx.clearRect(0, 0, W, H); drawn = false; };
     typed.addEventListener("input", () => {
       clear();
       if (!typed.value.trim()) return;

@@ -34,6 +34,9 @@ class ToolRoutesMixin:
         /api/job/<id>/result gives the file and /api/job/<id>/cancel stops it."""
         fields, uploads = _parse_multipart(self.headers.get("Content-Type", ""), body)
         op = fields.pop("op", "")
+        if hasattr(self, "_is_loopback_client") and not self._is_loopback_client():
+            if op in {"web", "sign-cert", "from-office", "from-drawing"}:
+                return self._error(HTTPStatus.FORBIDDEN, "this operation is only available from this computer")
         password = fields.pop("password", "") or None
         keep = self.headers.get("X-Pdfm-Keep") == "1"
         # "ids": files that are already open (see OpenFiles), to work on

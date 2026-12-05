@@ -382,7 +382,7 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "too large")
             try:
                 return self._instance(self.rfile.read(length))
-            except ValueError:
+            except (ValueError, UserError, AttributeError):
                 return self._error(HTTPStatus.BAD_REQUEST, "bad request")
         if not self._token_ok():
             # (A small body is read and dropped first: answering while it's

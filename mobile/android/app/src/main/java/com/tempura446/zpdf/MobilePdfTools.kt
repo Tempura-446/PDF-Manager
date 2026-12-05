@@ -283,13 +283,15 @@ object MobilePdfTools {
                             continue
                         }
                         val rPage = renderer.openPage(i)
-                        val ptW = rPage.width.toFloat().coerceAtLeast(72f)
-                        val ptH = rPage.height.toFloat().coerceAtLeast(72f)
-                        val scale = (2200f / max(ptW, ptH)).coerceIn(0.1f, 2.5f)
-                        val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
-                        val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
-                        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                        val ptW: Float
+                        val ptH: Float
                         val imgObj = try {
+                            ptW = rPage.width.toFloat().coerceAtLeast(72f)
+                            ptH = rPage.height.toFloat().coerceAtLeast(72f)
+                            val scale = (2200f / max(ptW, ptH)).coerceIn(0.1f, 2.5f)
+                            val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
+                            val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
+                            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                             try {
                                 val c = Canvas(bmp)
                                 c.drawColor(Color.WHITE)
@@ -304,12 +306,12 @@ object MobilePdfTools {
                                     )
                                     boxCount++
                                 }
+                                JPEGFactory.createFromImage(dstDoc, bmp, 0.92f)
                             } finally {
-                                rPage.close()
+                                if (!bmp.isRecycled) bmp.recycle()
                             }
-                            JPEGFactory.createFromImage(dstDoc, bmp, 0.92f)
                         } finally {
-                            if (!bmp.isRecycled) bmp.recycle()
+                            rPage.close()
                         }
                         val newPage = PDPage(PDRectangle(ptW, ptH))
                         dstDoc.addPage(newPage)
@@ -699,7 +701,9 @@ object MobilePdfTools {
                     val names = res.xObjectNames?.toList() ?: continue
                     for (name in names) {
                         val xobj = try { res.getXObject(name) } catch (_: Exception) { null }
-                        if (xobj is PDImageXObject && xobj.width > 128 && xobj.height > 128) {
+                        if (xobj is PDImageXObject && xobj.width > 128 && xobj.height > 128 &&
+                            !xobj.isStencil && xobj.softMask == null && xobj.mask == null
+                        ) {
                             val bmp = try { xobj.image } catch (_: Exception) { null } ?: continue
                             var scaled: Bitmap? = null
                             try {
@@ -713,7 +717,11 @@ object MobilePdfTools {
                                     )
                                 } else bmp
                                 val replacement = JPEGFactory.createFromImage(pd, scaled, jpegQuality)
-                                res.put(name, replacement)
+                                val origLen = xobj.cosObject.length
+                                val newLen = replacement.cosObject.length
+                                if (origLen <= 0L || newLen < origLen) {
+                                    res.put(name, replacement)
+                                }
                             } catch (_: Exception) {
                             } finally {
                                 if (scaled != null && scaled !== bmp && !scaled.isRecycled) scaled.recycle()
@@ -872,24 +880,27 @@ object MobilePdfTools {
                 require(renderer.pageCount > 0) { "PDF has no pages" }
                 val safeIdx = pageIndex.coerceIn(0, renderer.pageCount - 1)
                 val page = renderer.openPage(safeIdx)
-                val ptW = page.width.toFloat().coerceAtLeast(72f)
-                val ptH = page.height.toFloat().coerceAtLeast(72f)
-                val scale = (2400f / max(ptW, ptH)).coerceIn(0.1f, 3.0f)
-                val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
-                val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
-                val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                 try {
-                    Canvas(bmp).drawColor(Color.WHITE)
-                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
-                        bmp.compress(format, if (format == Bitmap.CompressFormat.PNG) 100 else 92, out)
-                        out.flush()
-                    } ?: throw IllegalStateException("Cannot write exported image")
+                    val ptW = page.width.toFloat().coerceAtLeast(72f)
+                    val ptH = page.height.toFloat().coerceAtLeast(72f)
+                    val scale = (2400f / max(ptW, ptH)).coerceIn(0.1f, 3.0f)
+                    val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
+                    val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
+                    val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                    try {
+                        Canvas(bmp).drawColor(Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                            bmp.compress(format, if (format == Bitmap.CompressFormat.PNG) 100 else 92, out)
+                            out.flush()
+                        } ?: throw IllegalStateException("Cannot write exported image")
+                    } finally {
+                        bmp.recycle()
+                    }
+                    return Pair(bmpW, bmpH)
                 } finally {
-                    bmp.recycle()
                     page.close()
                 }
-                return Pair(bmpW, bmpH)
             } finally {
                 try { renderer?.close() } catch (_: Exception) {}
                 try { pfd?.close() } catch (_: Exception) {}
@@ -902,10 +913,15 @@ object MobilePdfTools {
 
     private fun copyToTemp(context: Context, uri: Uri, prefix: String, ext: String): File {
         val f = File(context.cacheDir, "${prefix}_${System.nanoTime()}$ext")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(f).use { output -> input.copyTo(output, bufferSize = 65536) }
-        } ?: throw IllegalStateException("Cannot read selected file")
-        return f
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(f).use { output -> input.copyTo(output, bufferSize = 65536) }
+            } ?: throw IllegalStateException("Cannot read selected file")
+            return f
+        } catch (e: Exception) {
+            try { f.delete() } catch (_: Exception) {}
+            throw e
+        }
     }
 
     private fun copyFileToUri(context: Context, srcFile: File, destUri: Uri) {

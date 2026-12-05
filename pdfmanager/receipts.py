@@ -136,10 +136,8 @@ def _refine_with_ai(text: str, row: dict, model: str | None) -> dict:
         f"{text[:4500]}"
     )
     reply, _ = assistant._chat(
-        [
-            {"role": "system", "content": "You extract structured accounting fields from receipts as strict JSON."},
-            {"role": "user", "content": prompt},
-        ],
+        "You extract structured accounting fields from receipts as strict JSON.",
+        prompt,
         model=model,
     )
     m = re.search(r"\{.*\}", str(reply or ""), re.DOTALL)

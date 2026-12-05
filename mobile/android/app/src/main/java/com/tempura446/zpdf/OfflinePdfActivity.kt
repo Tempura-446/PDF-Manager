@@ -326,7 +326,9 @@ class OfflinePdfActivity : AppCompatActivity() {
             onZoomSettled = { scale ->
                 if (scale > 1.35f && pageCount > 0) {
                     val hiW = min(3840, (resources.displayMetrics.widthPixels * scale).toInt())
-                    renderSinglePage(pageIndex, targetW = hiW)
+                    if (hiW > defaultPageWidthPx()) {
+                        renderSinglePage(pageIndex, targetW = hiW, resetZoom = false)
+                    }
                 }
             }
         }
@@ -668,13 +670,17 @@ class OfflinePdfActivity : AppCompatActivity() {
         return max(1080, (dm.widthPixels * 1.35f).toInt()).coerceAtMost(2200)
     }
 
-    private fun renderSinglePage(idx: Int, targetW: Int = defaultPageWidthPx()) {
+    private fun renderSinglePage(
+        idx: Int,
+        targetW: Int = defaultPageWidthPx(),
+        resetZoom: Boolean = true,
+    ) {
         if (isFinishing || isDestroyed || renderExecutor.isShutdown) return
         val gen = renderGen.get()
         val widthBucket = (targetW / 120) * 120
         val cacheKey = bitmapCache.key(idx, widthBucket, cropMargins, rotationDeg)
         bitmapCache.get(cacheKey)?.let { cached ->
-            singlePageView.setPageBitmap(cached, resetZoom = (targetW <= defaultPageWidthPx()))
+            singlePageView.setPageBitmap(cached, resetZoom = resetZoom)
             applyReadingTheme()
             return
         }
@@ -686,7 +692,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             bitmapCache.put(cacheKey, bmp)
             runOnUiThread {
                 if (isFinishing || isDestroyed || gen != renderGen.get() || idx != pageIndex) return@runOnUiThread
-                singlePageView.setPageBitmap(bmp, resetZoom = (targetW <= defaultPageWidthPx()))
+                singlePageView.setPageBitmap(bmp, resetZoom = resetZoom)
                 applyReadingTheme()
             }
         }
@@ -713,7 +719,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     }
 
     private fun applyReadingModeUi() {
-        val isVert = (readingMode == MODE_VERTICAL)
+        val isVert = (readingMode == MODE_VERTICAL) && !annotateMode
         verticalRecycler.visibility = if (isVert) View.VISIBLE else View.GONE
         singlePageView.visibility = if (isVert) View.GONE else View.VISIBLE
         if (pageCount > 0) {
@@ -2657,6 +2663,16 @@ private class ZoomPdfImageView(context: Context) : ImageView(context) {
                 }
                 lastX = event.x
                 lastY = event.y
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val liftedIdx = event.actionIndex
+                val remainIdx = if (liftedIdx == 0) 1 else 0
+                if (remainIdx < event.pointerCount) {
+                    lastX = event.getX(remainIdx)
+                    lastY = event.getY(remainIdx)
+                } else {
+                    dragging = false
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
         }

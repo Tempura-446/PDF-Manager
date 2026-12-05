@@ -1015,17 +1015,26 @@ object DocumentScannerEngine {
         val h = src.height
         val bgW = 32
         val bgH = max(24, (bgW * h) / max(1, w)).coerceAtMost(48)
-        val tiny = Bitmap.createScaledBitmap(src, bgW, bgH, true)
-        val bgBmp = Bitmap.createScaledBitmap(tiny, w, h, true)
-        if (tiny !== src && tiny !== bgBmp) tiny.recycle()
+        var tiny: Bitmap? = null
+        var bgBmp: Bitmap? = null
+        val srcPx: IntArray
+        val bgPx: IntArray
+        try {
+            tiny = Bitmap.createScaledBitmap(src, bgW, bgH, true)
+            bgBmp = Bitmap.createScaledBitmap(tiny, w, h, true)
+            if (tiny !== src && tiny !== bgBmp) {
+                tiny.recycle()
+                tiny = null
+            }
+            srcPx = IntArray(w * h)
+            bgPx = IntArray(w * h)
+            src.getPixels(srcPx, 0, w, 0, 0, w, h)
+            bgBmp.getPixels(bgPx, 0, w, 0, 0, w, h)
+        } finally {
+            if (tiny != null && tiny !== src && tiny !== bgBmp && !tiny.isRecycled) tiny.recycle()
+            if (bgBmp != null && bgBmp !== src && !bgBmp.isRecycled) bgBmp.recycle()
+        }
 
-        val srcPx = IntArray(w * h)
-        val bgPx = IntArray(w * h)
-        src.getPixels(srcPx, 0, w, 0, 0, w, h)
-        bgBmp.getPixels(bgPx, 0, w, 0, 0, w, h)
-        if (bgBmp !== src) bgBmp.recycle()
-
-        val outPx = IntArray(w * h)
         if (bwMode) {
             for (i in srcPx.indices) {
                 val c = srcPx[i]
@@ -1039,7 +1048,7 @@ object DocumentScannerEngine {
                     ratio <= 125 -> (ratio * 0.45f).toInt().coerceIn(0, 255)
                     else -> (((ratio - 125) * 255) / 93).coerceIn(0, 255)
                 }
-                outPx[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+                srcPx[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
             }
         } else {
             for (i in srcPx.indices) {
@@ -1062,12 +1071,12 @@ object DocumentScannerEngine {
                     ng = (((ng - 128) * 1.18f) + 128f).toInt().coerceIn(0, 255)
                     nb = (((nb - 128) * 1.18f) + 128f).toInt().coerceIn(0, 255)
                 }
-                outPx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                srcPx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
             }
         }
 
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        out.setPixels(outPx, 0, w, 0, 0, w, h)
+        out.setPixels(srcPx, 0, w, 0, 0, w, h)
         return out
     }
 }

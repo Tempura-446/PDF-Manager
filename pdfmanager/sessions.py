@@ -44,9 +44,15 @@ def _save_raw(items: list[dict]) -> None:
     appdata.write_private(_sessions_path(), json.dumps(items[:MAX_SESSIONS], indent=2))
 
 
+import threading
+
+_LOCK = threading.RLock()
+
+
 def list_sessions() -> list[dict]:
     """Return saved workspace sessions sorted newest first."""
-    items = _load_raw()
+    with _LOCK:
+        items = _load_raw()
     items.sort(key=lambda s: float(s.get("saved_at") or 0), reverse=True)
     return items
 
@@ -101,25 +107,26 @@ def save_session(
             "offset": int(split.get("offset") or 0),
         }
 
-    items = _load_raw()
-    existing_id = None
-    remaining = []
-    for item in items:
-        if str(item.get("name") or "").strip().lower() == clean_name.lower():
-            existing_id = item.get("id")
-        else:
-            remaining.append(item)
+    with _LOCK:
+        items = _load_raw()
+        existing_id = None
+        remaining = []
+        for item in items:
+            if str(item.get("name") or "").strip().lower() == clean_name.lower():
+                existing_id = item.get("id")
+            else:
+                remaining.append(item)
 
-    entry = {
-        "id": existing_id or uuid.uuid4().hex[:12],
-        "name": clean_name,
-        "saved_at": int(time.time()),
-        "active_index": idx,
-        "tabs": clean_tabs,
-        "split": clean_split,
-    }
-    remaining.insert(0, entry)
-    _save_raw(remaining)
+        entry = {
+            "id": existing_id or uuid.uuid4().hex[:12],
+            "name": clean_name,
+            "saved_at": int(time.time()),
+            "active_index": idx,
+            "tabs": clean_tabs,
+            "split": clean_split,
+        }
+        remaining.insert(0, entry)
+        _save_raw(remaining)
     return entry
 
 
@@ -128,9 +135,10 @@ def delete_session(session_id: str) -> bool:
     sid = str(session_id or "").strip()
     if not sid:
         return False
-    items = _load_raw()
-    kept = [item for item in items if str(item.get("id") or "") != sid]
-    if len(kept) == len(items):
-        return False
-    _save_raw(kept)
+    with _LOCK:
+        items = _load_raw()
+        kept = [item for item in items if str(item.get("id") or "") != sid]
+        if len(kept) == len(items):
+            return False
+        _save_raw(kept)
     return True

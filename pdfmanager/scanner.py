@@ -458,9 +458,12 @@ def list_scanners():
         except Exception as exc:
             raise _failure(com, exc, " to list scanners") from None
     with _caps_lock:
-        unknown = [device_id for device_id, _ in found if device_id not in _caps and device_id not in _asking]
-        _asking.update(unknown)
-    if unknown and not _scanning:
+        if not _scanning:
+            unknown = [device_id for device_id, _ in found if device_id not in _caps and device_id not in _asking]
+            _asking.update(unknown)
+        else:
+            unknown = []
+    if unknown:
         asker = threading.Thread(target=_learn, args=(com, unknown), daemon=True)
         asker.start()
         asker.join(LEARN_WAIT)

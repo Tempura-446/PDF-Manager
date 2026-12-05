@@ -262,18 +262,22 @@ class Tray:
         cls = WNDCLASSW()
         cls.lpfnWndProc, cls.hInstance, cls.lpszClassName = procedure, instance, name
         if not user32.RegisterClassW(ctypes.byref(cls)):
+            if own_icon:
+                user32.DestroyIcon(own_icon)
             raise OSError("RegisterClassW failed")
-        # A window of our own that is never shown: it receives the icon's messages
-        # (and "TaskbarCreated", which message-only windows aren't sent).
-        self.hwnd = user32.CreateWindowExW(0, name, "ZPDF", 0, 0, 0, 0, 0, None, None, instance, None)
-        if not self.hwnd:
-            raise OSError("CreateWindowExW failed")
-        add()
-        self._ready.set()
-        message = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
-            user32.TranslateMessage(ctypes.byref(message))
-            user32.DispatchMessageW(ctypes.byref(message))
-        if own_icon:
-            user32.DestroyIcon(own_icon)
-        user32.UnregisterClassW(name, instance)
+        try:
+            # A window of our own that is never shown: it receives the icon's messages
+            # (and "TaskbarCreated", which message-only windows aren't sent).
+            self.hwnd = user32.CreateWindowExW(0, name, "ZPDF", 0, 0, 0, 0, 0, None, None, instance, None)
+            if not self.hwnd:
+                raise OSError("CreateWindowExW failed")
+            add()
+            self._ready.set()
+            message = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(message))
+                user32.DispatchMessageW(ctypes.byref(message))
+        finally:
+            if own_icon:
+                user32.DestroyIcon(own_icon)
+            user32.UnregisterClassW(name, instance)

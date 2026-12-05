@@ -90,22 +90,24 @@ export const CheckOcrMode = (Base) => class extends Base {
     if (!findText) return;
     const replaceText = window.prompt(`Replace “${findText}” with:`, findText);
     if (replaceText === null) return;
-    try {
-      let changed = 0;
-      await this._changeDocument(async (bytes, tab) => {
+    let changed = 0;
+    await this._changeDocument(
+      async (bytes, tab) => {
         const res = await this._post("/api/ocr/replace", bytes, tab, {
           find: findText, replace: replaceText, case_sensitive: "false",
         });
-        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
-        changed = Number(res.headers.get("X-Pdfm-Changed") || 0);
-        return new Uint8Array(await res.arrayBuffer());
-      });
-      await this._loadCheckOcrWords();
-      if (this.checkOcrMode) this._drawCheckOcrOverlays();
-      this.toast(changed ? `Replaced ${changed} OCR occurrence${changed === 1 ? "" : "s"}.` : `No OCR occurrences of “${findText}” found.`);
-    } catch (e) {
-      this.toast("OCR find & replace failed: " + (e.message || e));
-    }
+        if (res.ok) changed = Number(res.headers.get("X-Pdfm-Changed") || 0);
+        return res;
+      },
+      {
+        failure: "OCR find & replace failed: ",
+        after: async () => {
+          await this._loadCheckOcrWords();
+          if (this.checkOcrMode) this._drawCheckOcrOverlays();
+          this.toast(changed ? `Replaced ${changed} OCR occurrence${changed === 1 ? "" : "s"}.` : `No OCR occurrences of “${findText}” found.`);
+        },
+      },
+    );
   }
 
   closeCheckOcr() {

@@ -100,7 +100,7 @@ export const Tabs = (Base) => class extends Base {
   }
 
   async openImageFiles(fileList, password = null) {
-    const imgs = [...(fileList || [])].filter((f) => /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(f.name || ""));
+    const imgs = [...(fileList || [])].filter((f) => /\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(f.name || ""));
     if (!imgs.length) return;
     if (this.loading) this.loading.hidden = false;
     try {

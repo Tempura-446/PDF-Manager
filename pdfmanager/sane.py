@@ -123,7 +123,10 @@ def scan(device_id, mode="grey", dpi=300, source="flatbed", duplex=False, on_pag
                 f"--source={sane_source}",
                 f"--batch={pattern}",
             ]
-            proc = run(cmd, timeout=180)
+            try:
+                proc = run(cmd, timeout=180)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise SaneError(f"SANE scan failed: {exc}", code="general") from None
             files = sorted(tmp_dir.glob("page-*.png"))
             if proc.returncode != 0 and not files:
                 err = (proc.stderr or proc.stdout or "scanimage failed").strip()
@@ -139,7 +142,10 @@ def scan(device_id, mode="grey", dpi=300, source="flatbed", duplex=False, on_pag
                 f"--source={sane_source}",
                 "-o", str(out_file),
             ]
-            proc = run(cmd, timeout=120)
+            try:
+                proc = run(cmd, timeout=120)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise SaneError(f"SANE scan failed: {exc}", code="general") from None
             if proc.returncode != 0 or not out_file.is_file():
                 err = (proc.stderr or proc.stdout or "scanimage failed").strip()
                 raise SaneError(f"SANE scan failed: {err}", code="general")

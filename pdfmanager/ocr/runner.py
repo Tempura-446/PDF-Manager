@@ -297,21 +297,27 @@ def _worker_pdf_doc(source_str):
 
 
 def _recognise_scan_page_worker(task):
-    """Top-level picklable worker for ProcessPoolExecutor: reuses a cached
-    per-process pdfium handle and ONNX engine, renders ``page_idx``, and
-    returns ``(page_idx, lines, turn, angle, image_size)``."""
+    """Top-level picklable worker for ProcessPoolExecutor: reuses the warm
+    per-process ONNX engine, opens and closes pdfium cleanly per task so no
+    open file handle is leaked on Windows, renders ``page_idx``, and returns
+    ``(page_idx, lines, turn, angle, image_size)``."""
+    import pypdfium2 as pdfium
+
     source_str, page_idx, rotate, deskew, script, quality = task
-    doc = _worker_pdf_doc(source_str)
-    pdfium_page = core.show_whole_page(doc[page_idx])
+    doc = pdfium.PdfDocument(source_str)
     try:
-        page_w, page_h = pdfium_page.get_width(), pdfium_page.get_height()
-        scale = render_scale(page_w, page_h)
-        image = pdfium_page.render(scale=scale).to_pil()
+        pdfium_page = core.show_whole_page(doc[page_idx])
+        try:
+            page_w, page_h = pdfium_page.get_width(), pdfium_page.get_height()
+            scale = render_scale(page_w, page_h)
+            image = pdfium_page.render(scale=scale).to_pil()
+        finally:
+            pdfium_page.close()
+        lines, turn, angle, img_size = _recognise_scan_page(
+            image, doc, page_idx, page_w, page_h, scale, rotate, deskew, script, quality)
+        return page_idx, lines, turn, angle, img_size
     finally:
-        pdfium_page.close()
-    lines, turn, angle, img_size = _recognise_scan_page(
-        image, doc, page_idx, page_w, page_h, scale, rotate, deskew, script, quality)
-    return page_idx, lines, turn, angle, img_size
+        doc.close()
 
 
 _OCR_POOL_LOCK = threading.Lock()

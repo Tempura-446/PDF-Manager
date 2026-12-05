@@ -144,7 +144,10 @@ object RecentDocsStore {
     @Synchronized
     fun clearAll(context: Context) {
         save(context, emptyList())
-        UpdateChecker.clearAppCache(context)
+        try {
+            File(context.applicationContext.filesDir, "zpdf_thumbs").deleteRecursively()
+        } catch (_: Exception) {
+        }
     }
 
     fun thumbFile(context: Context, uri: String): File {
