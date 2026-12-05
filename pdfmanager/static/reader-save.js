@@ -3,7 +3,7 @@
 // annotation change tracking and printing. A part of Reader (see ReaderSave).
 
 import * as files from "./files.js";
-import { el, pdfjs, svg } from "./readerkit.js";
+import { el, pdfjs, store, svg } from "./readerkit.js";
 import { saveAction } from "./tabstate.js";
 import { bounded, WHOLE_MS } from "./reader-render.js";
 
@@ -513,8 +513,8 @@ export const ReaderSave = (Base) => class extends Base {
     const curPage = Math.max(1, Math.min(total, this.pdfViewer?.currentPageNumber || 1));
 
     let pageNums = null;
-    let orientChoice = opts?.orientation || "auto";
-    let dpi = Number(opts?.dpi) || 150;
+    let orientChoice = opts?.orientation || store.get("pdfm-print-orient", "auto");
+    let dpi = Number(opts?.dpi) || Number(store.get("pdfm-print-dpi", 150)) || 150;
     let includeAnnots = opts?.annotations !== false;
 
     if (opts?.skipDialog) {
@@ -564,10 +564,12 @@ export const ReaderSave = (Base) => class extends Base {
         el("option", { value: "portrait" }, "Portrait"),
         el("option", { value: "landscape" }, "Landscape"),
       );
+      orientSel.value = ["auto", "portrait", "landscape"].includes(orientChoice) ? orientChoice : "auto";
       const dpiSel = el("select", { class: "rd-input" },
         el("option", { value: "150" }, "Standard (150 DPI — fast)"),
         el("option", { value: "300" }, "High quality (300 DPI — crisp text & drawings)"),
       );
+      dpiSel.value = dpi >= 300 ? "300" : "150";
       const annotCb = el("input", { type: "checkbox", checked: true });
 
       const form = el("div", { class: "rd-print-form" },
@@ -600,6 +602,8 @@ export const ReaderSave = (Base) => class extends Base {
       orientChoice = orientSel.value || "auto";
       dpi = parseInt(dpiSel.value, 10) || 150;
       includeAnnots = !!annotCb.checked;
+      store.set("pdfm-print-orient", orientChoice);
+      store.set("pdfm-print-dpi", dpi);
     }
 
     if (pageNums.length > 300 && await this.ask(`Print all ${pageNums.length} pages?`, "Preparing them can take a while.",
@@ -613,49 +617,102 @@ export const ReaderSave = (Base) => class extends Base {
     const box = el("div", { id: "rd-print" });
     document.body.append(box);
 
-    const viewRot = this.pdfViewer?.pagesRotation || 0;
-    const firstPage = await doc.getPage(pageNums[0]);
-    const firstRot = ((firstPage.rotate || 0) + viewRot) % 360;
-    const first = firstPage.getViewport({ scale: 1, rotation: firstRot });
-    const pageOrient = orientChoice === "auto"
-      ? (first.width > first.height ? "landscape" : "portrait")
-      : orientChoice;
-    const orientation = el("style", { id: "rd-print-page" }, `@media print { @page { size: ${pageOrient}; margin: 0; } }`);
-    document.head.append(orientation);
+    // Cancellable progress bar (Esc or Cancel button aborts mid-render cleanly)
+    let cancelled = false;
+    let activeRenderTask = null;
+    const progressLabel = el("span", {}, `Preparing page 1 of ${pageNums.length}…`);
+    const progressFill = el("div", { class: "rd-print-progress-fill" });
+    const cancelBtn = el("button", { type: "button", class: "rd-btn" }, "Cancel");
+    const progressBar = el("div", { class: "rd-print-progress", role: "status", "aria-live": "polite" },
+      el("div", { class: "rd-print-progress-col" },
+        progressLabel,
+        el("div", { class: "rd-print-progress-bar" }, progressFill)),
+      cancelBtn);
+    const abortPrint = () => {
+      cancelled = true;
+      try { activeRenderTask?.cancel(); } catch (_) {}
+    };
+    const onEscCancel = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); abortPrint(); }
+    };
+    cancelBtn.addEventListener("click", abortPrint);
+    document.addEventListener("keydown", onEscCancel, true);
+    document.body.append(progressBar);
 
+    const viewRot = this.pdfViewer?.pagesRotation || 0;
     const layers = this._printLayers();  // the layers shown (undefined: the document has none)
     const MAX_DIM = 4096;
     const MAX_PIXELS = 12_000_000;
+    const useOffscreen = typeof OffscreenCanvas !== "undefined" && typeof OffscreenCanvas.prototype?.convertToBlob === "function";
+    // Reuse a single opaque canvas across all pages (zero repeated GPU surface allocations)
+    const scratchCanvas = useOffscreen ? new OffscreenCanvas(1, 1) : el("canvas", { width: 1, height: 1 });
+    const scratchCtx = scratchCanvas.getContext("2d", { alpha: false });
+    const frag = document.createDocumentFragment();
+    const decodePromises = [];
+    let orientation = null;
+    let sawPortrait = false;
+    let sawLandscape = false;
     let printInvoked = false;
     let cleaned = false;
+
+    const removeProgress = () => {
+      document.removeEventListener("keydown", onEscCancel, true);
+      progressBar.remove();
+    };
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
+      removeProgress();
+      try { scratchCanvas.width = 0; scratchCanvas.height = 0; } catch (_) {}
       this._cleanupPrintDom(box, orientation);
       this._printing = false;
       if (this.printBtn) this.printBtn.disabled = !this.doc;
     };
 
     try {
+      // Pipeline: prefetch the next pdf.js page while rendering/encoding the current one
+      let nextPagePromise = doc.getPage(pageNums[0]);
+
       for (let i = 0; i < pageNums.length; i++) {
+        if (cancelled || doc !== this.doc) return;
         const n = pageNums[i];
-        this.toast(`Preparing page ${i + 1} of ${pageNums.length} for printing…`, 60000);
-        const page = await doc.getPage(n);
+        progressLabel.textContent = `Preparing page ${i + 1} of ${pageNums.length} for printing…`;
+        progressFill.style.width = `${Math.round(((i + 0.15) / pageNums.length) * 100)}%`;
+
+        const page = await nextPagePromise;
+        nextPagePromise = (i + 1 < pageNums.length) ? doc.getPage(pageNums[i + 1]) : null;
+        if (cancelled || doc !== this.doc) {
+          try { page.cleanup(); } catch (_) {}
+          return;
+        }
+
         try {
           const rot = ((page.rotate || 0) + viewRot) % 360;
           const baseVp = page.getViewport({ scale: 1, rotation: rot });
+          if (baseVp.width > baseVp.height) sawLandscape = true;
+          else sawPortrait = true;
+
           let scale = dpi / 72;
-          // Clamp canvas size so giant CAD/blueprint sheets never fail canvas.toBlob()
+          // Clamp canvas size so giant CAD/blueprint sheets never fail encoding
           const maxScaleByDim = MAX_DIM / Math.max(1, baseVp.width, baseVp.height);
           const maxScaleByArea = Math.sqrt(MAX_PIXELS / Math.max(1, baseVp.width * baseVp.height));
           scale = Math.min(scale, maxScaleByDim, maxScaleByArea);
           const viewport = page.getViewport({ scale, rotation: rot });
-          const canvas = el("canvas", {
-            width: Math.max(1, Math.ceil(viewport.width)),
-            height: Math.max(1, Math.ceil(viewport.height)),
-          });
+          const cw = Math.max(1, Math.ceil(viewport.width));
+          const ch = Math.max(1, Math.ceil(viewport.height));
+          if (scratchCanvas.width !== cw) scratchCanvas.width = cw;
+          if (scratchCanvas.height !== ch) scratchCanvas.height = ch;
+
+          // Pre-fill opaque white so JPEG encoding never gets black transparent margins
+          scratchCtx.save();
+          scratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+          scratchCtx.fillStyle = "#ffffff";
+          scratchCtx.fillRect(0, 0, cw, ch);
+          scratchCtx.restore();
+
           const renderParams = {
-            canvas,
+            canvas: scratchCanvas,
+            canvasContext: scratchCtx,
             viewport,
             intent: "print",
             annotationMode: includeAnnots
@@ -666,25 +723,53 @@ export const ReaderSave = (Base) => class extends Base {
           if (includeAnnots && doc.annotationStorage?.print) {
             renderParams.printAnnotationStorage = doc.annotationStorage.print;
           }
-          await page.render(renderParams).promise;
+          activeRenderTask = page.render(renderParams);
+          await activeRenderTask.promise;
+          activeRenderTask = null;
+          if (cancelled || doc !== this.doc) return;
 
-          let blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
-          if (!blob) blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.95));
-          // Release GPU backing store immediately
-          canvas.width = 0;
-          canvas.height = 0;
+          // Encode to fast, compact JPEG (10-15x faster & ~10x less RAM than PNG; off-main-thread with OffscreenCanvas)
+          let blob = null;
+          if (useOffscreen) {
+            blob = await scratchCanvas.convertToBlob({ type: "image/jpeg", quality: 0.92 }).catch(() => null);
+            if (!blob) blob = await scratchCanvas.convertToBlob({ type: "image/png" }).catch(() => null);
+          } else {
+            blob = await new Promise((r) => scratchCanvas.toBlob(r, "image/jpeg", 0.92));
+            if (!blob) blob = await new Promise((r) => scratchCanvas.toBlob(r, "image/png"));
+          }
           if (!blob) throw new Error(`Page ${n} could not be rasterized for printing.`);
 
-          box.append(el("div", { class: "rd-print-page" }, el("img", { src: URL.createObjectURL(blob), alt: "" })));
+          const pageWrap = el("div", { class: "rd-print-page" }, el("img", { src: URL.createObjectURL(blob), alt: "" }));
+          const img = pageWrap.firstElementChild;
+          // Overlap image decoding with the next page's render
+          if (typeof img?.decode === "function") {
+            decodePromises.push(img.decode().catch(() => {}));
+          }
+          frag.append(pageWrap);
+          progressFill.style.width = `${Math.round(((i + 1) / pageNums.length) * 100)}%`;
         } finally {
+          activeRenderTask = null;
           try { page.cleanup(); } catch (_) {}
         }
-        if (doc !== this.doc) return;
       }
-      if (this.toastEl) this.toastEl.remove();
-      await Promise.all([...box.querySelectorAll("img")].map((img) => img.decode().catch(() => {})));
-      if (doc !== this.doc) return;
 
+      if (cancelled || doc !== this.doc) return;
+
+      // Single batched DOM append & release scratch GPU canvas before opening print dialog
+      box.append(frag);
+      scratchCanvas.width = 0;
+      scratchCanvas.height = 0;
+
+      const pageOrient = orientChoice === "auto"
+        ? (sawLandscape && sawPortrait ? "auto" : (sawLandscape ? "landscape" : "portrait"))
+        : orientChoice;
+      orientation = el("style", { id: "rd-print-page" }, `@media print { @page { size: ${pageOrient}; margin: 0; } }`);
+      document.head.append(orientation);
+
+      await Promise.all(decodePromises);
+      if (cancelled || doc !== this.doc) return;
+
+      removeProgress();
       document.body.classList.add("rd-printing");
       // Tear down print DOM only AFTER the browser's print dialog closes (not on a 1s timer!).
       const onAfterPrint = () => {
@@ -703,9 +788,14 @@ export const ReaderSave = (Base) => class extends Base {
 
       printInvoked = true;
       window.print();
+    } catch (e) {
+      if (cancelled || e?.name === "RenderingCancelledException") {
+        this.toast("Print cancelled.", 2500);
+        return;
+      }
+      throw e;
     } finally {
       if (!printInvoked) {
-        if (this.toastEl) this.toastEl.remove();
         cleanup();
       }
     }

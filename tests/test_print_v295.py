@@ -29,16 +29,24 @@ def test_print_engine_bugs_fixed():
     # 2. Re-entrancy guard & blob URL cleanup helper
     assert "if (this._printing)" in save_js
     assert "_cleanupPrintDom(" in save_js
-    # 3. Canvas clamping, JPEG fallback, GPU release, and page.cleanup()
+    # 3. Canvas clamping, OffscreenCanvas + JPEG fast path, GPU release, and page.cleanup()
     assert "const MAX_DIM = 4096;" in save_js
     assert "const MAX_PIXELS = 12_000_000;" in save_js
-    assert 'canvas.toBlob(r, "image/jpeg", 0.95)' in save_js
+    assert "new OffscreenCanvas(1, 1)" in save_js
+    assert 'type: "image/jpeg", quality: 0.92' in save_js
     assert "page.cleanup()" in save_js
-    # 4. View rotation applied to print viewport
+    # 4. Pipelined prefetch, overlapping decode, DocumentFragment batch append, cancellable progress
+    assert "let nextPagePromise = doc.getPage(pageNums[0]);" in save_js
+    assert "document.createDocumentFragment()" in save_js
+    assert "activeRenderTask?.cancel()" in save_js
+    assert "rd-print-progress" in save_js
+    # 5. View rotation applied to print viewport & mixed orientation support
     assert "this.pdfViewer?.pagesRotation" in save_js
-    # 5. Print options dialog with page range parser
+    assert "sawLandscape && sawPortrait" in save_js
+    # 6. Print options dialog with page range parser & remembered settings
     assert "_parsePrintPages(" in save_js
     assert "Include annotations & filled form fields" in save_js
+    assert 'store.set("pdfm-print-dpi"' in save_js
 
 
 def test_print_css_forces_clean_white_sheet():
@@ -46,3 +54,4 @@ def test_print_css_forces_clean_white_sheet():
     assert "background: #fff !important;" in css
     assert "color-scheme: light !important;" in css
     assert ".rd-print-form" in css
+    assert ".rd-print-progress" in css

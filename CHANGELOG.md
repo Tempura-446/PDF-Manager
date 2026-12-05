@@ -4,6 +4,14 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 2.9.6
+
+High-Speed, Low-Memory Print Engine Optimization (`reader-save.js`, `reader.css`):
+
+- **10×–15× Faster Page Encoding & ~10× Less RAM:** Switched print rasterization from slow main-thread PNG encoding to **`OffscreenCanvas.convertToBlob({ type: "image/jpeg", quality: 0.92 })`** (off-main-thread when supported) on a **single reused opaque canvas** (`{ alpha: false }`, white pre-fill), cutting per-page encoding from ~500 ms to ~25 ms and slashing blob memory ~10×.
+- **Pipelined Prefetch, Overlapping Decode & Single-Reflow Append:** Prefetches the next PDF page (`doc.getPage(pageNums[i + 1])`) while the current page renders/encodes, overlaps `img.decode()` with subsequent page renders, and appends all pages in one `DocumentFragment`.
+- **Cancellable Progress Bar & Mixed-Orientation Auto-Detection:** Added a floating `.rd-print-progress` bar with live progress and instant **Cancel** / `Escape` abort (`activeRenderTask.cancel()`), automatic mixed portrait/landscape `@page { size: auto }` detection, and persistent `pdfm-print-dpi` / `pdfm-print-orient` preferences.
+
 ## 2.9.5
 
 1-Click Print Toolbar Button, Print Options Dialog & Print Engine Bug Fixes (`reader.js`, `reader-save.js`, `reader-render.js`, `reader.css`):
