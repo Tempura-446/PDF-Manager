@@ -739,12 +739,13 @@ export const ReaderSave = (Base) => class extends Base {
           }
           if (!blob) throw new Error(`Page ${n} could not be rasterized for printing.`);
 
-          const img = el("img", { src: URL.createObjectURL(blob), alt: "" });
+          const pageWrap = el("div", { class: "rd-print-page" }, el("img", { src: URL.createObjectURL(blob), alt: "" }));
+          const img = pageWrap.firstElementChild;
           // Overlap image decoding with the next page's render
-          if (typeof img.decode === "function") {
+          if (typeof img?.decode === "function") {
             decodePromises.push(img.decode().catch(() => {}));
           }
-          frag.append(el("div", { class: "rd-print-page" }, img));
+          frag.append(pageWrap);
           progressFill.style.width = `${Math.round(((i + 1) / pageNums.length) * 100)}%`;
         } finally {
           activeRenderTask = null;
