@@ -758,14 +758,14 @@ def save_progress(path, *, page=1, total=0, zoom="", rtl=False, spread=False,
     return entry
 
 
-def set_status(book_id_or_path, status):
-    """Explicitly mark a book as unread, reading, or finished."""
+def set_status(book_id, status):
+    """Explicitly mark a Bookshelf item as unread, reading, or finished by its 16-char book id."""
     import time
 
     st_val = str(status or "").strip().lower()
     if st_val not in ("unread", "reading", "finished"):
         raise core.PdfManagerError("status must be unread, reading, or finished")
-    p = Path(book_id_or_path) if Path(str(book_id_or_path)).exists() else find_by_id(book_id_or_path)
+    p = find_by_id(book_id)
     if p is None or not p.is_file():
         return None
     resolved = str(p.resolve())

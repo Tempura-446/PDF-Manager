@@ -56,8 +56,10 @@ def test_filing_uses_ocr_run_and_epub_passes_rtl_lang():
     assert "ocr.run(" in filing_src
 
     epub_src = (REPO_ROOT / "pdfmanager" / "epub.py").read_text(encoding="utf-8")
+    ebooks_src = (REPO_ROOT / "pdfmanager" / "ebooks.py").read_text(encoding="utf-8")
     assert "tr_layout._shape_rtl(safe_text)" not in epub_src
-    assert 'tr_layout._shape_rtl(safe_text, "ar")' in epub_src
+    assert re.search(r"tr_layout\._shape_rtl\([^,)]+\)", ebooks_src) is None
+    assert 'tr_layout._shape_rtl(clean, "ar")' in ebooks_src
 
 
 def test_frontend_imports_and_tab_doc_fixes():

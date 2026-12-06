@@ -345,6 +345,7 @@ class _RichXhtmlExtractor(HTMLParser):
 
         self._in_title = False
         self._drop_depth = 0
+        self._head_depth = 0
         self._nav_depth = 0
         self._sanitize_stack: list[str] = []
 
@@ -509,7 +510,11 @@ class _RichXhtmlExtractor(HTMLParser):
     def handle_starttag(self, tag: str, attrs):
         t = tag.lower().rsplit(":", 1)[-1]
         attr_map = {str(k or "").lower(): str(v or "") for k, v in attrs}
-        if t == "title" and self._drop_depth == 0:
+        if t == "head":
+            self._head_depth += 1
+            self._drop_depth += 1
+            return
+        if t == "title" and self._drop_depth == self._head_depth and (self._head_depth > 0 or not self.title):
             self._in_title = True
             return
         if t in _DROP_SUBTREE_TAGS:
@@ -658,7 +663,12 @@ class _RichXhtmlExtractor(HTMLParser):
 
     def handle_endtag(self, tag: str):
         t = tag.lower().rsplit(":", 1)[-1]
-        if t == "title" and self._drop_depth == 0:
+        if t == "title" and self._in_title:
+            self._in_title = False
+            return
+        if t == "head":
+            self._head_depth = max(0, self._head_depth - 1)
+            self._drop_depth = max(0, self._drop_depth - 1)
             self._in_title = False
             return
         if t in _DROP_SUBTREE_TAGS:
@@ -1107,7 +1117,8 @@ def parse_epub(path, *, load_assets: bool = True, parse_chapters: bool = True) -
                     if blk["kind"] == "heading" and blk.get("text"):
                         heading_title = blk["text"][:100]
                         break
-                ch_title = heading_title or (ex.title or "").strip() or f"Chapter {idx + 1}"
+                head_title = " ".join(_XML_CTRL_RE.sub("", ex.title or "").split())
+                ch_title = heading_title or head_title or f"Chapter {idx + 1}"
                 ch_words = sum(len((b.get("text") or "").split()) for b in ex.blocks)
                 total_words += ch_words
                 chapters.append({

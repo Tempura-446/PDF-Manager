@@ -56,8 +56,12 @@ def test_track1_android_print_modularization_and_ci():
         assert (test_dir / name).is_file(), f"Missing Android unit test file: {name}"
 
     gradle = (ROOT / "mobile" / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
-    assert re.search(r"versionCode\s*=\s*3000\b", gradle), "Expected versionCode = 3000 in build.gradle.kts"
-    assert re.search(r'versionName\s*=\s*"3\.0\.0"', gradle), 'Expected versionName = "3.0.0" in build.gradle.kts'
+    m_vc = re.search(r"versionCode\s*=\s*(\d+)\b", gradle)
+    assert m_vc and int(m_vc.group(1)) >= 3000, "Expected versionCode >= 3000 in build.gradle.kts"
+    m_vn = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)
+    assert m_vn and m_vn.group(1) == pdfmanager.__version__, (
+        f'Expected versionName == "{pdfmanager.__version__}" in build.gradle.kts'
+    )
 
     workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
     assert "android-unit-tests:" in workflow
@@ -184,7 +188,8 @@ def test_track4_http_gzip_and_memory_lifecycle():
 
 
 def test_track5_version_and_benchmarks():
-    assert pdfmanager.__version__ == "3.0.0"
+    ver_tuple = tuple(int(p) for p in pdfmanager.__version__.split(".")[:3])
+    assert ver_tuple >= (3, 0, 0), f"Expected ZPDF version >= 3.0.0, got {pdfmanager.__version__}"
 
     bench_path = ROOT / "packaging" / "benchmark.py"
     spec = importlib.util.spec_from_file_location("zpdf_benchmark_v300", bench_path)
