@@ -25,7 +25,7 @@ from pdfmanager import core, viewports
 
 COLUMNS = ["Sheet", "Kind", "Group", "Name", "Quantity", "Unit", "Perimeter", "Perimeter unit",
            "Measured", "Scale", "Colour", "By", "When"]
-KINDS = ("Length", "Area", "Count", "Angle")
+KINDS = ("Length", "Area", "Circle", "Count", "Angle")
 DIMENSIONS = {"/LineDimension": "Length", "/PolyLineDimension": "Length", "/PolygonDimension": "Area"}
 SHAPES = {"/Line": "Length", "/PolyLine": "Length", "/Polygon": "Area"}
 _COUNT = re.compile(r"^(.*) \((\d+) of (\d+)\)$", re.S)
@@ -181,11 +181,30 @@ def read(path, password=None):
             if subtype == "/Circle" and zpdf and not drawn and _COUNT.match(words):   # one mark of a count
                 text, _, total = _COUNT.match(words).groups()
                 group, name = _names(annot, True)
+                sc_label = _scale_words(_scale(annot.get("/Measure")))
                 entry = counts.setdefault(text, {**base, "kind": "Count", "group": group, "name": name, "quantity": 0,
-                                                 "unit": "items", "measured": f"{total} items", "scale": ""})
+                                                 "unit": "items", "measured": f"{total} items", "scale": sc_label})
+                if sc_label and not entry["scale"]:
+                    entry["scale"] = sc_label
                 entry["quantity"] += 1
                 continue
             intent, measure = annot.get("/IT"), annot.get("/Measure")
+            if subtype == "/Circle" and zpdf and annot.get("/ZPDFShape") == "circle":
+                points = _pairs(_nums(annot.get("/ZPDFPoints")))
+                if len(points) >= 2:
+                    scale = _scale(measure)
+                    if scale is None:
+                        scale = _viewport_at(stored.get(number, []), points[0])
+                    group, name = _names(annot, True)
+                    item = {**base, "kind": "Circle", "group": group, "name": name, "measured": words,
+                            "scale": _scale_words(scale), "quantity": None, "unit": ""}
+                    if scale:
+                        r = math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1])
+                        item.update(quantity=math.pi * r * r * scale["per"] ** 2 * scale["area"],
+                                    unit=scale["area_unit"],
+                                    perimeter=2 * math.pi * r * scale["dist"], perimeter_unit=scale["dist_unit"])
+                    items.append(item)
+                continue
             if subtype not in SHAPES:
                 continue
             points = _pairs(_nums(annot.get("/L") if subtype == "/Line" else annot.get("/Vertices")))
@@ -196,10 +215,7 @@ def read(path, password=None):
                 continue
             scale = _scale(measure)
             if scale is None:
-                x, y = points[0]
-                view = next((v for v in stored.get(number, [])
-                             if v["bbox"][0] <= x <= v["bbox"][2] and v["bbox"][1] <= y <= v["bbox"][3]), None)
-                scale = _from_viewport(view) if view else None
+                scale = _viewport_at(stored.get(number, []), points[0])
             kind = DIMENSIONS.get(intent) or SHAPES[subtype]
             group, name = _names(annot, zpdf)
             item = {**base, "kind": kind, "group": group, "name": name, "measured": words, "scale": _scale_words(scale),
@@ -226,10 +242,23 @@ def read(path, password=None):
     return items
 
 
+def _viewport_at(vps, point):
+    """Smallest enclosing stored viewport at ``point``, or None."""
+    x, y = point
+    matches = [v for v in vps
+               if min(v["bbox"][0], v["bbox"][2]) <= x <= max(v["bbox"][0], v["bbox"][2])
+               and min(v["bbox"][1], v["bbox"][3]) <= y <= max(v["bbox"][1], v["bbox"][3])]
+    if not matches:
+        return None
+    best = min(matches, key=lambda v: abs((v["bbox"][2] - v["bbox"][0]) * (v["bbox"][3] - v["bbox"][1])))
+    return _from_viewport(best)
+
+
 def from_reader(rows):
     """Measurements still only in the reader, as the page sends them
     ([{sheet, kind, group, name, quantity, unit, perimeter, perimeter_unit,
-    measured, scale, colour}]), checked and made like read()'s."""
+    measured, scale, colour, depth, volume, volume_unit, unit_price, cost}]),
+    checked and made like read()'s."""
     items = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
@@ -243,12 +272,20 @@ def from_reader(rows):
             return value if math.isfinite(value) else None
 
         kind = row.get("kind") if row.get("kind") in KINDS else "Length"
-        items.append({"page": int(number("page") or 0), "sheet": _str(row.get("sheet"))[:40], "kind": kind,
-                      "group": _str(row.get("group"))[:60], "name": _str(row.get("name"))[:80],
-                      "quantity": number("quantity"), "unit": _str(row.get("unit"))[:12],
-                      "perimeter": number("perimeter"), "perimeter_unit": _str(row.get("perimeter_unit"))[:12],
-                      "measured": _str(row.get("measured"))[:120], "scale": _str(row.get("scale"))[:80],
-                      "colour": _str(row.get("colour"))[:9], "by": _str(row.get("by"))[:80], "when": ""})
+        item = {"page": int(number("page") or 0), "sheet": _str(row.get("sheet"))[:40], "kind": kind,
+                "group": _str(row.get("group"))[:60], "name": _str(row.get("name"))[:80],
+                "quantity": number("quantity"), "unit": _str(row.get("unit"))[:12],
+                "perimeter": number("perimeter"), "perimeter_unit": _str(row.get("perimeter_unit"))[:12],
+                "measured": _str(row.get("measured"))[:120], "scale": _str(row.get("scale"))[:80],
+                "colour": _str(row.get("colour"))[:9], "by": _str(row.get("by"))[:80], "when": ""}
+        if number("volume") is not None:
+            item["depth"] = number("depth")
+            item["volume"] = number("volume")
+            item["volume_unit"] = _str(row.get("volume_unit"))[:12]
+        if number("cost") is not None:
+            item["unit_price"] = number("unit_price")
+            item["cost"] = number("cost")
+        items.append(item)
     return items
 
 
@@ -264,6 +301,11 @@ def totals(items):
                                        "quantity": 0.0, "items": 0})
         entry["quantity"] += item["quantity"]
         entry["items"] += 1
+        if item.get("volume") is not None:
+            entry["volume"] = entry.get("volume", 0.0) + item["volume"]
+            entry["volume_unit"] = entry.get("volume_unit") or item.get("volume_unit", "")
+        if item.get("cost") is not None:
+            entry["cost"] = entry.get("cost", 0.0) + item["cost"]
     return list(found.values())
 
 
@@ -281,14 +323,55 @@ def _round(value, kind):
     return int(value) if kind == "Count" else round(value, 2 if kind == "Angle" else 4)
 
 
-def _row(item):
-    return [item["sheet"], item["kind"], item["group"], item["name"], _round(item["quantity"], item["kind"]), item["unit"],
-            _round(item["perimeter"], "Length"), item["perimeter_unit"], item["measured"], item["scale"], item["colour"],
-            item["by"], item["when"]]
+def _extra_flags(found):
+    has_vol = any(i.get("volume") is not None for i in found["items"])
+    has_cost = any(i.get("cost") is not None for i in found["items"])
+    return has_vol, has_cost
 
 
-def _total_rows(found):
-    return [[t["group"] or "(no group)", t["kind"], _round(t["quantity"], t["kind"]), t["unit"], t["items"]] for t in found]
+def _columns(has_vol, has_cost):
+    cols = list(COLUMNS)
+    if has_vol:
+        cols += ["Depth", "Volume", "Volume unit"]
+    if has_cost:
+        cols += ["Unit price", "Cost"]
+    return cols
+
+
+def _total_columns(has_vol, has_cost):
+    cols = list(TOTAL_COLUMNS)
+    if has_vol:
+        cols += ["Volume", "Volume unit"]
+    if has_cost:
+        cols += ["Cost"]
+    return cols
+
+
+def _row(item, has_vol=False, has_cost=False):
+    row = [item["sheet"], item["kind"], item["group"], item["name"], _round(item["quantity"], item["kind"]), item["unit"],
+           _round(item["perimeter"], "Length"), item["perimeter_unit"], item["measured"], item["scale"], item["colour"],
+           item["by"], item["when"]]
+    if has_vol:
+        row += [_round(item.get("depth"), "Length"), _round(item.get("volume"), "Area"), item.get("volume_unit", "")]
+    if has_cost:
+        up = item.get("unit_price")
+        cost = item.get("cost")
+        row += [round(up, 2) if up is not None else None, round(cost, 2) if cost is not None else None]
+    return row
+
+
+def _total_rows(found, has_vol=False, has_cost=False):
+    rows = []
+    for t in found:
+        row = [t["group"] or "(no group)", t["kind"], _round(t["quantity"], t["kind"]), t["unit"], t["items"]]
+        if has_vol:
+            vol = t.get("volume")
+            row += [round(vol, 3) if vol is not None else None, t.get("volume_unit", "")]
+        if has_cost:
+            cost = t.get("cost")
+            row += [round(cost, 2) if cost is not None else None]
+        rows.append(row)
+    return rows
 
 
 TOTAL_COLUMNS = ["Group", "Kind", "Total", "Unit", "Measurements"]
@@ -303,17 +386,19 @@ def _safe(value):
 def write_csv(found, output):
     """The schedule as one CSV file: the items, an empty line, the totals."""
     output = Path(output)
+    has_vol, has_cost = _extra_flags(found)
     with open(output, "w", newline="", encoding="utf-8-sig") as fh:  # (the BOM: Excel reads it as UTF-8)
         out = csv.writer(fh)
-        out.writerow(COLUMNS)
+        out.writerow(_columns(has_vol, has_cost))
         for item in found["items"]:
-            out.writerow(["" if v is None else v if isinstance(v, (int, float)) else _safe(v) for v in _row(item)])
+            out.writerow(["" if v is None else v if isinstance(v, (int, float)) else _safe(v)
+                          for v in _row(item, has_vol, has_cost)])
         if found["totals"]:
             out.writerow([])
             out.writerow(["Totals"])
-            out.writerow(TOTAL_COLUMNS)
-            for row in _total_rows(found["totals"]):
-                out.writerow([v if isinstance(v, (int, float)) else _safe(v) for v in row])
+            out.writerow(_total_columns(has_vol, has_cost))
+            for row in _total_rows(found["totals"], has_vol, has_cost):
+                out.writerow(["" if v is None else v if isinstance(v, (int, float)) else _safe(v) for v in row])
     return output
 
 
@@ -345,11 +430,13 @@ def write_xlsx(found, output, title=""):
             sheet.column_dimensions[get_column_letter(i)].width = width + 2
         sheet.freeze_panes = "A2"
 
+    has_vol, has_cost = _extra_flags(found)
     book = Workbook()
     items = book.active
     items.title = "Quantities"
-    fill(items, COLUMNS, [_row(i) for i in found["items"]])
-    fill(book.create_sheet("Totals"), TOTAL_COLUMNS, _total_rows(found["totals"]))
+    fill(items, _columns(has_vol, has_cost), [_row(i, has_vol, has_cost) for i in found["items"]])
+    fill(book.create_sheet("Totals"), _total_columns(has_vol, has_cost),
+         _total_rows(found["totals"], has_vol, has_cost))
     if title:
         book.properties.title = title
     output = Path(output)

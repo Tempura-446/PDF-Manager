@@ -50,7 +50,13 @@ PAPERS = {
     "A0": (2383.9370, 3370.3937),
     "Letter": (612.0, 792.0),
     "Tabloid": (792.0, 1224.0),
+    "ANSI C": (1224.0, 1584.0),
+    "ANSI D": (1584.0, 2448.0),
+    "Arch A": (648.0, 864.0),
+    "Arch B": (864.0, 1296.0),
+    "Arch C": (1296.0, 1728.0),
     "Arch D": (1728.0, 2592.0),
+    "Arch E": (2592.0, 3456.0),
 }
 
 # DXF $INSUNITS codes ↔ unit names and metres per unit.
@@ -94,8 +100,24 @@ def _cmyk_to_rgb(c: float, m: float, y: float, k: float) -> tuple[float, float, 
     return ((1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k))
 
 
+def _parse_fraction(text: str) -> float | None:
+    t = re.sub(r"\s*-\s*(?=\d+/)", " ", text.strip())
+    m = re.match(r"^(\d+)\s+(\d+)/(\d+)$", t)
+    if m and int(m.group(3)):
+        return int(m.group(1)) + int(m.group(2)) / int(m.group(3))
+    m = re.match(r"^(\d+)/(\d+)$", t)
+    if m and int(m.group(2)):
+        return int(m.group(1)) / int(m.group(2))
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
 def _parse_scale(scale) -> dict | None:
-    """Normalise a scale specification into ``{"ratio": float, "units": str}`` or None."""
+    """Normalise a scale specification into ``{"ratio": float, "units": str}`` or None.
+    Supports metric ratios (``1:100``), architectural scales (``1/4" = 1'-0"``,
+    ``1 1/2" = 1'``), engineering scales (``1" = 20'``), plain ratios, or ``fit``."""
     if not scale:
         return None
     if isinstance(scale, dict) and scale.get("ratio") is not None:
@@ -106,9 +128,22 @@ def _parse_scale(scale) -> dict | None:
         if units not in _PT_PER_UNIT:
             units = "m"
         return {"ratio": ratio, "units": units}
-    text = str(scale).strip().lower()
+    text = str(scale).strip().lower().replace("’", "'").replace("′", "'").replace("”", '"').replace("″", '"').replace("''", '"')
     if not text or text == "fit":
         return None
+    # Architectural: 1/4" = 1'-0", 1 1/2" = 1', 1/8 in = 1 ft
+    m = re.match(r'^(\d+(?:\s*-?\s*\d+/\d+|/\d+|\.\d+)?)\s*(?:"|in(?:ch(?:es)?)?\.?)\s*=\s*1\s*(?:\'|f(?:ee)?t\.?)(?:\s*-?\s*0\s*(?:"|in\.?)?)?$', text)
+    if m:
+        paper_in = _parse_fraction(m.group(1))
+        if paper_in and 0 < paper_in <= 12:
+            return {"ratio": 12.0 / paper_in, "units": "ft"}
+    # Engineering: 1" = 20', 1 in = 50 ft
+    m = re.match(r'^1\s*(?:"|in(?:ch(?:es)?)?\.?)\s*=\s*(\d+(?:\.\d+)?)\s*(?:\'|f(?:ee)?t\.?)$', text)
+    if m:
+        feet = float(m.group(1))
+        if feet > 0:
+            return {"ratio": 12.0 * feet, "units": "ft"}
+    # Metric ratio: 1:100
     m = re.match(r"^1\s*:\s*([0-9]+(?:\.[0-9]+)?)$", text)
     if m:
         ratio = float(m.group(1))
@@ -121,7 +156,7 @@ def _parse_scale(scale) -> dict | None:
             return {"ratio": val, "units": "m"}
     except ValueError:
         pass
-    raise core.PdfManagerError(f"Unsupported scale {scale!r} (use e.g. '1:100' or 'fit').")
+    raise core.PdfManagerError(f"Unsupported scale {scale!r} (use e.g. '1:100', '1/4\" = 1\\'-0\"', '1\" = 20\\'', or 'fit').")
 
 
 # ---- Matrix math (2D affine [a, b, c, d, e, f]) ----------------------------

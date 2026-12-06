@@ -240,6 +240,12 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       ...SHAPES.map(([v, label]) => el("option", { value: v }, label)),
       el("optgroup", { label: "For drawings" }, ...DRAWING_SHAPES.map(([v, label]) => el("option", { value: v }, label))));
     this.shapeSelect.value = store.get("pdfm-shape", "rect");
+    this.dashSelect = el("select", { class: "rd-zoom", "aria-label": "Line style", title: "Stroke style: solid, dashed or dotted", hidden: true },
+      el("option", { value: "solid" }, "Solid"), el("option", { value: "dashed" }, "Dashed"), el("option", { value: "dotted" }, "Dotted"));
+    this.dashSelect.value = store.get("pdfm-shape-dash", "solid");
+    this.fillSelect = el("select", { class: "rd-zoom", "aria-label": "Shape fill", title: "Interior fill opacity for closed shapes", hidden: true },
+      el("option", { value: "0" }, "No fill"), el("option", { value: "0.15" }, "Light fill"), el("option", { value: "0.35" }, "Medium fill"));
+    this.fillSelect.value = String(store.get("pdfm-shape-fill", "0"));
     tip("EDITTEXT", "Change words on the page: click a line of text (E)");
     this.signBtn = el("button", { class: "rd-btn rd-tool", type: "button", title: "Add your signature (S)", html: svg("sign") + "<span>Sign</span>" });
     this.certSignBtn = el("button", { class: "rd-btn rd-tool compact", type: "button", "data-mode": "CERTSIGN", "aria-pressed": "false",
@@ -274,6 +280,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       ...["NONE", "HIGHLIGHT", "NOTE", "FREETEXT", "INK"].map(byMode), this.signBtn, this.moreToolsBtn,
       el("span", { class: "rd-sep" }),
       el("div", { class: "rd-swatches", role: "group", "aria-label": "Colour" }, ...this.swatches), this.shapeSelect, this.stampSelect, this.stampDatedLabel, this.sizeSelect,
+      this.dashSelect, this.fillSelect,
       this.redactHow, this.redactApplyBtn,
       el("span", { class: "rd-sep" }), this.undoBtn, this.redoBtn, this.deleteBtn,
       el("span", { style: "flex:1" }), this.annotSaveBtn, this.annotCloseBtn);
@@ -703,6 +710,15 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     });
     for (const sw of this.swatches) sw.addEventListener("click", () => this._setColor(+sw.dataset.index));
     this.sizeSelect.addEventListener("change", () => this._setSize(+this.sizeSelect.value));
+    this.dashSelect.addEventListener("change", () => {
+      store.set("pdfm-shape-dash", this.dashSelect.value);
+      this._markRestyle({ dash: this.dashSelect.value });
+    });
+    this.fillSelect.addEventListener("change", () => {
+      const v = +this.fillSelect.value || 0;
+      store.set("pdfm-shape-fill", String(v));
+      this._markRestyle({ fill_opacity: v });
+    });
     this.undoBtn.addEventListener("click", () => this._undo());
     this.redoBtn.addEventListener("click", () => this._undo(true));
     this.deleteBtn.addEventListener("click", () => { if (!this._markDelete()) this.uiManager?.delete(); });

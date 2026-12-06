@@ -241,7 +241,10 @@ def _build(writer, page, page_ref, change, author, kind):
         x0, y0, x1, y1 = _rect(change.get("rect") or ())
         if x1 - x0 < 1 or y1 - y0 < 1:
             raise core.PdfManagerError("draw the shape bigger")
+        dash_arr, dash_name = _dash_spec(change, width)
+        fill_op = _fill_opacity(change)
         border = DictionaryObject({NameObject("/W"): FloatObject(width), NameObject("/S"): NameObject("/S")})
+        _apply_border_dash(border, dash_arr)
         if kind == "cloud":
             bump = max(10.0, width * 6)
             pad = bump / 2 * 4 / 3 * 0.75 + width  # how far the bumps reach out
@@ -259,7 +262,19 @@ def _build(writer, page, page_ref, change, author, kind):
             path = (f"{_fmt(x0)} {_fmt(y0)} {_fmt(x1 - x0)} {_fmt(y1 - y0)} re" if kind == "rect"
                     else _ellipse_path(x0, y0, x1, y1))
         annot[NameObject("/BS")] = border
-        annot[NameObject("/AP")] = _appearance(writer, rect, f"{_rgb(color)} {_fmt(width)} w 1 j {path} S")
+        if dash_name != "solid":
+            annot[NameObject("/ZPDFDash")] = TextStringObject(dash_name)
+        resources = None
+        fill_cmd = ""
+        if fill_op > 0:
+            annot[NameObject("/IC")] = ArrayObject(FloatObject(c) for c in color)
+            annot[NameObject("/ZPDFFillOpacity")] = FloatObject(fill_op)
+            resources = DictionaryObject({NameObject("/ExtGState"): DictionaryObject({
+                NameObject("/G0"): DictionaryObject({NameObject("/Type"): NameObject("/ExtGState"),
+                                                     NameObject("/ca"): FloatObject(fill_op)})})})
+            fill_cmd = f"q /G0 gs {_rgb(color, False)} {path} f Q "
+        annot[NameObject("/AP")] = _appearance(
+            writer, rect, f"{fill_cmd}{_rgb(color)} {_fmt(width)} w 1 j {_dash_cmd(dash_arr)}{path} S", resources)
         added = [writer._add_object(annot)]
     else:  # line, arrow
         try:
@@ -269,27 +284,65 @@ def _build(writer, page, page_ref, change, author, kind):
         length = math.hypot(bx - ax, by - ay)
         if length < 1:
             raise core.PdfManagerError("draw the line longer")
+        dash_arr, dash_name = _dash_spec(change, width)
         head = max(9.0, width * 4) if kind == "arrow" else 0
         pad = head + width
         rect = [min(ax, bx) - pad, min(ay, by) - pad, max(ax, bx) + pad, max(ay, by) + pad]
         annot = _base(writer, page_ref, "/Line", rect, color, author, text)
         annot[NameObject("/L")] = ArrayObject(FloatObject(v) for v in [ax, ay, bx, by])
-        annot[NameObject("/BS")] = DictionaryObject({NameObject("/W"): FloatObject(width)})
-        content = f"{_rgb(color)} {_fmt(width)} w 1 J "
+        border = DictionaryObject({NameObject("/W"): FloatObject(width)})
+        _apply_border_dash(border, dash_arr)
+        annot[NameObject("/BS")] = border
+        if dash_name != "solid":
+            annot[NameObject("/ZPDFDash")] = TextStringObject(dash_name)
+        content = f"q {_rgb(color)} {_fmt(width)} w 1 J {_dash_cmd(dash_arr)}"
         if kind == "arrow":
             annot[NameObject("/LE")] = ArrayObject([NameObject("/None"), NameObject("/ClosedArrow")])
             annot[NameObject("/IC")] = ArrayObject(FloatObject(c) for c in color)
             ux, uy = (bx - ax) / length, (by - ay) / length
             baseX, baseY = bx - ux * head, by - uy * head  # the shaft ends where the head begins
             wing = head * 0.45
-            content += (f"{_fmt(ax)} {_fmt(ay)} m {_fmt(baseX)} {_fmt(baseY)} l S {_rgb(color, False)} "
+            content += (f"{_fmt(ax)} {_fmt(ay)} m {_fmt(baseX)} {_fmt(baseY)} l S Q {_rgb(color, False)} "
                         f"{_fmt(bx)} {_fmt(by)} m {_fmt(baseX - uy * wing)} {_fmt(baseY + ux * wing)} l "
                         f"{_fmt(baseX + uy * wing)} {_fmt(baseY - ux * wing)} l h f")
         else:
-            content += f"{_fmt(ax)} {_fmt(ay)} m {_fmt(bx)} {_fmt(by)} l S"
+            content += f"{_fmt(ax)} {_fmt(ay)} m {_fmt(bx)} {_fmt(by)} l S Q"
         annot[NameObject("/AP")] = _appearance(writer, rect, content)
         added = [writer._add_object(annot)]
     return added
+
+
+def _dash_spec(change, width):
+    """Dash pattern array and canonical name for optional ``dash`` style."""
+    name = str(change.get("dash") or "solid").strip().lower()
+    if name == "dashed":
+        return [max(4.0, width * 3.0), max(3.0, width * 2.0)], "dashed"
+    if name == "dotted":
+        return [max(1.0, width), max(2.5, width * 2.0)], "dotted"
+    return None, "solid"
+
+
+def _apply_border_dash(border, dash_arr):
+    if dash_arr:
+        border[NameObject("/S")] = NameObject("/D")
+        border[NameObject("/D")] = ArrayObject(FloatObject(v) for v in dash_arr)
+
+
+def _dash_cmd(dash_arr):
+    return f"[{' '.join(_fmt(v) for v in dash_arr)}] 0 d " if dash_arr else ""
+
+
+def _fill_opacity(change):
+    raw = change.get("fill_opacity")
+    if raw is None or raw == "":
+        return 0.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(val) or val <= 0:
+        return 0.0
+    return min(1.0, val)
 
 
 # ---- rubber stamps ----------------------------------------------------------------
@@ -481,13 +534,30 @@ def _drawing_markup(writer, page, page_ref, change, author):
 
     if kind == "polycloud":
         pts = _points(change, 3, "a cloud needs at least three points")
+        dash_arr, dash_name = _dash_spec(change, width)
+        fill_op = _fill_opacity(change)
         bump = max(10.0, width * 6)
         rect = bounds(pts, bump / 2 * 4 / 3 * 0.75 + width)
         annot = _base(writer, page_ref, "/Polygon", rect, color, author, text)
         annot[NameObject("/Vertices")] = floats(v for p in pts for v in p)
         annot[NameObject("/BE")] = DictionaryObject({NameObject("/S"): NameObject("/C"), NameObject("/I"): NumberObject(1)})
-        annot[NameObject("/BS")] = DictionaryObject({NameObject("/W"): FloatObject(width), NameObject("/S"): NameObject("/S")})
-        annot[NameObject("/AP")] = _appearance(writer, rect, f"{_rgb(color)} {f(width)} w 1 j {_polygon_cloud(pts, bump)} S")
+        border = DictionaryObject({NameObject("/W"): FloatObject(width), NameObject("/S"): NameObject("/S")})
+        _apply_border_dash(border, dash_arr)
+        annot[NameObject("/BS")] = border
+        if dash_name != "solid":
+            annot[NameObject("/ZPDFDash")] = TextStringObject(dash_name)
+        cloud_p = _polygon_cloud(pts, bump)
+        resources = None
+        fill_cmd = ""
+        if fill_op > 0:
+            annot[NameObject("/IC")] = floats(color)
+            annot[NameObject("/ZPDFFillOpacity")] = FloatObject(fill_op)
+            resources = DictionaryObject({NameObject("/ExtGState"): DictionaryObject({
+                NameObject("/G0"): DictionaryObject({NameObject("/Type"): NameObject("/ExtGState"),
+                                                     NameObject("/ca"): FloatObject(fill_op)})})})
+            fill_cmd = f"q /G0 gs {_rgb(color, False)} {cloud_p} f Q "
+        annot[NameObject("/AP")] = _appearance(
+            writer, rect, f"{fill_cmd}{_rgb(color)} {f(width)} w 1 j {_dash_cmd(dash_arr)}{cloud_p} S", resources)
         return annot
 
     if kind == "polyline":
@@ -495,6 +565,7 @@ def _drawing_markup(writer, page, page_ref, change, author):
         arrow = str(change.get("arrow") or "none").lower()
         if arrow not in ("none", "end", "both"):
             raise core.PdfManagerError("an arrow is none, end or both")
+        dash_arr, dash_name = _dash_spec(change, width)
         head = max(9.0, width * 4)
         shaft, heads = list(pts), []
         if arrow in ("end", "both"):
@@ -506,8 +577,12 @@ def _drawing_markup(writer, page, page_ref, change, author):
         rect = bounds(pts, (head if heads else 0) + width)
         annot = _base(writer, page_ref, "/PolyLine", rect, color, author, text)
         annot[NameObject("/Vertices")] = floats(v for p in pts for v in p)
-        annot[NameObject("/BS")] = DictionaryObject({NameObject("/W"): FloatObject(width)})
-        content = f"{_rgb(color)} {f(width)} w 1 J 1 j {path(shaft)} S"
+        border = DictionaryObject({NameObject("/W"): FloatObject(width)})
+        _apply_border_dash(border, dash_arr)
+        annot[NameObject("/BS")] = border
+        if dash_name != "solid":
+            annot[NameObject("/ZPDFDash")] = TextStringObject(dash_name)
+        content = f"q {_rgb(color)} {f(width)} w 1 J 1 j {_dash_cmd(dash_arr)}{path(shaft)} S Q"
         if heads:
             annot[NameObject("/LE")] = ArrayObject([NameObject("/ClosedArrow" if arrow == "both" else "/None"),
                                                     NameObject("/ClosedArrow")])
@@ -615,7 +690,7 @@ def _drawing_markup(writer, page, page_ref, change, author):
 # ---- measurements (the reader's Scale bar), as measurement annotations ----------
 
 LABEL_SIZE = 9  # points
-MEASURE_SHAPES = {"distance": "/Line", "path": "/PolyLine", "area": "/Polygon", "angle": "/PolyLine", "count": "/Circle"}
+MEASURE_SHAPES = {"distance": "/Line", "path": "/PolyLine", "area": "/Polygon", "circle": "/Circle", "angle": "/PolyLine", "count": "/Circle"}
 
 
 def _point(value):
@@ -707,14 +782,14 @@ def _measure(writer, page_ref, change, author):
     f, width = _fmt, 1.5
     lines = [name, value] if name else [value]
 
-    def build(subtype, content, boxes, extra_keys, text=contents):
+    def build(subtype, content, boxes, extra_keys, text=contents, keep_measure=False):
         xs = [b[0] for b in boxes] + [b[2] for b in boxes]
         ys = [b[1] for b in boxes] + [b[3] for b in boxes]
         rect = [min(xs) - 2, min(ys) - 2, max(xs) + 2, max(ys) + 2]
         annot = _base(writer, page_ref, subtype, rect, color, author, text)
         annot.update(extra_keys)
         annot[NameObject("/BS")] = DictionaryObject({NameObject("/W"): FloatObject(width)})
-        if measure is not None and subtype != "/Circle":
+        if measure is not None and (subtype != "/Circle" or keep_measure):
             annot[NameObject("/Measure")] = measure
         if group:
             annot[NameObject("/Subj")] = TextStringObject(group)
@@ -741,8 +816,24 @@ def _measure(writer, page_ref, change, author):
                 content += " " + text
                 boxes.append(box)
             refs.append(build("/Circle", content, boxes, {NameObject("/IC"): ArrayObject(FloatObject(c) for c in color)},
-                              text=f"{contents} ({i + 1} of {len(pts)})"))
+                              text=f"{contents} ({i + 1} of {len(pts)})", keep_measure=(i == 0)))
         return refs
+    if shape == "circle":
+        (cx, cy), (ex, ey) = pts[0], pts[1]
+        r = math.hypot(ex - cx, ey - cy)
+        if r < 0.5:
+            raise core.PdfManagerError("a circle measurement needs a positive radius")
+        circ = _ellipse_path(cx - r, cy - r, cx + r, cy + r)
+        text, box = _label(cx, cy + min(r + 12, r * 0.45 + 12), lines + ([extra] if extra else []), color)
+        content = (f"q /G0 gs {_rgb(color, False)} {circ} f Q "
+                   f"{_rgb(color)} {f(width)} w 1 J {circ} S {f(cx)} {f(cy)} m {f(ex)} {f(ey)} l S {text}")
+        fonts[NameObject("/ExtGState")] = DictionaryObject({NameObject("/G0"): DictionaryObject({
+            NameObject("/Type"): NameObject("/ExtGState"), NameObject("/ca"): FloatObject(0.15)})})
+        keys = {
+            NameObject("/ZPDFShape"): TextStringObject("circle"),
+            NameObject("/ZPDFPoints"): vertices(pts[:2]),
+        }
+        return [build("/Circle", content, [[cx - r, cy - r, cx + r, cy + r], box], keys, keep_measure=True)]
     if shape == "angle":
         a, vertex, b = pts[:3]
         a1, a2 = math.atan2(a[1] - vertex[1], a[0] - vertex[0]), math.atan2(b[1] - vertex[1], b[0] - vertex[0])
@@ -860,9 +951,25 @@ def describe(annot):
     text = str(annot.get("/Contents", ""))
     rect = [float(v) for v in annot.get("/Rect", [0, 0, 0, 0])]
     style = annot.get("/BS")
-    width = float(style.get_object().get("/W", 1.5)) if style is not None else 1.5
+    style_obj = style.get_object() if style is not None else None
+    width = float(style_obj.get("/W", 1.5)) if style_obj is not None else 1.5
     out = {"color": _hex(annot), "width": width, "text": text, "name": str(annot["/NM"])}
+    dash = str(annot.get("/ZPDFDash") or "").strip().lower()
+    if not dash and style_obj is not None and style_obj.get("/S") == "/D":
+        d_arr = style_obj.get("/D")
+        dash = "dotted" if d_arr and len(d_arr) >= 1 and float(d_arr[0]) <= width * 1.5 else "dashed"
+    if dash in ("dashed", "dotted"):
+        out["dash"] = dash
+    if "/ZPDFFillOpacity" in annot:
+        try:
+            fo = float(annot["/ZPDFFillOpacity"])
+            if fo > 0:
+                out["fill_opacity"] = fo
+        except (TypeError, ValueError):
+            pass
     if subtype in ("/Square", "/Circle"):
+        if annot.get("/ZPDFShape") == "circle":
+            return None  # a circle measurement put in the PDF
         if unmarked and subtype == "/Circle" and re.search(r"\(\d+ of \d+\)$", text):
             return None  # one mark of a count (a measurement)
         inset = [float(v) for v in annot.get("/RD", [width / 2] * 4)]
@@ -977,7 +1084,7 @@ def change_markup(writer, page, ref, change, author):
         kind = shape["kind"] = "polycloud"   # a box-shaped cloud given corners of its own
     if kind == "cloud":
         shape.pop("points", None)
-    for key in ("rect", "points", "tip", "at", "color", "width", "text", "value", "arrow", "scale"):
+    for key in ("rect", "points", "tip", "at", "color", "width", "text", "value", "arrow", "scale", "dash", "fill_opacity"):
         if key in change and change[key] is not None:
             shape[key] = change[key]
     if kind == "dimension" and "points" in change and "value" not in change:

@@ -211,15 +211,48 @@ export const MarkupEditing = (Base) => class extends Base {
     // (Counted here: a pointerdown doesn't say it's the second of two.)
     const last = this.markPress;
     this.markPress = { t: e.timeStamp, x: e.clientX, y: e.clientY };
-    if (sel && sel.page === at.n && sel.shape.kind === "callout" && last && e.timeStamp - last.t < TWICE
-        && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 6 && distanceTo(sel.shape, at.pt) * scale <= NEAR) {
+    const dbl = !!(last && e.timeStamp - last.t < TWICE && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 6);
+    if (sel && sel.page === at.n && sel.shape.kind === "callout" && dbl && distanceTo(sel.shape, at.pt) * scale <= NEAR) {
       this.markPress = null;
       this._markEditText();
       return true;
     }
     if (sel && sel.page === at.n) {
       const grip = handlesOf(sel.shape).find((h) => dist(h.pt, at.pt) * scale <= GRIP);
-      if (grip) { this.#focusPage(); this.#beginDrag(e, at, grip.key); return true; }
+      if (grip) {
+        // Alt+Click on a polyline/polycloud vertex removes it when enough vertices remain.
+        if (e.altKey && (sel.shape.kind === "polyline" || sel.shape.kind === "polycloud") && grip.key.startsWith("point")) {
+          const idx = +grip.key.slice(5);
+          const minPts = sel.shape.kind === "polycloud" ? 3 : 2;
+          if (sel.shape.points.length > minPts && idx >= 0 && idx < sel.shape.points.length) {
+            const pts = sel.shape.points.filter((_, i) => i !== idx);
+            this.#focusPage();
+            this._markChange({ points: pts });
+            return true;
+          }
+        }
+        this.#focusPage();
+        this.#beginDrag(e, at, grip.key);
+        return true;
+      }
+      // Shift+Click or double-click on an edge of a selected polyline/polycloud inserts a vertex.
+      if ((e.shiftKey || dbl) && (sel.shape.kind === "polyline" || sel.shape.kind === "polycloud")) {
+        const pts = sel.shape.points, closed = sel.shape.kind === "polycloud";
+        const edgeCount = closed ? pts.length : pts.length - 1;
+        let bestEdge = -1, bestDist = Infinity;
+        for (let i = 0; i < edgeCount; i++) {
+          const d = fromSegment(at.pt, pts[i], pts[(i + 1) % pts.length]) * scale;
+          if (d <= NEAR && d < bestDist) { bestDist = d; bestEdge = i; }
+        }
+        if (bestEdge >= 0) {
+          this.markPress = null;
+          const snapped = this._snapNear ? this._snapNear(at.n, at.pt, scale, { altKey: e.altKey }) : at.pt;
+          const nextPts = [...pts.slice(0, bestEdge + 1), snapped, ...pts.slice(bestEdge + 1)];
+          this.#focusPage();
+          this._markChange({ points: nextPts });
+          return true;
+        }
+      }
     }
     const hit = this.#markAt(at.n, at.pt, scale);
     this.markClick = null;
@@ -244,10 +277,35 @@ export const MarkupEditing = (Base) => class extends Base {
     if (!shape) { this._markLetGo(); return; }
     this.markSel = { page, index, shape, tab: this.activeTab, version: this.activeTab?.version || 0 };
     if (this.deleteBtn) this.deleteBtn.disabled = false;   // the bar's bin removes it too
-
+    this.#syncBarToShape(shape);
     this._markDraw(page);
     this._hint?.(shape.kind === "note" ? "Drag the note to move it. Delete removes it; Esc lets go."
-      : "Drag a handle to reshape it, or the markup to move it. Delete removes it; Esc lets go.", 5000);
+      : (shape.kind === "polyline" || shape.kind === "polycloud")
+        ? "Drag a handle to reshape (Shift: 45°, Alt: no snap); Shift/double-click edge to add vertex, Alt+click vertex to remove."
+        : "Drag a handle to reshape (Shift: lock, Alt: no snap), or drag to move. Delete removes; Esc lets go.", 5000);
+  }
+
+  /** Reflect the selected markup's colour, line width, dash, and fill in the annotate bar. */
+  #syncBarToShape(shape) {
+    if (shape.color && this.swatches?.length) {
+      const target = shape.color.toLowerCase();
+      const match = this.swatches.find((sw) => sw.style.getPropertyValue("--ink").trim().toLowerCase() === target);
+      if (match) for (const sw of this.swatches) sw.setAttribute("aria-pressed", String(sw === match));
+    }
+    if (shape.width && this.sizeSelect && !this.sizeSelect.hidden) {
+      const opts = [...this.sizeSelect.options].map((o) => +o.value).filter(Number.isFinite);
+      if (opts.length) {
+        const nearest = opts.reduce((a, b) => (Math.abs(b - shape.width) < Math.abs(a - shape.width) ? b : a), opts[0]);
+        this.sizeSelect.value = String(nearest);
+      }
+    }
+    if (this.dashSelect && !this.dashSelect.hidden) this.dashSelect.value = shape.dash || "solid";
+    if (this.fillSelect && !this.fillSelect.hidden) {
+      const fo = shape.fill_opacity || 0;
+      const opts = [...this.fillSelect.options].map((o) => +o.value);
+      const nearest = opts.reduce((a, b) => (Math.abs(b - fo) < Math.abs(a - fo) ? b : a), opts[0]);
+      this.fillSelect.value = String(nearest);
+    }
   }
 
   /** A press on the page took a markup: its keys go to the page from then on, not to
@@ -261,6 +319,7 @@ export const MarkupEditing = (Base) => class extends Base {
   _markLetGo() {
     const sel = this.markSel;
     this.markSel = this.markDrag = this.markWas = null;
+    this._setShapeAim?.(null);
     document.querySelector(".rd-markedit")?.remove();
     if (sel) {
       this._endHint?.();
@@ -293,8 +352,38 @@ export const MarkupEditing = (Base) => class extends Base {
     let pt = d.view.viewport.convertToPdfPoint(x, y);
     if (!d.moved && dist(pt, d.start) * d.view.viewport.scale < 3) return true;   // not a drag yet
     d.moved = true;
-    // A dimension's ends go onto the drawing's lines, as when it was drawn (Alt: exactly here).
-    if (d.key && d.shape.kind === "dimension" && !e.altKey) pt = this._snapNear(d.page, pt, d.view.viewport.scale);
+    if (d.key) {
+      let from = null, ortho = null;
+      if (d.key.startsWith("corner") && BOX_KINDS.has(d.shape.kind)) {
+        const opp = corners(d.shape.rect)[(+d.key.slice(6) + 2) % 4];
+        if (e.shiftKey) {
+          const dx = pt[0] - opp[0], dy = pt[1] - opp[1];
+          const side = Math.max(Math.abs(dx), Math.abs(dy));
+          pt = [opp[0] + Math.sign(dx || 1) * side, opp[1] + Math.sign(dy || 1) * side];
+        }
+      } else if (d.key.startsWith("point") && POINT_KINDS.has(d.shape.kind)) {
+        const idx = +d.key.slice(5), pts = d.shape.points;
+        from = pts[idx > 0 ? idx - 1 : (pts.length > 1 ? 1 : 0)];
+        if (e.shiftKey && from) {
+          ortho = Math.round(Math.atan2(pt[1] - from[1], pt[0] - from[0]) / (Math.PI / 4)) * (Math.PI / 4);
+          const len = Math.hypot(pt[0] - from[0], pt[1] - from[1]);
+          pt = [from[0] + len * Math.cos(ortho), from[1] + len * Math.sin(ortho)];
+        }
+      } else if (d.shape.kind === "callout") {
+        from = d.key === "tip" ? d.shape.at : d.shape.tip;
+        if (e.shiftKey && from) {
+          ortho = Math.round(Math.atan2(pt[1] - from[1], pt[0] - from[0]) / (Math.PI / 4)) * (Math.PI / 4);
+          const len = Math.hypot(pt[0] - from[0], pt[1] - from[1]);
+          pt = [from[0] + len * Math.cos(ortho), from[1] + len * Math.sin(ortho)];
+        }
+      }
+      if (!e.altKey && this._snapPoint && !(e.shiftKey && BOX_KINDS.has(d.shape.kind))) {
+        const hit = this._snapPoint(d.page, pt, d.view.viewport.scale, { from, ortho, altKey: e.altKey });
+        pt = hit.pdf;
+        const [sx, sy] = d.view.viewport.convertToViewportPoint(...pt);
+        this._setShapeAim?.(hit.snapped ? { page: d.page, x: sx, y: sy, raw: pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0 } : null);
+      } else this._setShapeAim?.(null);
+    }
     d.by = [pt[0] - d.start[0], pt[1] - d.start[1]];
     d.now = reshaped(d.shape, d.key, pt, d.by);
     // Drawn once a frame at most, however many moves the pointer reports in it.
@@ -319,6 +408,7 @@ export const MarkupEditing = (Base) => class extends Base {
     }
     if (!d || e.pointerId !== d.pointer) return false;
     this.markDrag = null;
+    this._setShapeAim?.(null);
     if (!d.moved || !d.now) return true;      // a click: selected, nothing changed
     const change = changeFor(d.now, d.key, d.by);
     if (d.shape.kind === "dimension" && change.points) {

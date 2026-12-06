@@ -661,9 +661,18 @@ textarea.rd-textedit.rd-textedit-fit { white-space: pre-wrap; overflow: auto; }
 .rd-scalebar .rd-zoom { max-width: 230px; }
 .rd-scalebar .rd-sep { margin: 0 4px; }
 /* The less used measuring tools show only their icons (and tooltips) unless there's room. */
-@container (max-width: 1720px) { .rd-scalebar .rd-tool[data-measure] span, .rd-scalebar .rd-tool[title^="Straight only"] span { display: none; } }
+@container (max-width: 1720px) { .rd-scalebar .rd-tool[data-measure] span, .rd-scalebar .rd-tool[title^="Straight only"] span, .rd-scalebar .rd-tool[title^="Vector snap"] span { display: none; } }
 @container (max-width: 980px) { .rd-scalebar .rd-btn span { display: none; } }
 @container (max-width: 640px) { .rd-scale-btn span { display: none; } }
+.rd-snapmenu { position: fixed; z-index: 60; min-width: 210px; padding: 8px; border-radius: var(--r-md, 10px);
+  background: var(--surface); color: var(--ink); border: 1px solid var(--border); box-shadow: var(--shadow-md, 0 8px 24px rgb(0 0 0 / .18));
+  display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-sm, 13px); }
+.rd-snapmenu[hidden] { display: none; }
+.rd-snapmenu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+.rd-snapopt { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; cursor: pointer; user-select: none; }
+.rd-snapopt:hover { background: var(--surface-2); }
+.rd-snapopt.rd-snapmaster { font-weight: 600; }
+.rd-snapopt input:disabled + span { opacity: .45; }
 
 .rd-measuring .textLayer, .rd-measuring .annotationLayer, .rd-measuring .annotationEditorLayer { pointer-events: none !important; }
 .rd-measuring .rd-container, .rd-measuring .page { cursor: crosshair; }
