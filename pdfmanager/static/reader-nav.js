@@ -140,8 +140,19 @@ export const ReaderNav = (Base) => class extends Base {
     this._revealThumb();
   }
 
+  _clearThumbCanvases() {
+    const canvases = this.thumbs?.canvases;
+    if (!canvases) return;
+    for (const c of canvases.values()) {
+      c.width = 0;
+      c.height = 0;
+    }
+    canvases.clear();
+  }
+
   _buildThumbs() {
     const doc = this.doc, count = doc.numPages;
+    this._clearThumbCanvases();
     this.thumbsList.replaceChildren();
     // heights[n]: how tall page n's row is; tops[n]: where it starts in the list.
     this.thumbs = { doc, count, heights: new Float64Array(count + 2), tops: new Float64Array(count + 2), rows: new Map(),
@@ -330,7 +341,14 @@ export const ReaderNav = (Base) => class extends Base {
     list.addEventListener("dragleave", (e) => { if (!list.contains(e.relatedTarget)) clear(); });
     const release = () => { if (this.thumbs?.held) { this.thumbs.held = null; this._layoutThumbs(); } };
     list.addEventListener("dragend", () => { clear(); release(); });
-    this.thumbsPanel.addEventListener("scroll", () => this._layoutThumbs(), { passive: true });
+    let _thumbScrollRaf = 0;
+    this.thumbsPanel.addEventListener("scroll", () => {
+      if (_thumbScrollRaf) return;
+      _thumbScrollRaf = requestAnimationFrame(() => {
+        _thumbScrollRaf = 0;
+        this._layoutThumbs();
+      });
+    }, { passive: true });
     new ResizeObserver(() => this._layoutThumbs()).observe(this.thumbsPanel);
     list.addEventListener("drop", (e) => {
       const where = spot(e);
@@ -410,6 +428,7 @@ export const ReaderNav = (Base) => class extends Base {
     clearTimeout(this.thumbTimer);
     this.thumbTimer = setTimeout(() => {
       if (!this.doc) return;
+      this._clearThumbCanvases();
       this.thumbs = null;
       this.thumbsList.replaceChildren();
       this.pickedPages = new Set();

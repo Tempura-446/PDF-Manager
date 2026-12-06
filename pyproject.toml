@@ -38,6 +38,7 @@ test = ["pytest>=7"]
 
 [project.scripts]
 pdfm = "pdfmanager.cli:main"
+zpdf = "pdfmanager.cli:main"
 
 [project.gui-scripts]
 pdfm-app = "pdfmanager.gui:main_app"

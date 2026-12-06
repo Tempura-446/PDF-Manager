@@ -208,8 +208,14 @@ def test_android_v240_ocr_annotations_redaction_watermark_and_airdrop():
     tools_kt = (src / "MobilePdfTools.kt").read_text(encoding="utf-8")
     ink_kt = (src / "InkOverlayView.kt").read_text(encoding="utf-8")
     sync_kt = (src / "CompanionSync.kt").read_text(encoding="utf-8")
-    main_kt = (src / "MainActivity.kt").read_text(encoding="utf-8")
-    offline_kt = (src / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
+    main_kt = "\n".join(
+        (src / name).read_text(encoding="utf-8")
+        for name in ("MainActivity.kt", "BookshelfAdapter.kt", "AppSettingsSheet.kt", "OfflineToolsSheet.kt", "DesktopHubSheet.kt")
+    )
+    offline_kt = "\n".join(
+        (src / name).read_text(encoding="utf-8")
+        for name in ("OfflinePdfActivity.kt", "ZoomPdfImageView.kt", "ReaderAdapters.kt", "ReaderTtsController.kt", "ReaderSheets.kt")
+    )
 
     # Track 1: AirDrop Live Sync
     assert "isAutoBeamScansEnabled" in sync_kt

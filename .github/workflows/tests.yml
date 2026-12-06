@@ -74,6 +74,46 @@ jobs:
       - name: Run the tests that need these programs
         run: python -m pytest -q -rs tests/test_features.py -k "upright or pdfa or libreoffice or ocr" && python -m pytest -q -k ocr
 
+  android-unit-tests:
+    name: Android Unit Tests (JVM)
+    if: vars.PC_RUNNER != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.11.1"
+      - name: Run Android JVM & Robolectric unit tests
+        working-directory: mobile/android
+        run: gradle testDebugUnitTest --no-daemon
+
+  browser-e2e:
+    name: Browser E2E (Playwright Chromium)
+    if: vars.PC_RUNNER != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Let the browser use its sandbox (Linux)
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          for helper in /opt/microsoft/msedge/msedge-sandbox /opt/google/chrome/chrome-sandbox; do
+            if [ -f "$helper" ]; then sudo chown root:root "$helper" && sudo chmod 4755 "$helper"; fi
+          done
+      - name: Install
+        run: python -m pip install -e ".[test]" playwright
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Run v3.0.0 Browser E2E Suite
+        run: python -m pytest tests/test_e2e_v300_browser.py -v
+
   # On the owner's PC: the whole suite in a fresh virtual environment, so the
   # PC's own Python and its packages are left as they are.
   pc:

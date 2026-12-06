@@ -69,6 +69,10 @@ def test_frontend_imports_and_tab_doc_fixes():
 
     for rel in (
         "pdfmanager/static/reader.js",
+        "pdfmanager/static/reader-preflight.js",
+        "pdfmanager/static/reader-tools.js",
+        "pdfmanager/static/reader-tts.js",
+        "pdfmanager/static/reader-turbo.js",
         "pdfmanager/static/manga-lens.js",
         "pdfmanager/static/splitview.js",
     ):
@@ -85,7 +89,7 @@ def test_frontend_imports_and_tab_doc_fixes():
 
 
 def test_android_v294_bug_sweep_guards():
-    offline = (ANDROID_SRC / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
+    offline = (ANDROID_SRC / "OfflinePdfActivity.kt").read_text(encoding="utf-8") + "\n" + (ANDROID_SRC / "ReaderSheets.kt").read_text(encoding="utf-8")
     assert "if (readingMode != MODE_VERTICAL || annotateMode)" in offline
     assert "password = pw" in offline
     assert "var searchGen = 0" in offline

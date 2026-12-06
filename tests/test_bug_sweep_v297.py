@@ -149,7 +149,7 @@ def test_frontend_bug_fixes_v297():
     tabs = (STATIC / "tabs.js").read_text(encoding="utf-8")
     assert "gif|" in tabs or "|gif" in tabs
 
-    reader = (STATIC / "reader.js").read_text(encoding="utf-8")
+    reader = (STATIC / "reader.js").read_text(encoding="utf-8") + "\n" + (STATIC / "reader-turbo.js").read_text(encoding="utf-8")
     assert "t.zoom = 1;" in reader
     assert "t.zoom = Number((s / Math.max(0.01, baseScale)).toFixed(2));" in reader
 
@@ -161,7 +161,7 @@ def test_frontend_bug_fixes_v297():
 
 
 def test_android_bug_fixes_v297():
-    offline = (ANDROID / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
+    offline = (ANDROID / "OfflinePdfActivity.kt").read_text(encoding="utf-8") + "\n" + (ANDROID / "ZoomPdfImageView.kt").read_text(encoding="utf-8")
     assert "resetZoom: Boolean = true" in offline
     assert "val isVert = (readingMode == MODE_VERTICAL) && !annotateMode" in offline
     assert "MotionEvent.ACTION_POINTER_UP" in offline

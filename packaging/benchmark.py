@@ -43,7 +43,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import pdfmanager
-from pdfmanager import compare, core, redact, textedit
+from pdfmanager import appdata, compare, core, library_index, redact, textedit, turborender
 
 
 ALL_WORKLOADS = (
@@ -53,6 +53,8 @@ ALL_WORKLOADS = (
     "redact_image",
     "textedit",
     "batch",
+    "library_index",
+    "turbo_render",
 )
 
 
@@ -282,6 +284,52 @@ def run_benchmarks(
 
                     res = _measure(_run_batch, pages=total_pages, repeats=repeats)
                     rows.append({"workload": f"batch({batch_docs}x{pages}p,w={workers})", **res})
+
+            if "library_index" in workloads:
+                import shutil
+
+                st = digital_a.stat()
+                bench_item = {
+                    "id": f"bench-{pages}",
+                    "path": str(digital_a),
+                    "name": digital_a.name,
+                    "stem": digital_a.stem,
+                    "ext": "PDF",
+                    "folder": digital_a.parent.name,
+                    "mtime_ns": st.st_mtime_ns,
+                    "size_bytes": st.st_size,
+                }
+                idx_dir = root / f"bench_index_{pages}"
+
+                def _run_index():
+                    shutil.rmtree(idx_dir, ignore_errors=True)
+                    idx_dir.mkdir(parents=True, exist_ok=True)
+                    orig_data_dir = appdata._data_dir
+                    appdata._data_dir = lambda d=idx_dir: d
+                    try:
+                        library_index.sync_index([bench_item])
+                        hits = library_index.search_fts("CONFIDENTIAL_TOKEN", [bench_item])
+                        assert hits, "Expected FTS5 search hit during benchmark"
+                        return library_index._db_path()
+                    finally:
+                        appdata._data_dir = orig_data_dir
+
+                res = _measure(_run_index, pages=pages, repeats=repeats)
+                rows.append({"workload": "library_index", **res})
+
+            if "turbo_render" in workloads:
+                def _run_turbo():
+                    turborender.clear_cache()
+                    for p in range(1, pages + 1):
+                        turborender.render_page(digital_a, p, dpi=dpi, fmt="webp")
+                    return None
+
+                try:
+                    res = _measure(_run_turbo, pages=pages, repeats=repeats)
+                finally:
+                    turborender.clear_cache()
+                    turborender.close_doc_pool()
+                rows.append({"workload": f"turbo_render({dpi}dpi)", **res})
 
     return {"environment": env, "results": rows}
 

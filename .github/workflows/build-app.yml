@@ -179,6 +179,9 @@ jobs:
           else
             echo "ANDROID_KEYSTORE_B64 not configured; falling back to debug signing."
           fi
+      - name: Run Android Unit Tests
+        working-directory: mobile/android
+        run: gradle testDebugUnitTest --no-daemon
       - name: Build Android Companion APK
         working-directory: mobile/android
         env:

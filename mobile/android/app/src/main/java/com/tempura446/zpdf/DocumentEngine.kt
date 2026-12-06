@@ -60,6 +60,8 @@ interface OfflineDocument : Closeable {
     fun extractPageText(index: Int): String = ""
     fun getTableOfContents(): List<TocEntry> = emptyList()
     fun searchText(query: String, maxHits: Int = 80): List<SearchHit> = emptyList()
+    fun copyPrintablePdfTo(out: java.io.OutputStream): Boolean = false
+    fun trimMemory() {}
 }
 
 /**
@@ -81,6 +83,11 @@ class PageBitmapCache(maxBytes: Int = defaultBudgetBytes()) {
 
     fun clear() {
         cache.evictAll()
+    }
+
+    fun trimToHalf() {
+        val target = (cache.size() / 2).coerceAtLeast(0)
+        cache.trimToSize(target)
     }
 
     companion object {
@@ -201,12 +208,15 @@ private fun autoCropWhiteMargins(src: Bitmap): Bitmap {
     var top = h
     var bottom = 0
     val threshold = 242
+    val pixels = IntArray(w * h)
+    src.getPixels(pixels, 0, w, 0, 0, w, h)
 
     var y = 0
     while (y < h) {
+        val rowOff = y * w
         var x = 0
         while (x < w) {
-            val px = src.getPixel(x, y)
+            val px = pixels[rowOff + x]
             val r = (px shr 16) and 0xFF
             val g = (px shr 8) and 0xFF
             val b = px and 0xFF
@@ -246,7 +256,9 @@ class PdfOfflineDocument private constructor(
     @Volatile
     private var closed = false
     private var pdDoc: PDDocument? = null
-    private val pageTextCache = HashMap<Int, String>()
+    private val pageTextCache = object : LinkedHashMap<Int, String>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, String>?): Boolean = size > 120
+    }
     private var tocCache: List<TocEntry>? = null
 
     override val formatBadge: String = "PDF"
@@ -350,16 +362,61 @@ class PdfOfflineDocument private constructor(
         if (q.isEmpty()) return emptyList()
         val hits = ArrayList<SearchHit>()
         val total = pageCount
-        for (i in 0 until total) {
-            if (hits.size >= maxHits) break
-            val txt = extractPageText(i)
-            if (txt.isEmpty()) continue
-            val pair = buildSnippet(txt, q)
-            if (pair != null) {
-                hits.add(SearchHit(i, pair.first, pair.second))
+        synchronized(textLock) {
+            if (closed) return emptyList()
+            val doc = ensurePdDocLocked()
+            val stripper = if (doc != null) PDFTextStripper().apply { sortByPosition = true } else null
+            for (i in 0 until total) {
+                if (closed || hits.size >= maxHits) break
+                val cached = pageTextCache[i]
+                val txt = if (cached != null) {
+                    cached
+                } else if (doc != null && stripper != null) {
+                    val extracted = try {
+                        stripper.startPage = i + 1
+                        stripper.endPage = i + 1
+                        (stripper.getText(doc) ?: "").trim()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    pageTextCache[i] = extracted
+                    extracted
+                } else {
+                    ""
+                }
+                if (txt.isEmpty()) continue
+                val pair = buildSnippet(txt, q)
+                if (pair != null) {
+                    hits.add(SearchHit(i, pair.first, pair.second))
+                }
             }
         }
         return hits
+    }
+
+    override fun copyPrintablePdfTo(out: java.io.OutputStream): Boolean {
+        if (closed || !cacheFile.isFile) return false
+        return synchronized(renderLock) {
+            if (closed || !cacheFile.isFile) return false
+            cacheFile.inputStream().use { input ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                }
+            }
+            out.flush()
+            true
+        }
+    }
+
+    override fun trimMemory() {
+        synchronized(textLock) {
+            pageTextCache.clear()
+            try { pdDoc?.close() } catch (_: Exception) {}
+            pdDoc = null
+        }
     }
 
     override fun close() {
@@ -480,7 +537,7 @@ class CbzOfflineDocument private constructor(
         private val IMG_EXTS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
         private val NUM_SPLIT = Regex("(\\d+|\\D+)")
 
-        private fun naturalKey(s: String): List<String> =
+        internal fun naturalKey(s: String): List<String> =
             NUM_SPLIT.findAll(s.lowercase()).map { m ->
                 val v = m.value
                 if (v[0].isDigit()) v.padStart(12, '0') else v
@@ -706,7 +763,7 @@ class EpubOfflineDocument private constructor(
         private val BLOCK_RE = Regex("(?i)</?(p|div|br|h[1-6]|li|tr|blockquote)[^>]*>")
         private val TITLE_RE = Regex("(?is)<h[1-3][^>]*>(.*?)</h[1-3]>|<title[^>]*>(.*?)</title>")
 
-        private fun stripHtml(html: String): String {
+        internal fun stripHtml(html: String): String {
             var s = html.replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
             s = s.replace(BLOCK_RE, "\n")
             s = s.replace(TAG_RE, "")
@@ -720,7 +777,7 @@ class EpubOfflineDocument private constructor(
             return s.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
         }
 
-        private fun paginateText(text: String, charsPerPage: Int = 1550): List<String> {
+        internal fun paginateText(text: String, charsPerPage: Int = 1550): List<String> {
             val out = ArrayList<String>()
             val sb = StringBuilder()
             for (para in text.split("\n\n")) {

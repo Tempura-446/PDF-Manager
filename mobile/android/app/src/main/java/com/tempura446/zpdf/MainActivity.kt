@@ -59,7 +59,8 @@ import kotlin.math.max
 /**
  * ZPDF Android — Native Material 3 Home & Bookshelf + Offline PDF Tools + In-App Updater + Desktop LAN Companion.
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsSheet.Host, AppSettingsSheet.Host {
+    override val activity: android.app.Activity get() = this
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var homeContainer: LinearLayout
@@ -73,12 +74,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var recentsRecycler: RecyclerView
     private lateinit var emptyStateCard: LinearLayout
     private lateinit var openFab: TextView
-    private var latestUpdateInfo: UpdateInfo? = null
+    override var latestUpdateInfo: UpdateInfo? = null
     private var pendingInstallApk: File? = null
     @Volatile
     private var isDownloadingUpdate: Boolean = false
 
-    private val bgExecutor = Executors.newFixedThreadPool(3)
+    override val bgExecutor = Executors.newFixedThreadPool(3)
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPdfUri: Uri? = null
     @Volatile
@@ -700,7 +701,13 @@ class MainActivity : AppCompatActivity() {
         })
 
         // Recent Files Bookshelf RecyclerView
-        shelfAdapter = BookshelfAdapter()
+        shelfAdapter = BookshelfAdapter(
+            this,
+            dp = { v -> dp(v) },
+            onOpen = { uri -> OfflinePdfActivity.launch(this, uri) },
+            onSendToDesktop = { uri -> sendUriToDesktop(uri) },
+            onLibraryChanged = { refreshLibrary() },
+        )
         recentsRecycler = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = shelfAdapter
@@ -931,7 +938,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun companionPrefs() = getSharedPreferences(COMPANION_PREFS_NAME, Context.MODE_PRIVATE)
 
-    private fun savedServerUrl(): String? {
+    override fun savedServerUrl(): String? {
         val active = PairedComputersStore.getActive(this)?.url?.trim()
         if (!active.isNullOrBlank() && active != LEGACY_EMULATOR_URL) return active
         val legacyPrefs = getPreferences(Context.MODE_PRIVATE)
@@ -957,485 +964,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showDesktopHubSheet() {
-        val sheet = BottomSheetDialog(this)
-        val scroll = ScrollView(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
-            setPadding(dp(20), dp(16), dp(20), dp(28))
-        }
-        container.addView(View(this).apply {
-            background = UiTokens.shapeBg(this@MainActivity, UiTokens.BORDER_STRONG, 3)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                setMargins(0, 0, 0, dp(14))
-            }
-        })
-        container.addView(TextView(this).apply {
-            text = "Desktop Companion Hub"
-            textSize = 18.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            setPadding(0, 0, 0, dp(4))
-        })
-        val activePc = PairedComputersStore.getActive(this)
-        val pairedPcs = PairedComputersStore.list(this)
-        val currentUrl = activePc?.url ?: savedServerUrl()
-        container.addView(TextView(this).apply {
-            text = if (activePc != null) {
-                "Active PC: ${activePc.name} (${activePc.displayHost}) · ${pairedPcs.size} paired"
-            } else if (currentUrl != null) {
-                "Paired: ${CompanionSync.parseBaseAndToken(currentUrl).first}"
-            } else {
-                "Scan QR code or auto-discover ZPDF Desktop on Wi-Fi. Pair unlimited computers."
-            }
-            textSize = 13f
-            setTextColor(UiTokens.color(if (currentUrl != null) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY))
-            setPadding(0, 0, 0, dp(12))
-        })
+    private fun showDesktopHubSheet() = DesktopHubSheet.show(this)
 
-        // Primary Pairing Row: Scan QR Code + Add PC Manually
-        val pairRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(10)) }
-        }
-        pairRow.addView(TextView(this).apply {
-            text = "Scan QR Code"
-            textSize = 13.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            minimumHeight = dp(46)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 10)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f).apply {
-                setMargins(0, 0, dp(6), 0)
-            }
-            setOnClickListener {
-                sheet.dismiss()
-                qrPairLauncher.launch(Intent(this@MainActivity, QrPairScannerActivity::class.java))
-            }
-        })
-        pairRow.addView(TextView(this).apply {
-            text = "+ Add PC URL"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            gravity = Gravity.CENTER
-            minimumHeight = dp(46)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(dp(4), 0, 0, 0)
-            }
-            setOnClickListener {
-                sheet.dismiss()
-                promptServerUrl(prefillUrl = "")
-            }
-        })
-        container.addView(pairRow)
+    override fun openHomeScreen(statusMsg: String?) = showHomeScreen(statusMsg)
+    override fun openServerUrlPrompt(prefillUrl: String?, prefillName: String?) = promptServerUrl(prefillUrl, prefillName)
+    override fun startUpdateCheck(showToastIfUpToDate: Boolean, onDone: ((UpdateInfo?) -> Unit)?) =
+        checkUpdatesAsync(showToastIfUpToDate, onDone)
+    override fun installUpdate(info: UpdateInfo, statusTextView: TextView?) =
+        downloadAndInstallUpdate(info, statusTextView)
 
-        // Multi-Computer Switcher List (unlimited paired PCs)
-        if (pairedPcs.isNotEmpty()) {
-            container.addView(TextView(this).apply {
-                text = "PAIRED COMPUTERS (${pairedPcs.size}) · TAP TO SWITCH"
-                textSize = 11.5f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-                setPadding(0, dp(4), 0, dp(6))
-            })
-            for (pc in pairedPcs) {
-                val isActive = activePc?.id == pc.id
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = UiTokens.rippleBg(
-                        this@MainActivity,
-                        UiTokens.SURFACE_ELEVATED,
-                        12,
-                        if (isActive) UiTokens.ACCENT_GREEN else UiTokens.BORDER_SUBTLE
-                    )
-                    setPadding(dp(12), dp(10), dp(10), dp(10))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { setMargins(0, dp(3), 0, dp(3)) }
-                    setOnClickListener {
-                        if (!isActive) {
-                            PairedComputersStore.setActive(this@MainActivity, pc.id)
-                            showHomeScreen("Switched active PC to ${pc.name}")
-                            sheet.dismiss()
-                            showDesktopHubSheet()
-                        }
-                    }
-                }
-                val infoCol = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                infoCol.addView(TextView(this).apply {
-                    text = if (isActive) "${pc.name}  •  Active" else pc.name
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(UiTokens.color(if (isActive) UiTokens.ACCENT_GREEN else UiTokens.TEXT_PRIMARY))
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                infoCol.addView(TextView(this).apply {
-                    text = pc.displayHost
-                    textSize = 12f
-                    setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                val renameBtn = TextView(this).apply {
-                    text = "Rename"
-                    textSize = 11.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-                    setPadding(dp(8), dp(6), dp(8), dp(6))
-                    setOnClickListener {
-                        val nameInput = EditText(this@MainActivity).apply {
-                            setText(pc.name)
-                            selectAll()
-                        }
-                        AlertDialog.Builder(this@MainActivity)
-                            .setTitle("Rename Computer")
-                            .setView(nameInput)
-                            .setPositiveButton("Save") { _, _ ->
-                                val n = nameInput.text.toString().trim()
-                                if (n.isNotEmpty()) {
-                                    PairedComputersStore.rename(this@MainActivity, pc.id, n)
-                                    sheet.dismiss()
-                                    showDesktopHubSheet()
-                                }
-                            }
-                            .setNegativeButton("Cancel", null)
-                            .show()
-                    }
-                }
-                val forgetBtn = TextView(this).apply {
-                    text = "Remove"
-                    textSize = 11.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(UiTokens.color("#EF4444"))
-                    setPadding(dp(8), dp(6), dp(6), dp(6))
-                    setOnClickListener {
-                        PairedComputersStore.remove(this@MainActivity, pc.id)
-                        showHomeScreen("Removed ${pc.name}")
-                        sheet.dismiss()
-                        showDesktopHubSheet()
-                    }
-                }
-                row.addView(infoCol)
-                row.addView(renameBtn)
-                row.addView(forgetBtn)
-                container.addView(row)
-            }
-        }
-
-        // Action row: Beam Local File + Open Web Companion
-        val quickRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(10), 0, dp(10)) }
-        }
-        quickRow.addView(TextView(this).apply {
-            text = "Send File to PC"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            minimumHeight = dp(44)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.ACCENT_GREEN, 10)
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, dp(6), 0)
-            }
-            setOnClickListener {
-                if (savedServerUrl() == null) {
-                    Toast.makeText(this@MainActivity, "Pair a ZPDF Desktop PC first.", Toast.LENGTH_SHORT).show()
-                } else {
-                    sheet.dismiss()
-                    sendToDesktopLauncher.launch(OfflinePdfActivity.SUPPORTED_MIMES)
-                }
-            }
-        })
-        quickRow.addView(TextView(this).apply {
-            text = "Web Companion"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            gravity = Gravity.CENTER
-            minimumHeight = dp(44)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(dp(4), 0, 0, 0)
-            }
-            setOnClickListener {
-                sheet.dismiss()
-                val u = savedServerUrl()
-                if (u.isNullOrBlank()) promptServerUrl() else probeAndConnect(u, userInitiated = true)
-            }
-        })
-        container.addView(quickRow)
-
-        if (currentUrl != null) {
-            container.addView(TextView(this).apply {
-                text = "Sync Progress, Favorites & Bookmarks with Desktop"
-                textSize = 13f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
-                gravity = Gravity.CENTER
-                minimumHeight = dp(44)
-                background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.ACCENT_GREEN)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, dp(8)) }
-                setOnClickListener {
-                    Toast.makeText(this@MainActivity, "Syncing progress & bookmarks with Desktop…", Toast.LENGTH_SHORT).show()
-                    bgExecutor.execute {
-                        try {
-                            val updated = CompanionSync.syncReadingProgress(this@MainActivity, currentUrl)
-                            runOnUiThread {
-                                if (isFinishing || isDestroyed) return@runOnUiThread
-                                refreshLibrary()
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    if (updated > 0) "Synced $updated book(s) from Desktop!" else "Progress & bookmarks are up to date!",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        } catch (e: Exception) {
-                            runOnUiThread {
-                                if (isFinishing || isDestroyed) return@runOnUiThread
-                                Toast.makeText(this@MainActivity, "Sync failed: ${e.message}", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    }
-                }
-            })
-
-            container.addView(TextView(this).apply {
-                var beamOn = CompanionSync.isAutoBeamScansEnabled(this@MainActivity)
-                fun syncBeamUi() {
-                    text = if (beamOn) {
-                        "Auto-Beam Phone Scans to Desktop: ON"
-                    } else {
-                        "Auto-Beam Phone Scans to Desktop: OFF"
-                    }
-                    setTextColor(UiTokens.color(if (beamOn) UiTokens.BRAND_SOFT else UiTokens.TEXT_SECONDARY))
-                }
-                syncBeamUi()
-                textSize = 12.5f
-                setTypeface(null, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                minimumHeight = dp(42)
-                background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, dp(12)) }
-                setOnClickListener {
-                    beamOn = !beamOn
-                    CompanionSync.setAutoBeamScansEnabled(this@MainActivity, beamOn)
-                    syncBeamUi()
-                }
-            })
-        }
-
-        // Section 1: Auto-Find Desktop on Wi-Fi (UDP Discovery)
-        container.addView(TextView(this).apply {
-            text = "DISCOVERED ON LOCAL WI-FI"
-            textSize = 11.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-            setPadding(0, dp(4), 0, dp(6))
-        })
-        val discoveredBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(12)) }
-        }
-        discoveredBox.addView(TextView(this).apply {
-            text = "Scanning local Wi-Fi for ZPDF Desktop…"
-            textSize = 13f
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-            setPadding(dp(4), dp(6), dp(4), dp(6))
-        })
-        container.addView(discoveredBox)
-
-        // Section 2: Open Desktop Tabs & Bookshelf Library (Pull Offline)
-        val openTabsBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        if (currentUrl != null) {
-            container.addView(TextView(this).apply {
-                text = "DESKTOP TABS & BOOKSHELF (TAP TO PULL OFFLINE)"
-                textSize = 11.5f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-                setPadding(0, dp(4), 0, dp(6))
-            })
-            openTabsBox.addView(TextView(this).apply {
-                text = "Loading open tabs & Bookshelf from Desktop…"
-                textSize = 13f
-                setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-                setPadding(dp(4), dp(6), dp(4), dp(6))
-            })
-            container.addView(openTabsBox)
-        }
-
-        scroll.addView(container)
-        sheet.setContentView(scroll)
-        sheet.show()
-
-        // Run UDP LAN Auto-Discovery in background
-        bgExecutor.execute {
-            val found = CompanionSync.discoverDesktops(timeoutMs = 750)
-            runOnUiThread {
-                                if (isFinishing || isDestroyed) return@runOnUiThread
-                if (!sheet.isShowing) return@runOnUiThread
-                discoveredBox.removeAllViews()
-                if (found.isEmpty()) {
-                    discoveredBox.addView(TextView(this).apply {
-                        text = "No ZPDF Desktop found on Wi-Fi. Enable LAN Companion in ZPDF Desktop, or tap Edit URL."
-                        textSize = 12.5f
-                        setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-                        background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
-                        setPadding(dp(12), dp(10), dp(12), dp(10))
-                    })
-                } else {
-                    for (pc in found) {
-                        val card = LinearLayout(this).apply {
-                            orientation = LinearLayout.VERTICAL
-                            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.ACCENT_GREEN)
-                            setPadding(dp(14), dp(12), dp(14), dp(12))
-                            layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT
-                            ).apply { setMargins(0, dp(4), 0, dp(4)) }
-                            setOnClickListener {
-                                sheet.dismiss()
-                                promptServerUrl(prefillUrl = pc.baseUrl, prefillName = pc.name)
-                            }
-                        }
-                        card.addView(TextView(this).apply {
-                            text = "${pc.name}  (v${pc.version.ifBlank { "LAN" }})"
-                            textSize = 14.5f
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
-                        })
-                        card.addView(TextView(this).apply {
-                            text = "${pc.baseUrl} · Tap to pair"
-                            textSize = 12.5f
-                            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-                            setPadding(0, dp(2), 0, 0)
-                        })
-                        discoveredBox.addView(card)
-                    }
-                }
-            }
-        }
-
-        // Fetch live open Desktop tabs if paired
-        if (currentUrl != null) {
-            bgExecutor.execute {
-                val filesResult = try {
-                    Result.success(CompanionSync.fetchDesktopFiles(currentUrl))
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-                runOnUiThread {
-                                if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (!sheet.isShowing) return@runOnUiThread
-                    openTabsBox.removeAllViews()
-                    filesResult.onFailure { err ->
-                        openTabsBox.addView(TextView(this).apply {
-                            text = "Desktop unreachable (${err.message ?: "offline"})."
-                            textSize = 12.5f
-                            setTextColor(UiTokens.color(UiTokens.ACCENT_AMBER))
-                            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
-                            setPadding(dp(12), dp(10), dp(12), dp(10))
-                        })
-                    }.onSuccess { files ->
-                        if (files.isEmpty()) {
-                            openTabsBox.addView(TextView(this).apply {
-                                text = "No open tabs on Desktop right now."
-                                textSize = 12.5f
-                                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-                                setPadding(dp(4), dp(6), dp(4), dp(6))
-                            })
-                        } else {
-                            for (f in files) {
-                                val sizeStr = if (f.sizeBytes > 0) String.format("%.1f MB", f.sizeBytes / (1024.0 * 1024.0)) else "PDF"
-                                val row = LinearLayout(this).apply {
-                                    orientation = LinearLayout.HORIZONTAL
-                                    gravity = Gravity.CENTER_VERTICAL
-                                    background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
-                                    setPadding(dp(14), dp(12), dp(14), dp(12))
-                                    layoutParams = LinearLayout.LayoutParams(
-                                        LinearLayout.LayoutParams.MATCH_PARENT,
-                                        LinearLayout.LayoutParams.WRAP_CONTENT
-                                    ).apply { setMargins(0, dp(4), 0, dp(4)) }
-                                    setOnClickListener {
-                                        Toast.makeText(this@MainActivity, "Pulling ${f.name} for offline reading…", Toast.LENGTH_SHORT).show()
-                                        sheet.dismiss()
-                                        bgExecutor.execute {
-                                            try {
-                                                val localUri = CompanionSync.pullDesktopFile(this@MainActivity, currentUrl, f)
-                                                runOnUiThread {
-                                if (isFinishing || isDestroyed) return@runOnUiThread
-                                                    Toast.makeText(this@MainActivity, "Saved ${f.name} offline!", Toast.LENGTH_SHORT).show()
-                                                    OfflinePdfActivity.launch(this@MainActivity, localUri)
-                                                }
-                                            } catch (e: Exception) {
-                                                runOnUiThread {
-                                if (isFinishing || isDestroyed) return@runOnUiThread
-                                                    Toast.makeText(this@MainActivity, "Pull failed: ${e.message}", Toast.LENGTH_LONG).show()
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                val col = LinearLayout(this).apply {
-                                    orientation = LinearLayout.VERTICAL
-                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                                }
-                                col.addView(TextView(this).apply {
-                                    text = f.name
-                                    textSize = 14f
-                                    setTypeface(null, Typeface.BOLD)
-                                    setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-                                    maxLines = 1
-                                    ellipsize = TextUtils.TruncateAt.END
-                                })
-                                col.addView(TextView(this).apply {
-                                    text = "$sizeStr · Pull to phone"
-                                    textSize = 12f
-                                    setTextColor(UiTokens.color(UiTokens.ACCENT_BLUE))
-                                })
-                                row.addView(col)
-                                openTabsBox.addView(row)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    override fun launchQrPairScanner() {
+        qrPairLauncher.launch(Intent(this, QrPairScannerActivity::class.java))
     }
+
+    override fun launchSendToDesktop() {
+        sendToDesktopLauncher.launch(OfflinePdfActivity.SUPPORTED_MIMES)
+    }
+
+    override fun reopenDesktopHubSheet() = showDesktopHubSheet()
+
+    override fun onNeuralScan() = launchNeuralDocumentScanner()
+    override fun onCameraScan() = CameraScannerActivity.launch(this)
+    override fun onPhotosToPdf() = pickImagesLauncher.launch("image/*")
+    override fun onMergePdfs() = pickMergePdfsLauncher.launch(arrayOf("application/pdf"))
+    override fun onSplitPdf() = pickSplitPdfLauncher.launch(arrayOf("application/pdf"))
+    override fun onCompressPdf() = pickCompressPdfLauncher.launch(arrayOf("application/pdf"))
+    override fun onProtectPdf() = pickProtectPdfLauncher.launch(arrayOf("application/pdf"))
+    override fun onOcrPdf() = pickOcrPdfLauncher.launch(arrayOf("application/pdf"))
+    override fun onWatermarkPdf() = pickWatermarkPdfLauncher.launch(arrayOf("application/pdf"))
+
+    override fun reopenAppSettingsSheet() = showAppSettingsSheet()
 
     private fun sendUriToDesktop(uri: Uri) {
         val url = savedServerUrl()
@@ -1477,7 +1035,7 @@ class MainActivity : AppCompatActivity() {
         refreshLibrary()
     }
 
-    private fun refreshLibrary() {
+    override fun refreshLibrary() {
         allDocs = RecentDocsStore.list(this)
         applyShelfFilter()
     }
@@ -1539,7 +1097,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun probeAndConnect(url: String, userInitiated: Boolean) {
+    override fun probeAndConnect(url: String, userInitiated: Boolean) {
         val parsed = try { Uri.parse(url.trim()) } catch (_: Exception) { null }
         val scheme = (parsed?.scheme ?: "").lowercase()
         if (parsed == null || (scheme != "http" && scheme != "https") || !PairedComputersStore.isPrivateLanHost(parsed.host)) {
@@ -1580,152 +1138,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showOfflineToolsSheet() {
-        val sheet = BottomSheetDialog(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
-            setPadding(dp(20), dp(16), dp(20), dp(24))
-        }
-        container.addView(View(this).apply {
-            background = UiTokens.shapeBg(this@MainActivity, UiTokens.BORDER_STRONG, 3)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                setMargins(0, 0, 0, dp(14))
-            }
-        })
-        container.addView(TextView(this).apply {
-            text = "Offline PDF Tools"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            setPadding(0, 0, 0, dp(4))
-        })
-        container.addView(TextView(this).apply {
-            text = "100% on-device — zero uploads, works in Airplane Mode."
-            textSize = 13f
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-            setPadding(0, 0, 0, dp(14))
-        })
-
-        fun addToolCard(iconRes: Int, title: String, subtitle: String, accentHex: String, onClick: () -> Unit) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 14, UiTokens.BORDER_SUBTLE)
-                setPadding(dp(14), dp(14), dp(14), dp(14))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, dp(5), 0, dp(5)) }
-                setOnClickListener {
-                    sheet.dismiss()
-                    onClick()
-                }
-            }
-            card.addView(ImageView(this).apply {
-                setImageResource(iconRes)
-                imageTintList = ColorStateList.valueOf(UiTokens.color(accentHex))
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { setMargins(0, 0, dp(14), 0) }
-            })
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(TextView(this).apply {
-                text = title
-                textSize = 15f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(UiTokens.color(accentHex))
-            })
-            col.addView(TextView(this).apply {
-                text = subtitle
-                textSize = 12.5f
-                setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-                setPadding(0, dp(2), 0, 0)
-            })
-            card.addView(col)
-            container.addView(card)
-        }
-
-        addToolCard(
-            R.drawable.ic_zpdf_camera,
-            "Pro Neural Document Scanner",
-            "On-device AI edge detection, Auto-Snap, shadow/finger removal & multi-page PDF",
-            UiTokens.BRAND_SOFT
-        ) {
-            launchNeuralDocumentScanner()
-        }
-        addToolCard(
-            R.drawable.ic_zpdf_camera,
-            "Built-In Offline Scanner (Zero-GMS)",
-            "CameraX live edges, Auto-Snap, 2.5x magnifier crop & shadow-free B&W filters",
-            UiTokens.ACCENT_BLUE
-        ) {
-            CameraScannerActivity.launch(this)
-        }
-        addToolCard(
-            R.drawable.ic_zpdf_grid,
-            "Photos to PDF",
-            "Combine multiple gallery images into a single PDF",
-            UiTokens.ACCENT_BLUE
-        ) {
-            pickImagesLauncher.launch("image/*")
-        }
-        addToolCard(
-            R.drawable.ic_zpdf_tools,
-            "Merge PDFs",
-            "Combine 2 or more PDF files into one document",
-            UiTokens.ACCENT_GREEN
-        ) {
-            pickMergePdfsLauncher.launch(arrayOf("application/pdf"))
-        }
-        addToolCard(
-            R.drawable.ic_zpdf_edit,
-            "Split / Extract Pages",
-            "Extract specific pages (e.g. 1-3, 5) into a new PDF",
-            UiTokens.ACCENT_AMBER
-        ) {
-            pickSplitPdfLauncher.launch(arrayOf("application/pdf"))
-        }
-        addToolCard(
-            R.drawable.ic_zpdf_tools,
-            "Compress / Shrink PDF",
-            "Reduce PDF file size 100% offline by optimizing images",
-            UiTokens.ACCENT_GREEN
-        ) {
-            pickCompressPdfLauncher.launch(arrayOf("application/pdf"))
-        }
-        addToolCard(
-            R.drawable.ic_zpdf_settings,
-            "Password-Protect PDF (AES-256)",
-            "Encrypt any PDF with a strong password on-device",
-            UiTokens.BRAND_SOFT
-        ) {
-            pickProtectPdfLauncher.launch(arrayOf("application/pdf"))
-        }
-        addToolCard(
-            R.drawable.ic_zpdf_search,
-            "Make Searchable (On-Device OCR)",
-            "Embed invisible selectable text layer into scanned PDFs 100% offline",
-            UiTokens.ACCENT_GREEN
-        ) {
-            pickOcrPdfLauncher.launch(arrayOf("application/pdf"))
-        }
-        addToolCard(
-            R.drawable.ic_zpdf_edit,
-            "Add Diagonal Watermark",
-            "Stamp CONFIDENTIAL / DRAFT watermark across all pages offline",
-            UiTokens.ACCENT_AMBER
-        ) {
-            pickWatermarkPdfLauncher.launch(arrayOf("application/pdf"))
-        }
-
-        val scroll = ScrollView(this).apply { addView(container) }
-        sheet.setContentView(scroll)
-        sheet.show()
-    }
+    private fun showOfflineToolsSheet() = OfflineToolsSheet.show(this)
 
     private fun checkUpdatesAsync(showToastIfUpToDate: Boolean, onDone: ((UpdateInfo?) -> Unit)? = null) {
         bgExecutor.execute {
@@ -1902,7 +1315,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openExternalUrl(url: String) {
+    override fun openExternalUrl(url: String) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (e: Exception) {
@@ -1910,302 +1323,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showAppSettingsSheet() {
-        val sheet = BottomSheetDialog(this)
-        val scroll = ScrollView(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
-            setPadding(dp(20), dp(16), dp(20), dp(28))
-        }
-        container.addView(View(this).apply {
-            background = UiTokens.shapeBg(this@MainActivity, UiTokens.BORDER_STRONG, 3)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                setMargins(0, 0, 0, dp(14))
-            }
-        })
-        container.addView(TextView(this).apply {
-            text = "App Settings & Updates"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            setPadding(0, 0, 0, dp(14))
-        })
-
-        fun secHdr(label: String): TextView = TextView(this).apply {
-            text = label
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-            setPadding(0, dp(10), 0, dp(8))
-        }
-
-        // 1. Version & Software Updates Card
-        container.addView(secHdr("Software Updates"))
-        val curVer = UpdateChecker.currentVersionName(this)
-        val updateCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 14, UiTokens.BORDER_SUBTLE)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-        }
-        val verTitle = TextView(this).apply {
-            text = "ZPDF Android v$curVer"
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-        }
-        val verStatus = TextView(this).apply {
-            val info = latestUpdateInfo
-            text = when {
-                info != null && info.isUpdateAvailable -> "Update available: v${info.latestVersion}"
-                info != null -> "Up to date (latest: v${info.latestVersion})"
-                else -> "Checks GitHub Releases (ZPDF-releases) with zero telemetry."
-            }
-            textSize = 12.5f
-            setTextColor(
-                UiTokens.color(
-                    if (latestUpdateInfo?.isUpdateAvailable == true) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY
-                )
-            )
-            setPadding(0, dp(4), 0, dp(12))
-        }
-        val updateBtnsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val releasesBtn = TextView(this).apply {
-            text = if (latestUpdateInfo?.isUpdateAvailable == true) "Install Update" else "Releases"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            gravity = Gravity.CENTER
-            minimumHeight = dp(44)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_CARD, 10, UiTokens.BORDER_SUBTLE)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                val info = latestUpdateInfo
-                if (info != null && info.isUpdateAvailable) {
-                    downloadAndInstallUpdate(info, verStatus)
-                } else {
-                    openExternalUrl(UpdateChecker.RELEASES_WEB_URL)
-                }
-            }
-        }
-        val checkBtn = TextView(this).apply {
-            text = "Check for Updates"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            minimumHeight = dp(44)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 10)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, dp(8), 0)
-            }
-            setOnClickListener {
-                verStatus.text = "Checking GitHub Releases…"
-                checkUpdatesAsync(showToastIfUpToDate = true) { info ->
-                    if (!sheet.isShowing) return@checkUpdatesAsync
-                    verStatus.text = when {
-                        info == null -> "Offline or unreachable — try again when connected."
-                        info.isUpdateAvailable -> "Update available: v${info.latestVersion} — tap Install Update!"
-                        else -> "Up to date (v${info.currentVersion})."
-                    }
-                    verStatus.setTextColor(
-                        UiTokens.color(
-                            if (info?.isUpdateAvailable == true) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY
-                        )
-                    )
-                    releasesBtn.text = if (info?.isUpdateAvailable == true) "Install Update" else "Releases"
-                }
-            }
-        }
-        updateBtnsRow.addView(checkBtn)
-        updateBtnsRow.addView(releasesBtn)
-        updateCard.addView(verTitle)
-        updateCard.addView(verStatus)
-        updateCard.addView(updateBtnsRow)
-        container.addView(updateCard)
-
-        // Auto-check toggle
-        val autoCheckToggle = TextView(this).apply {
-            var enabled = UpdateChecker.isAutoCheckEnabled(this@MainActivity)
-            fun sync() {
-                text = if (enabled) "Auto-check for updates daily: ON" else "Auto-check for updates daily: OFF"
-                setTextColor(UiTokens.color(if (enabled) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY))
-            }
-            sync()
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(46)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(8), 0, dp(6)) }
-            setOnClickListener {
-                enabled = !enabled
-                UpdateChecker.setAutoCheckEnabled(this@MainActivity, enabled)
-                sync()
-            }
-        }
-        container.addView(autoCheckToggle)
-
-        // 2. Default Reader Preferences
-        container.addView(secHdr("Default Reader Preferences"))
-        val rPrefs = getSharedPreferences("zpdf_reader_prefs", MODE_PRIVATE)
-        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val curMode = rPrefs.getInt("reading_mode", OfflinePdfActivity.MODE_VERTICAL)
-        for ((lbl, mVal) in listOf(
-            "Vertical" to OfflinePdfActivity.MODE_VERTICAL,
-            "Page Flip" to OfflinePdfActivity.MODE_FLIP_LTR,
-            "Manga RTL" to OfflinePdfActivity.MODE_MANGA_RTL,
-        )) {
-            val active = (curMode == mVal)
-            modeRow.addView(TextView(this).apply {
-                text = lbl
-                textSize = 13f
-                gravity = Gravity.CENTER
-                minimumHeight = dp(44)
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(if (active) Color.WHITE else UiTokens.color(UiTokens.TEXT_SECONDARY))
-                background = UiTokens.rippleBg(
-                    this@MainActivity,
-                    if (active) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_ELEVATED,
-                    10,
-                    strokeHex = if (active) null else UiTokens.BORDER_SUBTLE
-                )
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    setMargins(dp(3), 0, dp(3), 0)
-                }
-                setOnClickListener {
-                    rPrefs.edit().putInt("reading_mode", mVal).apply()
-                    sheet.dismiss()
-                    showAppSettingsSheet()
-                }
-            })
-        }
-        container.addView(modeRow)
-
-        val themeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(8), 0, dp(4)) }
-        }
-        val curTheme = rPrefs.getInt("theme_mode", OfflinePdfActivity.THEME_LIGHT)
-        for ((lbl, tVal) in listOf(
-            "Light" to OfflinePdfActivity.THEME_LIGHT,
-            "Sepia" to OfflinePdfActivity.THEME_SEPIA,
-            "Night" to OfflinePdfActivity.THEME_NIGHT,
-            "AMOLED" to OfflinePdfActivity.THEME_AMOLED,
-        )) {
-            val active = (curTheme == tVal)
-            themeRow.addView(TextView(this).apply {
-                text = lbl
-                textSize = 12.5f
-                gravity = Gravity.CENTER
-                minimumHeight = dp(44)
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(if (active) Color.WHITE else UiTokens.color(UiTokens.TEXT_SECONDARY))
-                background = UiTokens.rippleBg(
-                    this@MainActivity,
-                    if (active) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_ELEVATED,
-                    10,
-                    strokeHex = if (active) null else UiTokens.BORDER_SUBTLE
-                )
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    setMargins(dp(3), 0, dp(3), 0)
-                }
-                setOnClickListener {
-                    rPrefs.edit().putInt("theme_mode", tVal).apply()
-                    sheet.dismiss()
-                    showAppSettingsSheet()
-                }
-            })
-        }
-        container.addView(themeRow)
-
-        // 3. Desktop LAN Companion
-        container.addView(secHdr("Desktop LAN Companion"))
-        val savedLan = savedServerUrl() ?: "Not configured"
-        container.addView(TextView(this).apply {
-            text = "Server: $savedLan (tap to edit)"
-            textSize = 13f
-            setTextColor(UiTokens.color(UiTokens.ACCENT_BLUE))
-            minimumHeight = dp(46)
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            setOnClickListener {
-                sheet.dismiss()
-                promptServerUrl()
-            }
-        })
-
-        // 4. Storage & Privacy
-        container.addView(secHdr("Storage & Cache"))
-        val cacheMb = String.format("%.1f MB", UpdateChecker.computeCacheBytes(this) / (1024.0 * 1024.0))
-        val storageRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        storageRow.addView(TextView(this).apply {
-            text = "Clear Cache ($cacheMb)"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            gravity = Gravity.CENTER
-            minimumHeight = dp(44)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, dp(8), 0)
-            }
-            setOnClickListener {
-                UpdateChecker.clearAppCache(this@MainActivity)
-                refreshLibrary()
-                Toast.makeText(this@MainActivity, "Cleared temporary cache & thumbnails.", Toast.LENGTH_SHORT).show()
-                sheet.dismiss()
-            }
-        })
-        storageRow.addView(TextView(this).apply {
-            text = "Clear Recents"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.BRAND_SOFT))
-            gravity = Gravity.CENTER
-            minimumHeight = dp(44)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Clear Recent Library?")
-                    .setMessage("This removes items from ZPDF's recent list (your actual files on storage are never deleted).")
-                    .setPositiveButton("Clear") { _, _ ->
-                        RecentDocsStore.clearAll(this@MainActivity)
-                        refreshLibrary()
-                        sheet.dismiss()
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
-        })
-        container.addView(storageRow)
-
-        container.addView(TextView(this).apply {
-            text = "ZPDF is 100% offline-first, ad-free, and private. Your documents never leave your device."
-            textSize = 12f
-            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-            gravity = Gravity.CENTER
-            setPadding(0, dp(16), 0, 0)
-        })
-
-        scroll.addView(container)
-        sheet.setContentView(scroll)
-        sheet.show()
-    }
+    private fun showAppSettingsSheet() = AppSettingsSheet.show(this)
 
     private fun launchCameraScanPage() {
         try {
@@ -2325,181 +1443,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    // --- Recent Files Bookshelf Adapter ---
-    private inner class BookshelfAdapter : RecyclerView.Adapter<BookshelfAdapter.DocVH>() {
-        private var items: List<RecentDoc> = emptyList()
-
-        fun submit(newItems: List<RecentDoc>) {
-            items = newItems
-            notifyDataSetChanged()
-        }
-
-        inner class DocVH(
-            val card: LinearLayout,
-            val thumb: ImageView,
-            val badge: TextView,
-            val title: TextView,
-            val meta: TextView,
-            val progFill: View,
-            val progTrack: FrameLayout,
-            val favBtn: ImageButton,
-        ) : RecyclerView.ViewHolder(card)
-
-        override fun getItemCount(): Int = items.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DocVH {
-            val card = LinearLayout(parent.context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = UiTokens.rippleBg(parent.context, UiTokens.SURFACE_CARD, 14, UiTokens.BORDER_SUBTLE)
-                setPadding(dp(12), dp(12), dp(8), dp(12))
-                layoutParams = RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, dp(6), 0, dp(6)) }
-            }
-
-            val thumbFrame = FrameLayout(parent.context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(56), dp(74)).apply { setMargins(0, 0, dp(14), 0) }
-                background = UiTokens.shapeBg(parent.context, UiTokens.BG_CANVAS, 8, UiTokens.BORDER_SUBTLE)
-            }
-            val thumb = ImageView(parent.context).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            val badge = TextView(parent.context).apply {
-                textSize = 10f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                background = UiTokens.shapeBg(parent.context, UiTokens.BRAND_PRIMARY, 4)
-                setPadding(dp(5), dp(1), dp(5), dp(1))
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM or Gravity.END
-                ).apply { setMargins(0, 0, dp(3), dp(3)) }
-            }
-            thumbFrame.addView(thumb)
-            thumbFrame.addView(badge)
-
-            val infoCol = LinearLayout(parent.context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val title = TextView(parent.context).apply {
-                textSize = 15.5f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            val meta = TextView(parent.context).apply {
-                textSize = 12.5f
-                setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-                setPadding(0, dp(4), 0, dp(8))
-            }
-            val progTrack = FrameLayout(parent.context).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(4)
-                )
-                background = UiTokens.shapeBg(parent.context, UiTokens.BORDER_SUBTLE, 2)
-            }
-            val progFill = View(parent.context).apply {
-                layoutParams = FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT)
-                background = UiTokens.shapeBg(parent.context, UiTokens.BRAND_PRIMARY, 2)
-            }
-            progTrack.addView(progFill)
-            infoCol.addView(title)
-            infoCol.addView(meta)
-            infoCol.addView(progTrack)
-
-            val favBtn = UiTokens.iconButton(
-                parent.context,
-                iconRes = R.drawable.ic_zpdf_star_outline,
-                contentDesc = "Toggle favorite",
-                tintHex = UiTokens.TEXT_MUTED,
-                fillHex = UiTokens.SURFACE_CARD,
-                sizeDp = 48,
-                iconPaddingDp = 12,
-            ) {}
-
-            card.addView(thumbFrame)
-            card.addView(infoCol)
-            card.addView(favBtn)
-            return DocVH(card, thumb, badge, title, meta, progFill, progTrack, favBtn)
-        }
-
-        override fun onBindViewHolder(holder: DocVH, position: Int) {
-            val doc = items[position]
-            holder.title.text = doc.title
-            holder.badge.text = doc.format
-            val total = max(1, doc.totalPages)
-            val pct = (((doc.currentPage + 1) * 100) / total).coerceIn(1, 100)
-            holder.meta.text = if (doc.totalPages > 0) {
-                "Page ${doc.currentPage + 1} of ${doc.totalPages}  ·  $pct%"
-            } else {
-                doc.format
-            }
-
-            holder.progTrack.post {
-                val trackW = holder.progTrack.width
-                if (trackW > 0) {
-                    val fillW = (trackW * pct / 100).coerceAtLeast(dp(6))
-                    holder.progFill.layoutParams.width = fillW
-                    holder.progFill.requestLayout()
-                }
-            }
-
-            holder.favBtn.setImageResource(
-                if (doc.favorite) R.drawable.ic_zpdf_star_filled else R.drawable.ic_zpdf_star_outline
-            )
-            holder.favBtn.imageTintList = ColorStateList.valueOf(
-                UiTokens.color(if (doc.favorite) UiTokens.ACCENT_AMBER else UiTokens.TEXT_MUTED)
-            )
-            holder.favBtn.contentDescription =
-                if (doc.favorite) "Remove ${doc.title} from favorites" else "Add ${doc.title} to favorites"
-            holder.favBtn.setOnClickListener {
-                RecentDocsStore.toggleFavorite(this@MainActivity, doc.uri)
-                refreshLibrary()
-            }
-
-            val bmp = RecentDocsStore.loadThumbnail(this@MainActivity, doc.uri)
-            if (bmp != null) holder.thumb.setImageBitmap(bmp)
-            else holder.thumb.setImageDrawable(null)
-
-            holder.card.setOnClickListener {
-                OfflinePdfActivity.launch(this@MainActivity, Uri.parse(doc.uri))
-            }
-            holder.card.setOnLongClickListener {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle(doc.title)
-                    .setItems(arrayOf("Open", "Send to Desktop", "Toggle Favorite", "Remove from Library")) { _, which ->
-                        when (which) {
-                            0 -> OfflinePdfActivity.launch(this@MainActivity, Uri.parse(doc.uri))
-                            1 -> sendUriToDesktop(Uri.parse(doc.uri))
-                            2 -> {
-                                RecentDocsStore.toggleFavorite(this@MainActivity, doc.uri)
-                                refreshLibrary()
-                            }
-                            3 -> {
-                                RecentDocsStore.remove(this@MainActivity, doc.uri)
-                                refreshLibrary()
-                                Toast.makeText(this@MainActivity, "Removed from recent library", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                    .show()
-                true
-            }
-        }
-    }
+    override fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
         super.onDestroy()

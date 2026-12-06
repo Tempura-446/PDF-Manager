@@ -88,8 +88,8 @@ def test_library_progress_http_endpoints(tmp_path, monkeypatch):
 
 def test_reader_has_vlm_page_tool_and_continue_reading_ui():
     static_dir = Path(__file__).resolve().parent.parent / "pdfmanager" / "static"
-    reader_js = (static_dir / "reader.js").read_text(encoding="utf-8")
-    tools_js = (static_dir / "tools.js").read_text(encoding="utf-8")
+    reader_js = (static_dir / "reader.js").read_text(encoding="utf-8") + "\n" + (static_dir / "reader-tools.js").read_text(encoding="utf-8")
+    tools_js = (static_dir / "tools.js").read_text(encoding="utf-8") + "\n" + (static_dir / "bookshelf-ui.js").read_text(encoding="utf-8")
     assert "openVlmPageTool" in reader_js
     assert "/api/ai/vlm-ocr" in reader_js
     assert "translategemma:4b" in reader_js

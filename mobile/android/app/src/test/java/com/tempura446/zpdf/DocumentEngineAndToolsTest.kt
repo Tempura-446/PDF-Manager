@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
+package com.tempura446.zpdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.print.PageRange
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+class DocumentEngineAndToolsTest {
+
+    @Test
+    fun buildSnippetHighlightsAndCounts() {
+        val txt = "Reader makes reading PDFs effortless. A second PDF mention here."
+        val hit = buildSnippet(txt, "pdf")
+        assertNotNull(hit)
+        assertEquals(2, hit!!.second)
+        assertTrue(hit.first.contains("PDF"))
+        assertNull(buildSnippet(txt, "nonexistent"))
+        assertNull(buildSnippet(txt, "   "))
+    }
+
+    @Test
+    fun cbzNaturalSortOrdersNumbersProperly() {
+        val names = listOf("page10.png", "page2.png", "page1.png", "page20.png")
+        val sorted = names.sortedWith { a, b ->
+            val ka = CbzOfflineDocument.naturalKey(a)
+            val kb = CbzOfflineDocument.naturalKey(b)
+            val n = minOf(ka.size, kb.size)
+            for (i in 0 until n) {
+                val c = ka[i].compareTo(kb[i])
+                if (c != 0) return@sortedWith c
+            }
+            ka.size.compareTo(kb.size)
+        }
+        assertEquals(listOf("page1.png", "page2.png", "page10.png", "page20.png"), sorted)
+    }
+
+    @Test
+    fun epubHtmlStrippingAndPagination() {
+        val stripped = EpubOfflineDocument.stripHtml(
+            "<html><script>alert(1)</script><body><h1>Chapter 1</h1><p>Hello &amp; welcome.</p></body></html>"
+        )
+        assertFalse(stripped.contains("alert"))
+        assertTrue(stripped.contains("Chapter 1"))
+        assertTrue(stripped.contains("Hello & welcome."))
+
+        val longText = List(50) { "Paragraph $it has enough words to span across pages smoothly." }.joinToString("\n\n")
+        val pages = EpubOfflineDocument.paginateText(longText, charsPerPage = 400)
+        assertTrue(pages.size >= 4)
+    }
+
+    @Test
+    fun parsePageSpecHandlesRangesDuplicatesAndBounds() {
+        assertEquals(listOf(0, 1, 2, 4, 8), MobilePdfTools.parsePageSpec("1-3; 5, 3, 9, 99", 10))
+        assertEquals(listOf(2, 3, 4), MobilePdfTools.parsePageSpec("5-3", 10))
+        assertTrue(MobilePdfTools.parsePageSpec("1-2", 0).isEmpty())
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class DocumentEngineAndToolsRoboTest {
+
+    @Test
+    fun detectFormatCacheAndPrintPageRanges() {
+        val ctx: Context = ApplicationProvider.getApplicationContext()
+        assertEquals("PDF", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/a.pdf"), "report.pdf"))
+        assertEquals("CBZ", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/manga.cbz"), "ch01.cbz"))
+        assertEquals("EPUB", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/book.epub"), "book.epub"))
+        assertEquals("DOCX", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/memo.docx"), "memo.docx"))
+        assertEquals("TXT", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/notes.md"), "notes.md"))
+        assertEquals("IMG", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/photo.webp"), "photo.webp"))
+
+        val cache = PageBitmapCache(1024 * 1024)
+        val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        val key = cache.key(0, 1080, crop = false, rot = 0)
+        cache.put(key, bmp)
+        assertNotNull(cache.get(key))
+        cache.trimToHalf()
+        cache.clear()
+        assertNull(cache.get(key))
+
+        assertTrue(isAllPagesSelected(arrayOf(PageRange.ALL_PAGES), 5))
+        assertTrue(isAllPagesSelected(arrayOf(PageRange(0, 4)), 5))
+        assertFalse(isAllPagesSelected(arrayOf(PageRange(1, 2)), 5))
+        assertEquals(listOf(1, 2, 4), expandPageRanges(arrayOf(PageRange(1, 2), PageRange(4, 4)), 6))
+    }
+}

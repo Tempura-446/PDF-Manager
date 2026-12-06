@@ -159,10 +159,16 @@ def test_redline_pdf_endpoint_and_summary_table(tmp_path):
 
 
 def test_v950_frontend_wiring():
-    reader_js = (STATIC / "reader.js").read_text(encoding="utf-8")
+    reader_js = (
+        (STATIC / "reader.js").read_text(encoding="utf-8")
+        + "\n"
+        + (STATIC / "reader-tools.js").read_text(encoding="utf-8")
+        + "\n"
+        + (STATIC / "reader-tts.js").read_text(encoding="utf-8")
+    )
     render_js = (STATIC / "reader-render.js").read_text(encoding="utf-8")
     mobile_html = (STATIC / "mobile-drop.html").read_text(encoding="utf-8")
-    tools_js = (STATIC / "tools.js").read_text(encoding="utf-8")
+    tools_js = (STATIC / "tools.js").read_text(encoding="utf-8") + "\n" + (STATIC / "bookshelf-ui.js").read_text(encoding="utf-8")
 
     assert "_loadTtsStatus" in reader_js
     assert "rd-tts-voice" in reader_js

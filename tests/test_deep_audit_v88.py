@@ -118,7 +118,7 @@ def test_cli_keep_unencrypted_includes_to_dxf_and_sheet_split():
 def test_frontend_v88_invariants():
     static = Path(__file__).resolve().parent.parent / "pdfmanager" / "static"
     assert "get currentPage()" in (static / "reader.js").read_text(encoding="utf-8")
-    assert "/api/operations" in (static / "reader.js").read_text(encoding="utf-8")
+    assert "/api/operations" in ((static / "reader.js").read_text(encoding="utf-8") + "\n" + (static / "reader-tools.js").read_text(encoding="utf-8"))
     assert "message(msg)" in (static / "settings.js").read_text(encoding="utf-8")
     assert "display: flex" in (static / "reader.css").read_text(encoding="utf-8")
     assert "X-Pdfm-Token" in (static / "tabs.js").read_text(encoding="utf-8")

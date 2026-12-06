@@ -64,3 +64,37 @@ Targeted `cProfile`-driven optimizations across `pdfmanager/redactcontent.py`, `
 | `textedit.edit_text` (10 dense pages, warm, no tracemalloc) | `1.872s` | **`0.543s`** | **`3.45×`** | Replaced per-char `get_text_range(i, 1)` FFI/UTF-16 decoding with `FPDFText_GetUnicode`, cached `pypdfium2.raw`, reused `ctypes.c_double` origin buffers, `(0, 0)`-first lookup in `_intact()` |
 | `core.merge` (400 dense pages) | `0.228s` | `0.228s` | Already ~1,750 p/s | No rewrite needed |
 | `core.rotate` (200 dense pages) | `0.109s` | `0.109s` | Already ~1,835 p/s | No rewrite needed |
+
+---
+
+## 6. ZPDF `v3.0.0` Full Benchmark Suite (Phase 4 & 5)
+
+> **Environment**: ZPDF `3.0.0` | Python `3.12.16` | Linux `6.18.65` (`x86_64`) | CPUs=`2` (`default_workers=2`)
+> **Command**: `python3 packaging/benchmark.py --pages 10 50 --repeats 2`
+
+| Workload | Pages | Median (s) | Pages/s | Peak Py Mem (MB) | RSS (MB) | Output (KB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `compare` | 10 | 1.493 | 6.7 | 10.28 | 89.4 | 213.1 |
+| `compare_scanned` | 10 | 0.690 | 14.5 | 4.50 | 89.4 | 20.0 |
+| `redact_remove` | 10 | 2.538 | 3.9 | 3.21 | 89.4 | 7.9 |
+| `redact_image(150dpi)` | 10 | 1.644 | 6.1 | 19.04 | 111.2 | 967.1 |
+| `textedit` | 10 | 6.071 | 1.6 | 3.90 | 111.2 | 15.1 |
+| `batch(8x10p,w=1)` | 80 | 22.079 | 3.6 | 2.84 | 111.2 | 7.9 |
+| `batch(8x10p,w=2)` | 80 | 16.234 | 4.9 | 2.78 | 111.2 | 7.9 |
+| `library_index` | 10 | 0.075 | 133.5 | 0.07 | 111.2 | 60.0 |
+| `turbo_render(150dpi)` | 10 | 2.387 | 4.2 | 9.96 | 121.9 | 0.0 |
+| `compare` | 50 | 2.460 | 20.3 | 6.18 | 126.5 | 980.9 |
+| `compare_scanned` | 50 | 16.587 | 3.0 | 5.01 | 126.5 | 237.2 |
+| `redact_remove` | 50 | 9.114 | 5.5 | 2.43 | 126.5 | 35.8 |
+| `redact_image(150dpi)` | 50 | 4.252 | 11.8 | 33.47 | 139.3 | 5096.0 |
+| `textedit` | 50 | 26.601 | 1.9 | 13.63 | 140.4 | 94.5 |
+| `batch(8x50p,w=1)` | 400 | 77.869 | 5.1 | 4.84 | 140.4 | 35.8 |
+| `batch(8x50p,w=2)` | 400 | 78.229 | 5.1 | 6.08 | 145.5 | 35.8 |
+| `library_index` | 50 | 0.146 | 342.1 | 0.23 | 145.6 | 164.0 |
+| `turbo_render(150dpi)` | 50 | 10.734 | 4.7 | 15.41 | 149.1 | 0.0 |
+
+### Phase 4 Runtime & Memory Highlights (`v3.0.0`)
+- **Bookshelf & SQLite FTS5 indexing (`342.1 pages/s`):** Enabled `PRAGMA journal_mode=WAL` + `NORMAL` sync, added `pages_map` chunked deletion, moved 16-page `pypdfium2` text extraction outside `_DB_LOCK`, switched directory traversal to `os.scandir`, and added lazy `IntersectionObserver` thumbnails backed by a 120-entry LRU object-URL cache.
+- **Reader & Tab Memory Control:** Added `UNDO_MAX_BYTES` (`192 MiB`) cap and explicit byte-buffer cleanup on tab close in `tabstate.js`, 4-byte `Uint32Array` equality checks in `tabs.js`, GPU canvas release (`width = 0; height = 0`) + `requestAnimationFrame` scroll throttling for thumbnails, and lazy background idle trimming for `turborender` PDFium handles.
+- **UI, Print & OCR Responsiveness:** Pre-scanned `pypdf` text layers outside `PDFIUM_LOCK` in `ocr/runner.py`, bounded Turbo book handle caching (`_TURBO_BOOK_MAX = 4`), cached `gui.html` reads by `st_mtime_ns`, and normalized HTTP gzip negotiation per RFC 9110 `q=0`.
+

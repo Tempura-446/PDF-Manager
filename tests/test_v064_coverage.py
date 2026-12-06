@@ -293,7 +293,7 @@ def test_startup_background_color_matches_dark_mode(monkeypatch):
     monkeypatch.setattr(gui, "_os_prefers_dark", lambda: True)
     assert gui._startup_background_color() == "#0f1114"
     monkeypatch.setattr(gui, "_os_prefers_dark", lambda: False)
-    assert gui._startup_background_color() == "#f6f6f3"
+    assert gui._startup_background_color() == "#e9ebee"
 
 
 def test_locales_have_full_key_parity_and_cover_gui_html():

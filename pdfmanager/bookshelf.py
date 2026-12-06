@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import re
 import threading
 import zipfile
@@ -161,17 +162,19 @@ def _all_items_cached(folders):
             continue
         try:
             root_resolved = root.resolve()
-            entries = sorted(root.iterdir(), key=lambda p: _natural_key(p.name))
+            with os.scandir(root) as it:
+                entries = [
+                    e for e in it
+                    if not e.name.startswith(".") and os.path.splitext(e.name)[1].lower() in BOOK_EXTS
+                ]
         except OSError:
             continue
+        entries.sort(key=lambda e: _natural_key(e.name))
         for entry in entries:
-            if not entry.is_file():
-                continue
-            ext = entry.suffix.lower()
-            if ext not in BOOK_EXTS or entry.name.startswith("."):
-                continue
             try:
-                resolved_path = entry.resolve()
+                if not entry.is_file(follow_symlinks=True):
+                    continue
+                resolved_path = Path(entry.path).resolve()
             except OSError:
                 continue
             if not resolved_path.is_relative_to(root_resolved):
@@ -181,22 +184,26 @@ def _all_items_cached(folders):
                 continue
             seen.add(resolved)
             try:
-                st = entry.stat()
+                st = entry.stat(follow_symlinks=True)
                 size_bytes = int(st.st_size)
+                mtime_ns = int(st.st_mtime_ns)
                 mtime = int(st.st_mtime)
             except OSError:
                 continue
+            name = entry.name
+            stem, ext = os.path.splitext(name)
             bid = _book_id(resolved)
-            id_map[bid] = Path(resolved)
+            id_map[bid] = resolved_path
             items.append({
                 "id": bid,
                 "path": resolved,
-                "name": entry.name,
-                "stem": entry.stem,
+                "name": name,
+                "stem": stem,
                 "ext": ext.lstrip(".").upper(),
                 "folder": root.name or str(root),
                 "size_bytes": size_bytes,
                 "mtime": mtime,
+                "mtime_ns": mtime_ns,
             })
 
     with _CACHE_LOCK:
@@ -258,6 +265,7 @@ def scan_library(query="", *, tag="", favorite_only=False, max_items=400):
     return {
         "folders": folders,
         "items": enriched,
+        "total_items": len(filtered),
         "recent": list_recent_progress(limit=8, _prog_map=prog_map),
         "all_tags": all_tags,
         "favorites_count": favorites_count,
@@ -299,7 +307,11 @@ def _render_cover_pil(path, max_w=240):
                     return None
                 page = doc[0]
                 try:
-                    pil = page.render(scale=0.5).to_pil().convert("RGB")
+                    bm = page.render(scale=0.5)
+                    try:
+                        pil = bm.to_pil().convert("RGB")
+                    finally:
+                        bm.close()
                 finally:
                     page.close()
             finally:

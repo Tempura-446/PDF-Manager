@@ -205,7 +205,7 @@ def test_turborender_http_endpoints_etag_and_text(tmp_path):
 
 
 def test_v110_frontend_and_android_wiring():
-    reader_js = (STATIC / "reader.js").read_text(encoding="utf-8")
+    reader_js = (STATIC / "reader.js").read_text(encoding="utf-8") + "\n" + (STATIC / "reader-turbo.js").read_text(encoding="utf-8")
     render_js = (STATIC / "reader-render.js").read_text(encoding="utf-8")
     pdfjs_js = (STATIC / "pdfjs.js").read_text(encoding="utf-8")
 
@@ -227,8 +227,15 @@ def test_v110_frontend_and_android_wiring():
     assert "enableHWA: true" in pdfjs_js
 
     android_dir = ROOT / "mobile" / "android" / "app" / "src" / "main"
-    offline_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
-    main_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "MainActivity.kt").read_text(encoding="utf-8")
+    zpdf_pkg = android_dir / "java" / "com" / "tempura446" / "zpdf"
+    offline_kt = "\n".join(
+        (zpdf_pkg / name).read_text(encoding="utf-8")
+        for name in ("OfflinePdfActivity.kt", "ZoomPdfImageView.kt", "ReaderAdapters.kt", "ReaderTtsController.kt", "ReaderSheets.kt")
+    )
+    main_kt = "\n".join(
+        (zpdf_pkg / name).read_text(encoding="utf-8")
+        for name in ("MainActivity.kt", "BookshelfAdapter.kt", "AppSettingsSheet.kt", "OfflineToolsSheet.kt", "DesktopHubSheet.kt")
+    )
     engine_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "DocumentEngine.kt").read_text(encoding="utf-8")
     store_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "RecentDocsStore.kt").read_text(encoding="utf-8")
     tools_kt = (android_dir / "java" / "com" / "tempura446" / "zpdf" / "MobilePdfTools.kt").read_text(encoding="utf-8")

@@ -70,10 +70,10 @@ def test_turborender_and_universal_use_pdfium_lock():
 
 
 def test_frontend_js_no_undefined_bytes_or_toast():
-    reader_js = (REPO_ROOT / "pdfmanager" / "static" / "reader.js").read_text(encoding="utf-8")
-    assert "this._bytes(" not in reader_js
+    for rname in ("reader.js", "reader-preflight.js", "reader-tools.js", "reader-tts.js", "reader-turbo.js"):
+        assert "this._bytes(" not in (REPO_ROOT / "pdfmanager" / "static" / rname).read_text(encoding="utf-8")
 
-    for name in ("settings.js", "tools.js"):
+    for name in ("settings.js", "tools.js", "bookshelf-ui.js"):
         js = (REPO_ROOT / "pdfmanager" / "static" / name).read_text(encoding="utf-8")
         # No bare toast(...) calls (appToast(...) is fine)
         assert re.search(r"(?<![A-Za-z0-9_$.])toast\s*\(", js) is None, f"bare toast() found in {name}"
@@ -109,5 +109,5 @@ def test_android_kotlin_bug_sweep_guards():
     assert "@Volatile\n    private var missedFrames" in cam_kt
     assert "if (isFinishing || isDestroyed) return@addListener" in cam_kt
 
-    offline_kt = (ANDROID_SRC / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
+    offline_kt = (ANDROID_SRC / "OfflinePdfActivity.kt").read_text(encoding="utf-8") + "\n" + (ANDROID_SRC / "ReaderSheets.kt").read_text(encoding="utf-8")
     assert "p.coerceIn(0, span.length)" in offline_kt

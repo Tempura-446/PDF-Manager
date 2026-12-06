@@ -124,6 +124,7 @@ def _acquire_doc(p: Path, mtime_ns: int, password: str | None = None, pool: bool
     import pypdfium2 as pdfium
     from pdfmanager import core as _core
 
+    touch_activity()
     if password or not pool:
         with _core.PDFIUM_LOCK:
             doc = pdfium.PdfDocument(str(p), password=password or None)
@@ -266,6 +267,7 @@ def render_page_info(
     """
     global _CACHE_BYTES
 
+    touch_activity()
     t0 = time.perf_counter()
     p = Path(pdf_path)
     st = p.stat()
@@ -551,12 +553,36 @@ def find_next_page(
 
 
 _LAST_USED = time.monotonic()
+_IDLE_TRIMMER_LOCK = threading.Lock()
+_IDLE_TRIMMER_STARTED = False
+
+
+def _ensure_idle_trimmer() -> None:
+    global _IDLE_TRIMMER_STARTED
+    if _IDLE_TRIMMER_STARTED:
+        return
+    with _IDLE_TRIMMER_LOCK:
+        if _IDLE_TRIMMER_STARTED:
+            return
+
+        def _trim_loop() -> None:
+            while True:
+                time.sleep(60.0)
+                try:
+                    trim_idle(max_age_s=180.0)
+                except Exception as exc:  # noqa: BLE001 - background idle cleanup must stay alive
+                    _LOG.debug("turborender idle trim failed: %s", exc)
+
+        t = threading.Thread(target=_trim_loop, name="pdfm-turbo-idle-trim", daemon=True)
+        t.start()
+        _IDLE_TRIMMER_STARTED = True
 
 
 def touch_activity() -> None:
     """Record recent Turbo Render activity for idle-memory trimming."""
     global _LAST_USED
     _LAST_USED = time.monotonic()
+    _ensure_idle_trimmer()
 
 
 def trim_idle(max_age_s: float = 180.0, *, force: bool = False) -> dict:
