@@ -31,7 +31,7 @@ internal object DesktopHubSheet {
         fun savedServerUrl(): String?
         fun openHomeScreen(statusMsg: String?)
         fun refreshLibrary()
-        fun openServerUrlPrompt(prefillUrl: String? = null, prefillName: String? = null)
+        fun openServerUrlPrompt(prefillUrl: String?, prefillName: String?)
         fun probeAndConnect(url: String, userInitiated: Boolean = false)
         fun launchQrPairScanner()
         fun launchSendToDesktop()

@@ -28,7 +28,7 @@ internal object AppSettingsSheet {
         fun startUpdateCheck(showToastIfUpToDate: Boolean, onDone: ((UpdateInfo?) -> Unit)?)
         fun installUpdate(info: UpdateInfo, statusTextView: TextView? = null)
         fun openExternalUrl(url: String)
-        fun openServerUrlPrompt(prefillUrl: String? = null, prefillName: String? = null)
+        fun openServerUrlPrompt(prefillUrl: String?, prefillName: String?)
         fun reopenAppSettingsSheet()
     }
 
@@ -128,7 +128,7 @@ internal object AppSettingsSheet {
             setOnClickListener {
                 verStatus.text = "Checking GitHub Releases…"
                 host.startUpdateCheck(true) { info ->
-                    if (!sheet.isShowing) return@checkUpdatesAsync
+                    if (!sheet.isShowing) return@startUpdateCheck
                     verStatus.text = when {
                         info == null -> "Offline or unreachable — try again when connected."
                         info.isUpdateAvailable -> "Update available: v${info.latestVersion} — tap Install Update!"
