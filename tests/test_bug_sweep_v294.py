@@ -69,6 +69,10 @@ def test_frontend_imports_and_tab_doc_fixes():
 
     for rel in (
         "pdfmanager/static/reader.js",
+        "pdfmanager/static/reader-preflight.js",
+        "pdfmanager/static/reader-tools.js",
+        "pdfmanager/static/reader-tts.js",
+        "pdfmanager/static/reader-turbo.js",
         "pdfmanager/static/manga-lens.js",
         "pdfmanager/static/splitview.js",
     ):

@@ -205,7 +205,7 @@ def test_turborender_http_endpoints_etag_and_text(tmp_path):
 
 
 def test_v110_frontend_and_android_wiring():
-    reader_js = (STATIC / "reader.js").read_text(encoding="utf-8")
+    reader_js = (STATIC / "reader.js").read_text(encoding="utf-8") + "\n" + (STATIC / "reader-turbo.js").read_text(encoding="utf-8")
     render_js = (STATIC / "reader-render.js").read_text(encoding="utf-8")
     pdfjs_js = (STATIC / "pdfjs.js").read_text(encoding="utf-8")
 

@@ -106,6 +106,28 @@ from pdfmanager.server.operations import (
     run_operation,
 )
 
+_GUI_HTML_CACHE = [None, None]  # [mtime_ns, html_text]
+
+
+def _load_gui_html():
+    html_path = Path(__file__).with_name("gui.html")
+    try:
+        mtime_ns = html_path.stat().st_mtime_ns
+        if _GUI_HTML_CACHE[0] == mtime_ns and _GUI_HTML_CACHE[1] is not None:
+            return _GUI_HTML_CACHE[1]
+        text = html_path.read_text("utf-8")
+        _GUI_HTML_CACHE[0] = mtime_ns
+        _GUI_HTML_CACHE[1] = text
+        return text
+    except OSError:
+        if _GUI_HTML_CACHE[0] == -1 and _GUI_HTML_CACHE[1] is not None:
+            return _GUI_HTML_CACHE[1]
+        text = resources.files("pdfmanager").joinpath("gui.html").read_text("utf-8")
+        _GUI_HTML_CACHE[0] = -1
+        _GUI_HTML_CACHE[1] = text
+        return text
+
+
 class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRoutesMixin, HandlerBase):
     # pywebview's JavaScript bridge needs eval(); only allowed in the desktop window.
 
@@ -163,7 +185,7 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
     def _do_get(self):
         path = self.path.split("?", 1)[0]
         if path == "/":
-            page = resources.files("pdfmanager").joinpath("gui.html").read_text("utf-8")
+            page = _load_gui_html()
             return self._send(HTTPStatus.OK, page, "text/html; charset=utf-8",
                               {"Content-Security-Policy": _page_csp(self.allow_eval),
                                "X-Frame-Options": "DENY"})
@@ -724,69 +746,6 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
             return self._error(HTTPStatus.BAD_REQUEST, str(exc))
         except Exception as exc:  # report, don't kill the server
             return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, applog.unexpected(exc))
-
-
-
-
-
-    # -- Scan: pages from a scanner or phone photos, then a PDF (scanner.py, scanpdf.py) --
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    # -- true redaction --
-    # -- end of true redaction --
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    # -- text reflow --
-
-    # -- end of text reflow --
-
-
-
-
-
-
-
-
-
-
-    # -- accessibility --
-    # -- end of accessibility --
-
-
-
 
 
 # Static files (the reader and pdf.js), read once: rel path -> (bytes, ETag).

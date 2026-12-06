@@ -149,7 +149,7 @@ def test_frontend_bug_fixes_v297():
     tabs = (STATIC / "tabs.js").read_text(encoding="utf-8")
     assert "gif|" in tabs or "|gif" in tabs
 
-    reader = (STATIC / "reader.js").read_text(encoding="utf-8")
+    reader = (STATIC / "reader.js").read_text(encoding="utf-8") + "\n" + (STATIC / "reader-turbo.js").read_text(encoding="utf-8")
     assert "t.zoom = 1;" in reader
     assert "t.zoom = Number((s / Math.max(0.01, baseScale)).toFixed(2));" in reader
 

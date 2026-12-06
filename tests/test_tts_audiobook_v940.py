@@ -95,5 +95,9 @@ def test_tts_http_endpoints_and_cli_catalog(tmp_path):
     assert a.input == "doc.pdf"
     assert a.speed == 1.25
     assert "audiobook" in {op["id"] for op in catalog.OPERATIONS}
-    reader_js = (Path(__file__).resolve().parent.parent / "pdfmanager" / "static" / "reader.js").read_text(encoding="utf-8")
+    reader_js = (
+        (Path(__file__).resolve().parent.parent / "pdfmanager" / "static" / "reader.js").read_text(encoding="utf-8")
+        + "\n"
+        + (Path(__file__).resolve().parent.parent / "pdfmanager" / "static" / "reader-tts.js").read_text(encoding="utf-8")
+    )
     assert "toggleReadAloud" in reader_js

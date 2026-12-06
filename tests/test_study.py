@@ -92,7 +92,7 @@ def test_study_http_endpoint_and_cli(tmp_path):
 def test_study_catalog_and_frontend_wiring():
     op_ids = {op["id"] for op in catalog.OPERATIONS}
     assert "study" in op_ids
-    reader_js = (STATIC / "reader.js").read_text(encoding="utf-8")
+    reader_js = (STATIC / "reader.js").read_text(encoding="utf-8") + "\n" + (STATIC / "reader-tools.js").read_text(encoding="utf-8")
     app_core = (STATIC / "app-core.js").read_text(encoding="utf-8")
     assert "exportStudyPack" in reader_js
     assert "/api/study/export" in reader_js

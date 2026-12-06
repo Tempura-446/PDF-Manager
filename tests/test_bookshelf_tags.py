@@ -110,7 +110,7 @@ def test_favorites_tags_and_auto_tag_http_roundtrip(tmp_path, monkeypatch):
 
 
 def test_bookshelf_2_frontend_wiring():
-    tools_js = (STATIC / "tools.js").read_text(encoding="utf-8")
+    tools_js = (STATIC / "tools.js").read_text(encoding="utf-8") + "\n" + (STATIC / "bookshelf-ui.js").read_text(encoding="utf-8")
     app_css = (STATIC / "app.css").read_text(encoding="utf-8")
     assert "/api/library/favorite" in tools_js
     assert "/api/library/tags" in tools_js

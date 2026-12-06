@@ -73,7 +73,11 @@ def test_gui_and_reader_wire_translate_and_language_settings():
     assert 'id="set-pack-file"' in html
     assert ".argosmodel" in html
 
-    reader_js = (ROOT / "pdfmanager" / "static" / "reader.js").read_text(encoding="utf-8")
+    reader_js = (
+        (ROOT / "pdfmanager" / "static" / "reader.js").read_text(encoding="utf-8")
+        + "\n"
+        + (ROOT / "pdfmanager" / "static" / "reader-tools.js").read_text(encoding="utf-8")
+    )
     assert "Translate this page" in reader_js
     assert "translateCurrentPage()" in reader_js
     assert "/api/translate/page" in reader_js

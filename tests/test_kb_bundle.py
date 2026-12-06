@@ -92,7 +92,7 @@ def test_knowledge_bundle_cli_and_http(tmp_path):
 def test_knowledge_bundle_catalog_and_wiring():
     op_ids = {op["id"] for op in catalog.OPERATIONS}
     assert "kb-bundle" in op_ids
-    reader_js = (STATIC / "reader.js").read_text(encoding="utf-8")
+    reader_js = (STATIC / "reader.js").read_text(encoding="utf-8") + "\n" + (STATIC / "reader-tools.js").read_text(encoding="utf-8")
     app_core = (STATIC / "app-core.js").read_text(encoding="utf-8")
     assert "exportKnowledgeBundle" in reader_js
     assert "/api/export/kb-bundle" in reader_js
