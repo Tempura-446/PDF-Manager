@@ -40,12 +40,12 @@ class DocumentScannerEngineTest {
 
     @Test
     fun detectQuadFindsBrightSheetOnDarkDeskAndRejectsBlankOrTinyFrames() {
-        assertNull(DocumentScannerEngine.detectQuadFromLuma(ByteArray(100), 10, 10))
+        assertNull(DocumentScannerEngine.detectQuadFromLuma(ByteArray(100), 10, 10, 10, 0))
 
         val w = 240
         val h = 320
         val uniform = ByteArray(w * h) { 128.toByte() }
-        assertNull(DocumentScannerEngine.detectQuadFromLuma(uniform, w, h))
+        assertNull(DocumentScannerEngine.detectQuadFromLuma(uniform, w, h, w, 0))
 
         // Synthetic crisp bright page resting on dark wood desk
         val frame = ByteArray(w * h) { 28.toByte() }
@@ -55,7 +55,7 @@ class DocumentScannerEngineTest {
                 frame[rowOff + x] = 232.toByte()
             }
         }
-        val quad = DocumentScannerEngine.detectQuadFromLuma(frame, w, h, rotationDegrees = 0)
+        val quad = DocumentScannerEngine.detectQuadFromLuma(frame, w, h, w, 0)
         assertNotNull(quad)
         assertTrue(quad!!.isConvexAndValid())
         assertTrue(quad.areaFraction() > 0.30f)

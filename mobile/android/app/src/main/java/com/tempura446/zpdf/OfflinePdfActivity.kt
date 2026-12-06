@@ -1023,7 +1023,8 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        actionsRow4.addView(sheetAction(R.drawable.ic_zpdf_text, if (ttsSpeaking) "Stop Read Aloud" else "Read Aloud", active = ttsSpeaking) {
+        val speaking = ::ttsController.isInitialized && ttsController.isSpeaking
+        actionsRow4.addView(sheetAction(R.drawable.ic_zpdf_text, if (speaking) "Stop Read Aloud" else "Read Aloud", active = speaking) {
             sheet.dismiss()
             toggleReadAloud()
         })
@@ -1451,7 +1452,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         setOnClickListener { onClick() }
     }
 
-    override fun pillBg(fillHex: String, radiusPx: Float, strokeColor: String? = null): GradientDrawable {
+    override fun pillBg(fillHex: String, radiusPx: Float, strokeColor: String?): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radiusPx

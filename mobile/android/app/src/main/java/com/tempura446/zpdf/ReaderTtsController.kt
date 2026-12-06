@@ -34,6 +34,7 @@ internal class ReaderTtsController(
     private var ttsEngine: TextToSpeech? = null
     private var ttsReady = false
     private var ttsSpeaking = false
+    val isSpeaking: Boolean get() = ttsSpeaking
     private var ttsRate = 1.0f
 
     fun buildTtsBar(): LinearLayout {

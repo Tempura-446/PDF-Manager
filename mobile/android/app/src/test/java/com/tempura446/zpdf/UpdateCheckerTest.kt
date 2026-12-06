@@ -64,6 +64,6 @@ class UpdateCheckerRoboTest {
     @Test(expected = SecurityException::class)
     fun downloadApkRejectsUntrustedHost() {
         val ctx: Context = ApplicationProvider.getApplicationContext()
-        UpdateChecker.downloadApk(ctx, "https://untrusted.invalid/zpdf.apk")
+        UpdateChecker.downloadApk(ctx, "https://untrusted.invalid/zpdf.apk", "3.0.0")
     }
 }
