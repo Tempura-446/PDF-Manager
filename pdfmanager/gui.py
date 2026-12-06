@@ -1329,7 +1329,7 @@ def _os_prefers_dark():
 
 
 def _startup_background_color():
-    return "#0f1114" if _os_prefers_dark() else "#f6f6f3"
+    return "#0f1114" if _os_prefers_dark() else "#e9ebee"
 
 
 def run_desktop(port=0, open_paths=(), action=None, hidden=False, lan=False):

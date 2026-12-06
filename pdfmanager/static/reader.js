@@ -496,6 +496,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     const items = [
       ...always,
       el("hr"),
+      el("div", { class: "label" }, "View & Themes"),
       this.#menuItem("cw", "Rotate the view clockwise", () => this.rotate(90)),
       this.#menuItem("ccw", "Rotate the view counter-clockwise", () => this.rotate(-90)),
       this.#menuItem("spread", "Two-page view", () => this.toggleSpread(), spread),
@@ -507,12 +508,17 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       this.#menuItem("book", "Page theme: Warm Sepia", () => this.setPageTheme(pageTheme === "sepia" ? "light" : "sepia"), pageTheme === "sepia"),
       this.#menuItem("screen", "Page theme: E-Ink High Contrast", () => this.setPageTheme(pageTheme === "eink" ? "light" : "eink"), pageTheme === "eink"),
       this.#menuItem("screen", "Turbo Native Render (PDFium C++ — CAD / Huge PDFs)", () => this.toggleTurboMode(), !!this._turbo?.active),
-      this.#menuItem("link", "Ask before opening web links", () => store.set("pdfm-link-ask", !store.get("pdfm-link-ask", true)), store.get("pdfm-link-ask", true)),
-      el("hr"),
       this.#menuItem("full", "Full screen", () => this.toggleFullscreen()),
+      el("hr"),
+      el("div", { class: "label" }, "Document & Save"),
       this.#menuItem("print", "Print…", () => this.print()),
       ...(this.activeTab?.fileId ? [this.#menuItem("save", "Save", () => this.save())] : []),
       this.#menuItem("save", this.activeTab?.fileId ? "Save as…" : this._edited() ? "Save a copy with your changes…" : "Save a copy…", () => this.saveCopy()),
+      this.#menuItem("info", "Document properties", () => this.showProperties()),
+      this.#menuItem("link", "Ask before opening web links", () => store.set("pdfm-link-ask", !store.get("pdfm-link-ask", true)), store.get("pdfm-link-ask", true)),
+      this.#menuItem("x", "Close this document", () => this.closeTab()),
+      el("hr"),
+      el("div", { class: "label" }, "Review, Forms & OCR"),
       this.#menuItem("layers", this.overlay ? "Stop comparing revisions" : "Compare with another revision…", () => (this.overlay ? this.closeCompare() : this.compareRevision())),
       this.#menuItem("layers", "Smart Redline with another PDF…", () => this.redlineWithFile()),
       this.#menuItem("badge", "Digital ID…", () => this.useTool("CERTSIGN")),
@@ -521,6 +527,9 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       this.#menuItem("edittext", "Check & Edit OCR text layer…", () => this.openCheckOcr()),
       this.#menuItem("rect", "Crop pages visually…", () => this.openCropMode(), this.cropMode),
       this.#menuItem("print", "Print preflight check…", () => this.checkPreflight()),
+      this.#menuItem("access", "Check accessibility", () => this.checkAccessibility()),  // -- accessibility --
+      el("hr"),
+      el("div", { class: "label" }, "AI, Translate & Export"),
       this.#menuItem("edittext", "Translate this page…", () => this.translateCurrentPage()),
       this.#menuItem("edittext", "Vision-LLM OCR / Translate page…", () => this.openVlmPageTool()),
       this.#menuItem("book", "Read aloud (Audiobook player)", () => this.toggleReadAloud(), !!this._ttsBar && !this._ttsBar.hidden),
@@ -529,9 +538,6 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       this.#menuItem("edittext", "Manga Lens (live page overlay & bubble editor)", () => this.openMangaLens(), !!this.mangaLens?.active),
       this.#menuItem("split", "Live bilingual reading…", () => this.openSplitView("__translate__")),
       this.#menuItem("command", "Local AI assistant (Ask / Summarize / Extract)…", () => openAiAssistant(this, "ask")),
-      this.#menuItem("info", "Document properties", () => this.showProperties()),
-      this.#menuItem("access", "Check accessibility", () => this.checkAccessibility()),  // -- accessibility --
-      this.#menuItem("x", "Close this document", () => this.closeTab()),
     ];
     if (this.onEdit && this.tools.length) {
       items.push(el("hr"), el("div", { class: "label" }, "Edit with"));
