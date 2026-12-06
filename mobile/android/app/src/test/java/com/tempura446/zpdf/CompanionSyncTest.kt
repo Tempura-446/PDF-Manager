@@ -3,7 +3,6 @@ package com.tempura446.zpdf
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -11,7 +10,78 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.net.InetSocketAddress
+import java.io.BufferedReader
+import java.io.Closeable
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicReference
+
+private class TinyHttpServer(
+    private val handler: (path: String, headers: Map<String, String>) -> Pair<Int, String>,
+) : Closeable {
+    private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+    val port: Int get() = socket.localPort
+
+    @Volatile
+    private var running = true
+
+    private val worker = Thread({
+        while (running && !socket.isClosed) {
+            val client = try {
+                socket.accept()
+            } catch (_: Exception) {
+                break
+            }
+            try {
+                client.use { conn ->
+                    val reader = BufferedReader(InputStreamReader(conn.getInputStream(), Charsets.ISO_8859_1))
+                    val reqLine = reader.readLine() ?: return@use
+                    val rawTarget = reqLine.split(" ").getOrNull(1) ?: "/"
+                    val path = rawTarget.substringBefore('?')
+                    val headers = HashMap<String, String>()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            headers[line.substring(0, colon).trim().lowercase()] =
+                                line.substring(colon + 1).trim()
+                        }
+                    }
+                    val (status, bodyText) = handler(path, headers)
+                    val body = bodyText.toByteArray(Charsets.UTF_8)
+                    val reason = if (status == 200) "OK" else if (status == 404) "Not Found" else "Error"
+                    val head = (
+                        "HTTP/1.1 $status $reason\r\n" +
+                            "Content-Type: application/json; charset=utf-8\r\n" +
+                            "Content-Length: ${body.size}\r\n" +
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(Charsets.ISO_8859_1)
+                    conn.getOutputStream().apply {
+                        write(head)
+                        if (body.isNotEmpty()) write(body)
+                        flush()
+                    }
+                }
+            } catch (_: Exception) {
+                // Ignore client disconnect on shutdown
+            }
+        }
+    }, "tiny-http-test").apply {
+        isDaemon = true
+        start()
+    }
+
+    override fun close() {
+        running = false
+        try {
+            socket.close()
+        } catch (_: Exception) {
+        }
+        worker.interrupt()
+    }
+}
 
 class CompanionSyncTest {
 
@@ -33,47 +103,38 @@ class CompanionSyncRoboTest {
 
     @Test
     fun fetchDesktopFilesSupportsLibraryAndFilesFallback() {
-        var seenToken: String? = null
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/api/companion/library") { ex ->
-            seenToken = ex.requestHeaders.getFirst("X-Pdfm-Token")
-            val body = """{"files":[{"id":"tab1","name":"Manual.pdf","size_bytes":1024,"source":"open"}]}""".toByteArray()
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
-        }
-        server.start()
-        try {
-            val base = "http://127.0.0.1:${server.address.port}/#token=tok99"
+        val seenToken = AtomicReference<String?>(null)
+        TinyHttpServer { path, headers ->
+            if (path == "/api/companion/library") {
+                seenToken.set(headers["x-pdfm-token"])
+                200 to """{"files":[{"id":"tab1","name":"Manual.pdf","size_bytes":1024,"source":"open"}]}"""
+            } else {
+                404 to "{}"
+            }
+        }.use { server ->
+            val base = "http://127.0.0.1:${server.port}/#token=tok99"
             val files = CompanionSync.fetchDesktopFiles(base)
-            assertEquals("tok99", seenToken)
+            assertEquals("tok99", seenToken.get())
             assertEquals(1, files.size)
             assertEquals("Manual.pdf", files[0].name)
             assertEquals("tab1", files[0].id)
             assertEquals(1024L, files[0].sizeBytes)
-        } finally {
-            server.stop(0)
         }
 
         // Now verify 404 fallback to /api/companion/files
-        val fallbackServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        fallbackServer.createContext("/api/companion/library") { ex ->
-            ex.sendResponseHeaders(404, 0)
-            ex.responseBody.close()
-        }
-        fallbackServer.createContext("/api/companion/files") { ex ->
-            val body = """{"files":[{"id":"tab2","name":"Notes.pdf","size_bytes":2048}]}""".toByteArray()
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
-        }
-        fallbackServer.start()
-        try {
-            val base = "http://127.0.0.1:${fallbackServer.address.port}"
+        TinyHttpServer { path, _ ->
+            when (path) {
+                "/api/companion/library" -> 404 to "{}"
+                "/api/companion/files" ->
+                    200 to """{"files":[{"id":"tab2","name":"Notes.pdf","size_bytes":2048}]}"""
+                else -> 404 to "{}"
+            }
+        }.use { fallbackServer ->
+            val base = "http://127.0.0.1:${fallbackServer.port}"
             val files = CompanionSync.fetchDesktopFiles(base)
             assertEquals(1, files.size)
             assertEquals("Notes.pdf", files[0].name)
             assertEquals(2048L, files[0].sizeBytes)
-        } finally {
-            fallbackServer.stop(0)
         }
     }
 
