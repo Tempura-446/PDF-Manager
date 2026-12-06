@@ -39,8 +39,8 @@ On Linux, the native desktop window also uses `pip install "pywebview[qt]"` (or 
 ### 1. Universal Reader & Visual Bookshelf (30+ Formats)
 ZPDF opens and processes **PDF**, **EPUB** (with chapter bookmarks), **CBZ / CBR** comics & manga, **Office** (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.rtf`), **Web / Text / Code** (`.md`, `.html`, `.txt`, `.csv`, `.json`), **Images** (`.png`, `.jpg`, `.webp`, `.tiff`, `.bmp`, `.gif`, `.heic`, `.svg`), and **CAD** (`.dxf`, `.dwg`).
 
-- **Built for huge files:** Streams PDFs over 4 MB on demand and pairs `pdf.js` with a **PyMuPDF C++ Turbo Mode** (up to 600 DPI viewport tiling) for multi-hundred-megabyte blueprints.
-- **Visual Bookshelf & Instant Search:** Cover-art grid with reading progress sync, Favorites, tags, offline auto-tagging, **SQLite FTS5** library search, and an in-memory **trigram index** for instant document search.
+- **Built for huge files:** Streams PDFs over 4 MB on demand and pairs `pdf.js` with a **PDFium C++ Turbo Native Render** overlay (high-DPI zoom, background prefetch, pooled doc handles, idle RAM trimming) and fast **1-Click Print**.
+- **Visual Bookshelf & Instant Search:** Lazy-loaded cover-art grid (`IntersectionObserver` + LRU object-URL cache) with reading progress sync, Favorites, tags, offline auto-tagging, **SQLite WAL FTS5** library search, and an in-memory **trigram index** for instant document search.
 - **Tailored reading modes:** Continuous scroll, two-page & true **RTL manga spreads**, Light / Smart Night / Warm Sepia / E-Ink themes, split-screen revision overlay, and saved Workspace Sessions.
 
 ### 2. True Editing, Fillable Forms, Signing & Permanent Redaction
@@ -55,7 +55,7 @@ Everything you edit stays local and writes standard, interoperable PDF structure
 The Android app works **100% standalone offline** — no PC required — and doubles as an instant Wi-Fi companion for ZPDF Desktop:
 
 - **Hybrid Neural Document Scanner:** Uses **Google ML Kit On-Device Document Scanner** (AI edge detection, Auto-Snap, shadow & finger removal) with an automatic **CameraX zero-GMS fallback** featuring live edge tracking and a 2.5× corner magnifier loupe.
-- **Offline Mobile Studio:** Native Material 3 reader (Light / Sepia / Night / AMOLED, Auto-Crop, offline Full-Text Search, nested TOC), interactive **AcroForm filling & saved signatures**, permanent ink/highlighter/stamps, **on-device ML Kit OCR**, permanent black-box redaction, diagonal watermarking, page organizer, compress/protect/merge/split, and offline Read Out Loud.
+- **Offline Mobile Studio:** Native Material 3 reader (Light / Sepia / Night / AMOLED, Auto-Crop, offline Full-Text Search, nested TOC, native Android **PrintManager** printing), interactive **AcroForm filling & saved signatures**, permanent ink/highlighter/stamps, **on-device ML Kit OCR**, permanent black-box redaction, diagonal watermarking, page organizer, compress/protect/merge/split, and offline Read Out Loud.
 - **QR Multi-PC Companion (`zpdf gui --lan`):** Scan your computer's QR code in-app (or discover it automatically on Wi-Fi via UDP `48765`) to pair **unlimited computers**, switch active PCs in one tap, sync reading progress two-way, pull open Desktop tabs or Bookshelf books offline, and auto-beam fresh phone scans straight into a live Desktop tab.
 
 ### 4. Offline OCR, Translation, Local AI & Neural Audio
@@ -127,7 +127,7 @@ pytest tests/test_privacy.py                  # Enforces zero-telemetry & networ
 pytest --perf                                 # Memory & streaming performance limits
 ```
 
-CI runs across **Ubuntu (Python 3.10 & 3.13)**, **macOS**, **Windows**, **Playwright E2E**, **OCR/PDF-A/Office**, **CodeQL**, and **signed R8 Android APK** builds on every pull request.
+CI runs across **Ubuntu (Python 3.10 & 3.13)**, **macOS**, **Windows**, **Playwright Chromium Browser E2E**, **OCR/PDF-A/Office**, **CodeQL**, **Android JVM Unit Tests**, and **signed R8 Android APK/AAB** builds on every pull request.
 
 ---
 

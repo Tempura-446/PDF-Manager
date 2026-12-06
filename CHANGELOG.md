@@ -4,6 +4,27 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.0.0
+
+Major Architecture, UI/UX, Performance & Quality Milestone Across Desktop, Android, CLI & CI:
+
+- **Android Native Printing, Hardening & Modularization (`mobile/android`):**
+  - Added native Android `PrintManager` integration via `PdfPrintDocumentAdapter.kt` and crisp vector toolbar icon `ic_zpdf_print.xml` so PDFs print directly from the offline reader without external apps.
+  - Hardened PDFium/Bitmap/FileDescriptor lifecycles, bitmap reuse, and scanner/reader thread safety.
+  - Modularized `OfflinePdfActivity.kt` and `MainActivity.kt` into 8 focused Kotlin components (`AppSettingsSheet.kt`, `DesktopHubSheet.kt`, `OfflineToolsSheet.kt`, `ReaderAdapters.kt`, `ReaderSheets.kt`, `ReaderTtsController.kt`, `OfflinePdfActivity.kt`, `MainActivity.kt`).
+  - Added 6 JVM & Robolectric unit test suites (`CompanionSyncTest.kt`, `DocumentEngineAndToolsTest.kt`, `DocumentScannerEngineTest.kt`, `PairedComputersStoreTest.kt`, `RecentDocsStoreTest.kt`, `UpdateCheckerTest.kt`) wired into GitHub Actions (`android-unit-tests`).
+- **Desktop UI/UX Polish (`pdfmanager/static/app.css`, `reader.css`, `reader.js`, `gui.py`):**
+  - Unified CSS design tokens, high-contrast `:focus-visible` outlines, tablet responsive rules (`@media (min-width: 761px) and (max-width: 980px)`), and updated startup backdrop (`#e9ebee` light / `#0f1114` dark).
+  - Organized the Reader overflow menu into scannable categories (*View & Themes*, *Document & Save*, *Review, Forms & OCR*, *AI, Translate & Export*).
+- **Desktop JS & Python Monolith Refactoring:**
+  - Split `pdfmanager/static/reader.js` (2,941 → 1,372 lines) into focused ES modules (`reader-preflight.js`, `reader-tools.js`, `reader-tts.js`, `reader-turbo.js`) and extracted `pdfmanager/static/bookshelf-ui.js`.
+  - Split `pdfmanager/server/reader_routes.py` (2,040 → 820 lines) into cohesive mixins (`library_routes.py`, `companion_routes.py`, `turbo_routes.py`, `ai_study_routes.py`) and added `mtime_ns`-cached `_load_gui_html()`.
+- **Real-World Performance, Memory & CLI Ergonomics:**
+  - Accelerated Bookshelf scanning (`os.scandir`, `total_items`, `mtime_ns`, explicit bitmap close) and full-text library indexing (`PRAGMA journal_mode=WAL`, `pages_map` cleanup, 16-page `pypdfium2` batch extraction outside the DB lock).
+  - Added concurrency-4 `IntersectionObserver` lazy thumbnail loading with a 120-entry LRU object-URL cache in `bookshelf-ui.js`, bounded undo/redo buffers (`UNDO_MAX_BYTES`) with full tab-close buffer release in `tabstate.js`, `Uint32Array` `sameBytes()` comparison in `tabs.js`, thumbnail canvas GPU release & `requestAnimationFrame` scroll throttling, lazy idle trimming (`turborender.py`), bounded LRU Turbo book cache (`turbo_routes.py`), lock-free OCR text-layer pre-checks (`ocr/runner.py`), RFC 9110 `q=0`-compliant `_accepts_gzip()` negotiation, and the `zpdf` CLI entrypoint alongside `pdfm` in `pyproject.toml`.
+- **Playwright Chromium Browser E2E CI & Updated Benchmarks:**
+  - Added automated headless Chromium browser E2E tests (`tests/test_e2e_v300_browser.py`) wired into `.github/workflows/tests.yml` (`browser-e2e`), plus `library_index` and `turbo_render` workloads in `packaging/benchmark.py` and the `tests/test_v300_milestone.py` regression suite.
+
 ## 2.9.7
 
 Deep Full-Stack Bug Sweep (31 Confirmed Bugs Fixed Across Web Frontend, Python Backend & Android):

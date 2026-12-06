@@ -635,12 +635,14 @@ def reveal_in_file_manager(path):
 
 def _accepts_gzip(header_val: str) -> bool:
     """Return True if an Accept-Encoding header permits gzip (respecting q=0 per RFC 9110)."""
+    gzip_qs: list[float] = []
+    wild_qs: list[float] = []
     for raw in str(header_val or "").split(","):
         part = raw.strip().lower()
         if not part:
             continue
         name, *params = [p.strip() for p in part.split(";")]
-        if name != "gzip":
+        if name not in ("gzip", "*"):
             continue
         q = 1.0
         for p in params:
@@ -649,8 +651,14 @@ def _accepts_gzip(header_val: str) -> bool:
                     q = float(p[2:].strip())
                 except ValueError:
                     q = 0.0
-        if q > 0.0:
-            return True
+        if name == "gzip":
+            gzip_qs.append(q)
+        else:
+            wild_qs.append(q)
+    if gzip_qs:
+        return max(gzip_qs) > 0.0
+    if wild_qs:
+        return max(wild_qs) > 0.0
     return False
 
 
