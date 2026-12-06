@@ -1,48 +1,31 @@
 // Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
 package com.tempura446.zpdf
 
+import android.app.Activity
 import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
-import android.graphics.Matrix
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
+import android.os.Handler
+import android.os.Looper
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.text.InputType
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import android.text.SpannableString
-import android.text.Spanned
 import android.text.TextUtils
-import android.text.style.BackgroundColorSpan
-import android.text.style.ForegroundColorSpan
-import android.view.GestureDetector
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.ScaleGestureDetector
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
-import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -50,13 +33,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -64,22 +46,21 @@ import kotlin.math.min
  * ZPDF Pro Native Offline Reader 3.0.
  *
  * - Continuous Vertical Scroll mode (default) + Single-Page LTR + Manga RTL flip mode
- * - Multi-page LruCache + background neighbor prefetch (+1, +2, -1)
+ * - Multi-page LruCache + deduplicated background neighbor prefetch (+1, +2, -1)
  * - Smart double-tap zoom (1x <-> 2.5x at tap point), clamped pan, and high-DPI zoom re-render
  * - Light / Sepia / Night / AMOLED themes, Auto-Crop white margins, Rotate 90°, Keep Screen On
  * - Tap-center Immersive Fullscreen, 3-column Thumbnail Grid Jump Sheet, persistent bookmarks & resume
- * - Supports PDF, CBZ comics/manga, Images, and Text/Markdown 100% offline
+ * - Native Android Print support + PDF/CBZ/Images/Text/EPUB/DOCX 100% offline
  */
-class OfflinePdfActivity : AppCompatActivity() {
+class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var verticalRecycler: RecyclerView
     private lateinit var singlePageView: ZoomPdfImageView
-    private lateinit var inkOverlay: InkOverlayView
+    override lateinit var inkOverlay: InkOverlayView
     private lateinit var annotateBar: LinearLayout
     private lateinit var ttsBar: LinearLayout
-    private lateinit var ttsStatusLabel: TextView
-    private lateinit var ttsSpeedBtn: TextView
+    private lateinit var ttsController: ReaderTtsController
     private lateinit var topBar: LinearLayout
     private lateinit var bottomDock: LinearLayout
     private lateinit var titleView: TextView
@@ -89,23 +70,22 @@ class OfflinePdfActivity : AppCompatActivity() {
     private lateinit var starBtn: ImageButton
     private lateinit var pageSeek: SeekBar
 
-    private val renderExecutor = Executors.newFixedThreadPool(2)
-    private val docLock = Any()
-    private var document: OfflineDocument? = null
-    private val bitmapCache = PageBitmapCache()
-    private val renderGen = AtomicInteger(0)
+    override val activity: Activity get() = this
+    override val renderExecutor = Executors.newFixedThreadPool(2)
+    private val progressExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    override val docLock = Any()
+    override var document: OfflineDocument? = null
+    override val bitmapCache = PageBitmapCache()
+    override val renderGen = AtomicInteger(0)
+    private val inFlightPrefetch = ConcurrentHashMap.newKeySet<String>()
+    private var pendingProgressRunnable: Runnable? = null
 
-    private var currentDocUri: Uri? = null
+    override var currentDocUri: Uri? = null
     private var currentDocKey: String? = null
-    private var currentPassword: String? = null
-    private var pageIndex = 0
-    private var pageCount = 0
-
-    // Offline Read Out Loud (TTS) state
-    private var ttsEngine: TextToSpeech? = null
-    private var ttsReady = false
-    private var ttsSpeaking = false
-    private var ttsRate = 1.0f
+    override var currentPassword: String? = null
+    override var pageIndex = 0
+    override var pageCount = 0
 
     // Offline Page Organizer state
     private var pendingOrganizeOps: List<PageOrganizeOp>? = null
@@ -113,8 +93,8 @@ class OfflinePdfActivity : AppCompatActivity() {
     // Reading preferences
     private var readingMode = MODE_VERTICAL // 0=Vertical, 1=Flip LTR, 2=Manga RTL
     private var themeMode = THEME_LIGHT     // 0=Light, 1=Sepia, 2=Night, 3=AMOLED
-    private var cropMargins = false
-    private var rotationDeg = 0
+    override var cropMargins = false
+    override var rotationDeg = 0
     private var keepScreenOn = false
     private var barsVisible = true
     private var annotateMode = false
@@ -325,7 +305,9 @@ class OfflinePdfActivity : AppCompatActivity() {
             onCenterTap = { toggleBars() }
             onZoomSettled = { scale ->
                 if (scale > 1.35f && pageCount > 0) {
-                    val hiW = min(3840, (resources.displayMetrics.widthPixels * scale).toInt())
+                    val maxHeapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
+                    val maxHiW = if (maxHeapMb <= 256L) 2400 else 3200
+                    val hiW = min(maxHiW, (resources.displayMetrics.widthPixels * scale).toInt())
                     if (hiW > defaultPageWidthPx()) {
                         renderSinglePage(pageIndex, targetW = hiW, resetZoom = false)
                     }
@@ -496,7 +478,18 @@ class OfflinePdfActivity : AppCompatActivity() {
             onRequestStickyNote = { nx, ny -> promptStickyNote(nx, ny) }
         }
         annotateBar = buildAnnotateBar()
-        ttsBar = buildTtsBar()
+        ttsController = ReaderTtsController(
+            activity = this,
+            renderExecutor = renderExecutor,
+            docLock = docLock,
+            getDocument = { document },
+            getPageIndex = { pageIndex },
+            getPageCount = { pageCount },
+            goToPage = { p -> goToPage(p) },
+            dp = { v -> dp(v) },
+            makeMiniPill = { label, onClick -> makeMiniPill(label, onClick) },
+        )
+        ttsBar = ttsController.buildTtsBar()
 
         rootFrame.addView(verticalRecycler)
         rootFrame.addView(singlePageView)
@@ -565,6 +558,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                     document = opened
                 }
                 bitmapCache.clear()
+                inFlightPrefetch.clear()
                 renderGen.incrementAndGet()
 
                 RecentDocsStore.recordOpen(
@@ -576,15 +570,7 @@ class OfflinePdfActivity : AppCompatActivity() {
                     totalPages = opened.pageCount,
                 )
 
-                // Generate and cache cover thumbnail asynchronously for Home Bookshelf
-                if (opened.pageCount > 0) {
-                    val cover = opened.renderPage(0, 260, cropMargins = false, rotationDeg = 0)
-                    if (cover != null) {
-                        RecentDocsStore.saveThumbnail(this, uri.toString(), cover)
-                        cover.recycle()
-                    }
-                }
-
+                val gen = renderGen.get()
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     pageCount = opened.pageCount
@@ -592,10 +578,25 @@ class OfflinePdfActivity : AppCompatActivity() {
                     titleView.text = opened.title
                     formatBadgeView.text = opened.formatBadge
                     pageSeek.max = max(0, pageCount - 1)
-                    verticalAdapter = VerticalPageAdapter()
+                    verticalAdapter = VerticalPageAdapter(this)
                     verticalRecycler.adapter = verticalAdapter
                     applyReadingModeUi()
                     goToPage(startIdx)
+                }
+
+                // Defer cover thumbnail generation so initial page paints immediately
+                if (opened.pageCount > 0 && !renderExecutor.isShutdown) {
+                    renderExecutor.execute {
+                        if (gen != renderGen.get() || isFinishing || isDestroyed) return@execute
+                        val cover = synchronized(docLock) {
+                            if (gen != renderGen.get()) null
+                            else document?.renderPage(0, 260, cropMargins = false, rotationDeg = 0)
+                        }
+                        if (cover != null) {
+                            RecentDocsStore.saveThumbnail(this, uri.toString(), cover)
+                            cover.recycle()
+                        }
+                    }
                 }
             } catch (pw: PdfPasswordRequiredException) {
                 runOnUiThread {
@@ -640,7 +641,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun goToPage(targetIndex: Int) {
+    override fun goToPage(targetIndex: Int) {
         if (pageCount <= 0) return
         val clamped = targetIndex.coerceIn(0, pageCount - 1)
         onPageChanged(clamped, scrollVertical = true)
@@ -655,7 +656,7 @@ class OfflinePdfActivity : AppCompatActivity() {
         if (::inkOverlay.isInitialized) inkOverlay.setCurrentPage(clamped)
         currentDocKey?.let { key ->
             posPrefs().edit().putInt(key, clamped).apply()
-            RecentDocsStore.updateProgress(this, key, clamped, pageCount)
+            scheduleProgressUpdate(key, clamped, pageCount)
         }
         if (!userScrubbing) pageSeek.progress = clamped
         pageLabel.text = "Page ${clamped + 1} / $pageCount"
@@ -665,7 +666,35 @@ class OfflinePdfActivity : AppCompatActivity() {
         }
     }
 
-    private fun defaultPageWidthPx(): Int {
+    private fun scheduleProgressUpdate(key: String, page: Int, total: Int) {
+        pendingProgressRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            pendingProgressRunnable = null
+            if (!progressExecutor.isShutdown) {
+                progressExecutor.execute {
+                    RecentDocsStore.updateProgress(this, key, page, total)
+                }
+            }
+        }
+        pendingProgressRunnable = r
+        mainHandler.postDelayed(r, 300L)
+    }
+
+    private fun flushProgressUpdate() {
+        val pending = pendingProgressRunnable ?: return
+        mainHandler.removeCallbacks(pending)
+        pendingProgressRunnable = null
+        val key = currentDocKey ?: return
+        val p = pageIndex
+        val t = pageCount
+        if (t > 0 && !progressExecutor.isShutdown) {
+            progressExecutor.execute {
+                RecentDocsStore.updateProgress(this, key, p, t)
+            }
+        }
+    }
+
+    override fun defaultPageWidthPx(): Int {
         val dm = resources.displayMetrics
         return max(1080, (dm.widthPixels * 1.35f).toInt()).coerceAtMost(2200)
     }
@@ -699,6 +728,7 @@ class OfflinePdfActivity : AppCompatActivity() {
     }
 
     private fun prefetchAround(centerIdx: Int) {
+        if (isFinishing || isDestroyed || renderExecutor.isShutdown) return
         val gen = renderGen.get()
         val targetW = defaultPageWidthPx()
         val widthBucket = (targetW / 120) * 120
@@ -707,13 +737,20 @@ class OfflinePdfActivity : AppCompatActivity() {
             if (idx !in 0 until pageCount) continue
             val k = bitmapCache.key(idx, widthBucket, cropMargins, rotationDeg)
             if (bitmapCache.get(k) != null) continue
+            val flightKey = "$gen:$k"
+            if (!inFlightPrefetch.add(flightKey)) continue
             renderExecutor.execute {
-                if (gen != renderGen.get()) return@execute
-                if (bitmapCache.get(k) != null) return@execute
-                val bmp = synchronized(docLock) {
-                    document?.renderPage(idx, targetW, cropMargins = cropMargins, rotationDeg = rotationDeg)
+                try {
+                    if (gen != renderGen.get() || kotlin.math.abs(idx - pageIndex) > 3) return@execute
+                    if (bitmapCache.get(k) != null) return@execute
+                    val bmp = synchronized(docLock) {
+                        if (gen != renderGen.get()) null
+                        else document?.renderPage(idx, targetW, cropMargins = cropMargins, rotationDeg = rotationDeg)
+                    }
+                    if (bmp != null) bitmapCache.put(k, bmp)
+                } finally {
+                    inFlightPrefetch.remove(flightKey)
                 }
-                if (bmp != null) bitmapCache.put(k, bmp)
             }
         }
     }
@@ -732,7 +769,7 @@ class OfflinePdfActivity : AppCompatActivity() {
         }
     }
 
-    private fun currentColorFilter(): ColorMatrixColorFilter? = when (themeMode) {
+    override fun currentColorFilter(): ColorMatrixColorFilter? = when (themeMode) {
         THEME_SEPIA -> ColorMatrixColorFilter(
             ColorMatrix(
                 floatArrayOf(
@@ -779,7 +816,7 @@ class OfflinePdfActivity : AppCompatActivity() {
         }
     }
 
-    private fun toggleBars() {
+    override fun toggleBars() {
         barsVisible = !barsVisible
         val targetAlpha = if (barsVisible) 1f else 0f
         if (barsVisible) {
@@ -921,6 +958,10 @@ class OfflinePdfActivity : AppCompatActivity() {
         actionsRow2.addView(sheetAction(R.drawable.ic_zpdf_star_outline, "Bookmarks") {
             sheet.dismiss()
             showBookmarksDialog()
+        })
+        actionsRow2.addView(sheetAction(R.drawable.ic_zpdf_print, "Print") {
+            sheet.dismiss()
+            printCurrentDocument()
         })
         actionsRow2.addView(sheetAction(R.drawable.ic_zpdf_share, "Share") {
             sheet.dismiss()
@@ -1167,423 +1208,31 @@ class OfflinePdfActivity : AppCompatActivity() {
         return bar
     }
 
-    private fun promptTextStamp(nx: Float, ny: Float) {
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val input = EditText(this).apply {
-            hint = "Type text, initials, or date…"
-            setText(today)
-            selectAll()
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Place Text / Date Stamp")
-            .setMessage("Will be burned permanently as vector text into the PDF:")
-            .setView(input)
-            .setPositiveButton("Place") { _, _ ->
-                val txt = input.text.toString().trim()
-                if (txt.isNotEmpty()) {
-                    inkOverlay.addTextStamp(nx, ny, txt)
-                }
-            }
-            .setNeutralButton("Today ($today)") { _, _ ->
-                inkOverlay.addTextStamp(nx, ny, today)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+    override fun onLaunchOrganizeSave(ops: List<PageOrganizeOp>) {
+        pendingOrganizeOps = ops
+        val base = titleView.text.toString().removeSuffix(".pdf").ifBlank { "document" }
+        saveOrganizedLauncher.launch("${base}_organized.pdf")
     }
 
-    private fun promptStickyNote(nx: Float, ny: Float) {
-        val input = EditText(this).apply {
-            hint = "Enter sticky note comment…"
-            minLines = 2
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Pin PDF Sticky Note")
-            .setMessage("Saved as a standard PDF comment annotation (PDAnnotationText):")
-            .setView(input)
-            .setPositiveButton("Pin Note") { _, _ ->
-                val txt = input.text.toString().trim()
-                if (txt.isNotEmpty()) {
-                    inkOverlay.addStickyNote(nx, ny, txt)
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+    override fun onLaunchFormSave(values: Map<String, String>, flatten: Boolean) {
+        pendingFormValues = values
+        pendingFormFlatten = flatten
+        val base = titleView.text.toString().removeSuffix(".pdf").ifBlank { "document" }
+        saveFilledFormLauncher.launch("${base}_filled.pdf")
     }
 
-    private fun showSignatureLibrarySheet(onPick: (SavedSignature) -> Unit) {
-        val sheet = BottomSheetDialog(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
-            setPadding(dp(20), dp(16), dp(20), dp(24))
-        }
-        container.addView(TextView(this).apply {
-            text = "Saved Signatures"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            setPadding(0, 0, 0, dp(4))
-        })
-        container.addView(TextView(this).apply {
-            text = "Draw your signature once and stamp it onto any PDF with one tap."
-            textSize = 12.5f
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-            setPadding(0, 0, 0, dp(12))
-        })
+    private fun promptTextStamp(nx: Float, ny: Float) = ReaderSheets.promptTextStamp(this, nx, ny)
 
-        val newBtn = TextView(this).apply {
-            text = "+  Draw & Save New Signature"
-            textSize = 14f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            minimumHeight = dp(46)
-            background = UiTokens.rippleBg(this@OfflinePdfActivity, UiTokens.BRAND_PRIMARY, 10)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(12)) }
-            setOnClickListener {
-                sheet.dismiss()
-                showDrawSignatureDialog { created -> onPick(created) }
-            }
-        }
-        container.addView(newBtn)
+    private fun promptStickyNote(nx: Float, ny: Float) = ReaderSheets.promptStickyNote(this, nx, ny)
 
-        val saved = SignatureStore.list(this)
-        if (saved.isEmpty()) {
-            container.addView(TextView(this).apply {
-                text = "No saved signatures yet. Tap above to draw and save your first signature."
-                textSize = 13f
-                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-                setPadding(0, dp(4), 0, dp(8))
-            })
-        } else {
-            for (sig in saved) {
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = UiTokens.rippleBg(this@OfflinePdfActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
-                    setPadding(dp(14), dp(12), dp(10), dp(12))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { setMargins(0, dp(4), 0, dp(4)) }
-                    setOnClickListener {
-                        sheet.dismiss()
-                        onPick(sig)
-                    }
-                }
-                row.addView(TextView(this).apply {
-                    text = "${sig.name}  (${sig.strokes.size} strokes)"
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                row.addView(makeMiniPill("Delete") {
-                    SignatureStore.delete(this@OfflinePdfActivity, sig.id)
-                    sheet.dismiss()
-                    showSignatureLibrarySheet(onPick)
-                })
-                container.addView(row)
-            }
-        }
+    private fun showSignatureLibrarySheet(onPick: (SavedSignature) -> Unit) =
+        ReaderSheets.showSignatureLibrarySheet(this, onPick)
 
-        sheet.setContentView(container)
-        sheet.show()
-    }
+    private fun showFormFillSheet() = ReaderSheets.showFormFillSheet(this)
 
-    private fun showDrawSignatureDialog(onSaved: (SavedSignature) -> Unit) {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(8))
-        }
-        val nameInput = EditText(this).apply {
-            hint = "Signature label (e.g. Full Name, Initials)"
-            setText("My Signature")
-        }
-        val pad = InkOverlayView(this).apply {
-            setBackgroundColor(Color.WHITE)
-            activeColor = Color.parseColor("#111827")
-            activeHighlighter = false
-            textStampMode = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(180)
-            ).apply { setMargins(0, dp(10), 0, dp(6)) }
-        }
-        box.addView(nameInput)
-        box.addView(pad)
+    private fun toggleReadAloud() = ttsController.toggleReadAloud()
 
-        AlertDialog.Builder(this)
-            .setTitle("Draw Signature")
-            .setMessage("Sign with your finger or stylus inside the white box:")
-            .setView(box)
-            .setPositiveButton("Save & Stamp") { _, _ ->
-                val raw = pad.getAllStrokes()[0]?.map { it.points } ?: emptyList()
-                val sig = SignatureStore.save(this, nameInput.text.toString(), raw)
-                if (sig != null) {
-                    onSaved(sig)
-                } else {
-                    Toast.makeText(this, "Draw your signature first.", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNeutralButton("Cancel", null)
-            .show()
-    }
-
-    private fun showFormFillSheet() {
-        val srcUri = currentDocUri ?: return
-        val pw = currentPassword
-        val sheet = BottomSheetDialog(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
-            setPadding(dp(18), dp(14), dp(18), dp(22))
-        }
-        container.addView(TextView(this).apply {
-            text = "Fill PDF Form (100% Offline)"
-            textSize = 17.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            setPadding(0, 0, 0, dp(8))
-        })
-        val statusLbl = TextView(this).apply {
-            text = "Inspecting AcroForm fields…"
-            textSize = 13f
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-            setPadding(0, 0, 0, dp(10))
-        }
-        container.addView(statusLbl)
-
-        val fieldsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.50f).toInt()
-            )
-            addView(fieldsBox)
-        }
-        container.addView(scroll)
-
-        val flattenBox = CheckBox(this).apply {
-            text = "Flatten form fields (lock permanently into PDF)"
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            textSize = 13f
-            setPadding(0, dp(8), 0, dp(8))
-            visibility = View.GONE
-        }
-        container.addView(flattenBox)
-
-        val saveBtn = TextView(this).apply {
-            text = "Save Filled PDF"
-            textSize = 14.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            minimumHeight = dp(48)
-            background = UiTokens.rippleBg(this@OfflinePdfActivity, UiTokens.BRAND_PRIMARY, 12)
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(8), 0, 0) }
-        }
-        container.addView(saveBtn)
-
-        sheet.setContentView(container)
-        sheet.show()
-
-        renderExecutor.execute {
-            val fields = try {
-                MobilePdfTools.inspectFormFields(this, srcUri, pw)
-            } catch (_: Exception) {
-                emptyList()
-            }
-            runOnUiThread {
-                if (!sheet.isShowing) return@runOnUiThread
-                if (fields.isEmpty()) {
-                    statusLbl.text = "No interactive AcroForm fields found in this PDF. Tip: Use Fill & Sign → Text / Date to type on flat/scanned forms!"
-                    return@runOnUiThread
-                }
-                statusLbl.text = "Found ${fields.size} interactive field(s):"
-                flattenBox.visibility = View.VISIBLE
-                saveBtn.visibility = View.VISIBLE
-                val getters = LinkedHashMap<String, () -> String>()
-
-                for (f in fields) {
-                    if (f.fieldType == "checkbox") {
-                        val cb = CheckBox(this).apply {
-                            text = f.label
-                            isChecked = f.value == "true"
-                            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-                            textSize = 14f
-                            setPadding(dp(4), dp(8), dp(4), dp(8))
-                        }
-                        fieldsBox.addView(cb)
-                        getters[f.fullyQualifiedName] = { if (cb.isChecked) "true" else "false" }
-                    } else {
-                        fieldsBox.addView(TextView(this).apply {
-                            text = if (f.options.isNotEmpty()) "${f.label} (${f.options.joinToString(", ")})" else f.label
-                            textSize = 12.5f
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-                            setPadding(0, dp(8), 0, dp(4))
-                        })
-                        val ed = EditText(this).apply {
-                            setText(f.value)
-                            hint = f.label
-                            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-                            setHintTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-                            textSize = 14f
-                            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
-                            setPadding(dp(12), dp(10), dp(12), dp(10))
-                        }
-                        fieldsBox.addView(ed)
-                        getters[f.fullyQualifiedName] = { ed.text.toString() }
-                    }
-                }
-
-                saveBtn.setOnClickListener {
-                    val map = LinkedHashMap<String, String>()
-                    for ((k, fn) in getters) map[k] = fn()
-                    pendingFormValues = map
-                    pendingFormFlatten = flattenBox.isChecked
-                    sheet.dismiss()
-                    val base = titleView.text.toString().removeSuffix(".pdf").ifBlank { "document" }
-                    saveFilledFormLauncher.launch("${base}_filled.pdf")
-                }
-            }
-        }
-    }
-
-    private fun buildTtsBar(): LinearLayout {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.SURFACE_FLOATING, 14, UiTokens.ACCENT_GREEN)
-            setPadding(dp(12), dp(8), dp(10), dp(8))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP
-            ).apply { setMargins(dp(12), dp(64), dp(12), 0) }
-        }
-        ttsStatusLabel = TextView(this).apply {
-            text = "Read Aloud"
-            textSize = 13.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        ttsSpeedBtn = makeMiniPill("1.0x") {
-            ttsRate = when {
-                ttsRate < 1.1f -> 1.25f
-                ttsRate < 1.4f -> 1.5f
-                ttsRate < 1.65f -> 1.75f
-                else -> 1.0f
-            }
-            ttsSpeedBtn.text = "${ttsRate}x"
-            ttsEngine?.setSpeechRate(ttsRate)
-            if (ttsSpeaking) speakCurrentPage()
-        }
-        val stopBtn = makeMiniPill("Stop") { stopReadAloud() }
-        bar.addView(ttsStatusLabel)
-        bar.addView(ttsSpeedBtn)
-        bar.addView(stopBtn)
-        return bar
-    }
-
-    private fun toggleReadAloud() {
-        if (ttsSpeaking) {
-            stopReadAloud()
-            return
-        }
-        if (ttsEngine == null) {
-            ttsSpeaking = true
-            ttsStatusLabel.text = "Starting offline voice…"
-            ttsBar.visibility = View.VISIBLE
-            ttsEngine = TextToSpeech(this) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    ttsReady = true
-                    ttsEngine?.setSpeechRate(ttsRate)
-                    ttsEngine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {}
-                        override fun onError(utteranceId: String?) {}
-                        override fun onDone(utteranceId: String?) {
-                            runOnUiThread {
-                                if (!ttsSpeaking || isFinishing || isDestroyed) return@runOnUiThread
-                                if (pageIndex + 1 < pageCount) {
-                                    goToPage(pageIndex + 1)
-                                    speakCurrentPage()
-                                } else {
-                                    stopReadAloud()
-                                }
-                            }
-                        }
-                    })
-                    runOnUiThread {
-                        if (ttsSpeaking && !isFinishing && !isDestroyed && !renderExecutor.isShutdown) {
-                            speakCurrentPage()
-                        }
-                    }
-                } else {
-                    runOnUiThread {
-                        ttsSpeaking = false
-                        ttsReady = false
-                        try { ttsEngine?.shutdown() } catch (_: Exception) {}
-                        ttsEngine = null
-                        if (isFinishing || isDestroyed) return@runOnUiThread
-                        ttsBar.visibility = View.GONE
-                        Toast.makeText(this, "Text-to-Speech engine unavailable on this device.", Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        } else if (ttsReady) {
-            speakCurrentPage()
-        }
-    }
-
-    private fun speakCurrentPage() {
-        if (isFinishing || isDestroyed || renderExecutor.isShutdown) return
-        val doc = synchronized(docLock) { document } ?: return
-        val targetPage = pageIndex
-        ttsSpeaking = true
-        ttsBar.visibility = View.VISIBLE
-        ttsStatusLabel.text = "Reading Page ${targetPage + 1} / $pageCount"
-        renderExecutor.execute {
-            val text = try {
-                doc.extractPageText(targetPage).replace(Regex("\\s+"), " ").trim()
-            } catch (_: Exception) {
-                ""
-            }
-            runOnUiThread {
-                if (!ttsSpeaking || isFinishing || isDestroyed) return@runOnUiThread
-                if (text.isBlank()) {
-                    if (targetPage + 1 < pageCount) {
-                        goToPage(targetPage + 1)
-                        speakCurrentPage()
-                    } else {
-                        Toast.makeText(this, "No readable text found on this page.", Toast.LENGTH_SHORT).show()
-                        stopReadAloud()
-                    }
-                    return@runOnUiThread
-                }
-                val clipped = if (text.length > 3600) text.substring(0, 3600) else text
-                ttsEngine?.setSpeechRate(ttsRate)
-                ttsEngine?.speak(clipped, TextToSpeech.QUEUE_FLUSH, null, "zpdf_page_$targetPage")
-            }
-        }
-    }
-
-    private fun stopReadAloud() {
-        ttsSpeaking = false
-        try { ttsEngine?.stop() } catch (_: Exception) {}
-        if (::ttsBar.isInitialized) ttsBar.visibility = View.GONE
-    }
+    private fun stopReadAloud() = ttsController.stopReadAloud()
 
     private fun sendCurrentDocToDesktop() {
         val uri = currentDocUri ?: return
@@ -1637,467 +1286,24 @@ class OfflinePdfActivity : AppCompatActivity() {
         }
     }
 
-    private fun showSearchSheet() {
+    private fun showSearchSheet() = ReaderSheets.showSearchSheet(this)
+
+    private fun showTocSheet() = ReaderSheets.showTocSheet(this)
+
+    private fun showPageTextSheet() = ReaderSheets.showPageTextSheet(this)
+
+    private fun showThumbnailGridSheet() = ReaderSheets.showThumbnailGridSheet(this)
+
+    private fun printCurrentDocument() {
         val doc = synchronized(docLock) { document } ?: return
-        val sheet = BottomSheetDialog(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#161B22"))
-            setPadding(dp(16), dp(14), dp(16), dp(18))
+        val printManager = getSystemService(Context.PRINT_SERVICE) as? PrintManager
+        if (printManager == null) {
+            Toast.makeText(this, "Print service unavailable on this device.", Toast.LENGTH_SHORT).show()
+            return
         }
-        container.addView(TextView(this).apply {
-            text = "Search Document"
-            setTextColor(Color.WHITE)
-            textSize = 16.5f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(10))
-        })
-
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(10)) }
-        }
-        val input = EditText(this).apply {
-            hint = "Find words or phrases…"
-            setHintTextColor(Color.parseColor("#6B7280"))
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            background = pillBg("#0E1117", dp(10).toFloat(), strokeColor = "#2E3646")
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, dp(8), 0)
-            }
-        }
-        val goBtn = TextView(this).apply {
-            text = "Search"
-            textSize = 13.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = pillBg("#EA4335", dp(10).toFloat())
-            setPadding(dp(14), dp(11), dp(14), dp(11))
-        }
-        bar.addView(input)
-        bar.addView(goBtn)
-        container.addView(bar)
-
-        val statusView = TextView(this).apply {
-            text = "100% offline full-text search"
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#9CA3AF"))
-            setPadding(0, 0, 0, dp(8))
-        }
-        container.addView(statusView)
-
-        val resultsList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.45f).toInt()
-            )
-            addView(resultsList)
-        }
-        container.addView(scroll)
-
-        var searchGen = 0
-        fun runSearch() {
-            val q = input.text.toString().trim()
-            if (q.isEmpty() || isFinishing || isDestroyed || renderExecutor.isShutdown) return
-            val myGen = ++searchGen
-            statusView.text = "Searching $pageCount pages…"
-            resultsList.removeAllViews()
-            renderExecutor.execute {
-                val hits = try {
-                    doc.searchText(q, maxHits = 80)
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed || !sheet.isShowing || myGen != searchGen) return@runOnUiThread
-                    val totalMatches = hits.sumOf { it.matchCount }
-                    statusView.text = if (hits.isEmpty()) {
-                        "No matches found for \"$q\"."
-                    } else {
-                        "$totalMatches match(es) across ${hits.size} page(s)"
-                    }
-                    resultsList.removeAllViews()
-                    for (hit in hits) {
-                        val card = LinearLayout(this).apply {
-                            orientation = LinearLayout.VERTICAL
-                            background = pillBg("#1E2532", dp(10).toFloat(), strokeColor = "#2B3344")
-                            setPadding(dp(12), dp(10), dp(12), dp(10))
-                            layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT
-                            ).apply { setMargins(0, dp(4), 0, dp(4)) }
-                            setOnClickListener {
-                                sheet.dismiss()
-                                goToPage(hit.pageIndex)
-                            }
-                        }
-                        card.addView(TextView(this).apply {
-                            text = "Page ${hit.pageIndex + 1}  ·  ${hit.matchCount} match${if (hit.matchCount == 1) "" else "es"}"
-                            textSize = 12f
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(Color.parseColor("#F87171"))
-                        })
-                        val span = SpannableString(hit.snippet)
-                        val lower = hit.snippet.lowercase()
-                        val ql = q.lowercase()
-                        if (ql.isNotEmpty()) {
-                            var p = lower.indexOf(ql)
-                            while (p >= 0) {
-                                val start = p.coerceIn(0, span.length)
-                                val end = (p + ql.length).coerceIn(start, span.length)
-                                if (end > start) {
-                                    span.setSpan(
-                                        BackgroundColorSpan(Color.parseColor("#854D0E")),
-                                        start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                                    )
-                                    span.setSpan(
-                                        ForegroundColorSpan(Color.WHITE),
-                                        start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                                    )
-                                }
-                                p = lower.indexOf(ql, p + ql.length)
-                            }
-                        }
-                        card.addView(TextView(this).apply {
-                            text = span
-                            textSize = 13f
-                            setTextColor(Color.parseColor("#E5E7EB"))
-                            setPadding(0, dp(4), 0, 0)
-                        })
-                        resultsList.addView(card)
-                    }
-                }
-            }
-        }
-
-        goBtn.setOnClickListener { runSearch() }
-        input.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                runSearch()
-                true
-            } else false
-        }
-
-        sheet.setContentView(container)
-        sheet.show()
-    }
-
-    private fun showTocSheet() {
-        val doc = synchronized(docLock) { document } ?: return
-        val sheet = BottomSheetDialog(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#161B22"))
-            setPadding(dp(16), dp(14), dp(16), dp(18))
-        }
-        container.addView(TextView(this).apply {
-            text = "Table of Contents"
-            setTextColor(Color.WHITE)
-            textSize = 16.5f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(10))
-        })
-        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val loading = TextView(this).apply {
-            text = "Loading outline…"
-            textSize = 13.5f
-            setTextColor(Color.parseColor("#9CA3AF"))
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        listBox.addView(loading)
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.52f).toInt()
-            )
-            addView(listBox)
-        }
-        container.addView(scroll)
-        sheet.setContentView(container)
-        sheet.show()
-
-        renderExecutor.execute {
-            val entries = try {
-                doc.getTableOfContents()
-            } catch (_: Exception) {
-                emptyList()
-            }
-            runOnUiThread {
-                if (!sheet.isShowing) return@runOnUiThread
-                listBox.removeAllViews()
-                if (entries.isEmpty()) {
-                    listBox.addView(TextView(this).apply {
-                        text = "This document has no embedded Table of Contents. Use Pages or Search to navigate."
-                        textSize = 13.5f
-                        setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
-                        setPadding(0, dp(10), 0, dp(10))
-                    })
-                    return@runOnUiThread
-                }
-                for (entry in entries) {
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        background = pillBg("#1E2532", dp(10).toFloat())
-                        setPadding(dp(12 + entry.level * 14), dp(10), dp(12), dp(10))
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { setMargins(0, dp(3), 0, dp(3)) }
-                        setOnClickListener {
-                            sheet.dismiss()
-                            goToPage(entry.pageIndex)
-                        }
-                    }
-                    row.addView(TextView(this).apply {
-                        text = entry.title
-                        textSize = if (entry.level == 0) 14f else 13f
-                        setTypeface(null, if (entry.level == 0) Typeface.BOLD else Typeface.NORMAL)
-                        setTextColor(if (entry.level == 0) Color.WHITE else Color.parseColor("#CBD5E1"))
-                        maxLines = 2
-                        ellipsize = TextUtils.TruncateAt.END
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    })
-                    row.addView(TextView(this).apply {
-                        text = "p.${entry.pageIndex + 1}"
-                        textSize = 12f
-                        setTextColor(Color.parseColor("#F87171"))
-                        setPadding(dp(8), 0, 0, 0)
-                    })
-                    listBox.addView(row)
-                }
-            }
-        }
-    }
-
-    private fun showPageTextSheet() {
-        val doc = synchronized(docLock) { document } ?: return
-        val curPage = pageIndex
-        val sheet = BottomSheetDialog(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#161B22"))
-            setPadding(dp(16), dp(14), dp(16), dp(18))
-        }
-        val hdr = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
-        }
-        hdr.addView(TextView(this).apply {
-            text = "Page ${curPage + 1} Text"
-            setTextColor(Color.WHITE)
-            textSize = 16.5f
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        var extracted = ""
-        val copyBtn = makeMiniPill("Copy All") {
-            if (extracted.isNotBlank()) {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("ZPDF Page ${curPage + 1}", extracted))
-                Toast.makeText(this, "Copied page ${curPage + 1} text", Toast.LENGTH_SHORT).show()
-            }
-        }
-        val shareBtn = makeMiniPill("Share") {
-            if (extracted.isNotBlank()) {
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, extracted)
-                }
-                startActivity(Intent.createChooser(send, "Share Page Text"))
-            }
-        }
-        hdr.addView(copyBtn)
-        hdr.addView(shareBtn)
-        container.addView(hdr)
-
-        val textView = TextView(this).apply {
-            text = "Extracting text…"
-            textSize = 14f
-            setTextColor(Color.parseColor("#E5E7EB"))
-            setTextIsSelectable(true)
-            setLineSpacing(4f, 1.25f)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            background = pillBg("#0E1117", dp(12).toFloat(), strokeColor = "#262D3A")
-        }
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.52f).toInt()
-            )
-            addView(textView)
-        }
-        container.addView(scroll)
-        sheet.setContentView(container)
-        sheet.show()
-
-        renderExecutor.execute {
-            var txt = try {
-                doc.extractPageText(curPage)
-            } catch (_: Exception) {
-                ""
-            }
-            var usedOcr = false
-            if (txt.isBlank()) {
-                runOnUiThread {
-                    if (sheet.isShowing) {
-                        textView.text = "No embedded text — running on-device OCR (100% offline)…"
-                    }
-                }
-                try {
-                    val bmp = synchronized(docLock) {
-                        doc.renderPage(curPage, 1600, false, 0)
-                    }
-                    if (bmp != null) {
-                        try {
-                            txt = OfflineOcrEngine.recognizeBitmap(bmp).fullText
-                            if (txt.isNotBlank()) usedOcr = true
-                        } finally {
-                            bmp.recycle()
-                        }
-                    }
-                } catch (_: Exception) {
-                }
-            }
-            runOnUiThread {
-                if (!sheet.isShowing) return@runOnUiThread
-                extracted = txt
-                textView.text = when {
-                    txt.isNotBlank() && usedOcr -> "[On-Device OCR]\n\n$txt"
-                    txt.isNotBlank() -> txt
-                    else -> "(No text detected on this page.)"
-                }
-            }
-        }
-    }
-
-    private fun showThumbnailGridSheet() {
-        if (pageCount <= 0) return
-        val isPdf = synchronized(docLock) { document?.formatBadge == "PDF" }
-        val ops = MutableList(pageCount) { PageOrganizeOp(it, 0) }
-        var organizeMode = false
-
-        val sheet = BottomSheetDialog(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
-            setPadding(dp(12), dp(14), dp(12), dp(16))
-        }
-        val hdr = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), 0, dp(6), dp(10))
-        }
-        val titleLbl = TextView(this).apply {
-            text = "All Pages ($pageCount)"
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            textSize = 16f
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        lateinit var gridAdapter: ThumbnailGridAdapter
-        lateinit var organizeBtn: TextView
-        lateinit var saveOrgBtn: TextView
-
-        saveOrgBtn = TextView(this).apply {
-            text = "Save PDF"
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            minimumHeight = dp(40)
-            visibility = View.GONE
-            background = UiTokens.rippleBg(this@OfflinePdfActivity, UiTokens.BRAND_PRIMARY, 10)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(6), 0, 0, 0) }
-            setOnClickListener {
-                pendingOrganizeOps = ops.toList()
-                sheet.dismiss()
-                val base = titleView.text.toString().removeSuffix(".pdf").ifBlank { "document" }
-                saveOrganizedLauncher.launch("${base}_organized.pdf")
-            }
-        }
-
-        organizeBtn = makeMiniPill("Organize") {
-            organizeMode = !organizeMode
-            organizeBtn.text = if (organizeMode) "Cancel" else "Organize"
-            saveOrgBtn.visibility = if (organizeMode) View.VISIBLE else View.GONE
-            titleLbl.text = if (organizeMode) "Tap a page to edit (${ops.size})" else "All Pages ($pageCount)"
-            if (!organizeMode) {
-                ops.clear()
-                for (i in 0 until pageCount) ops.add(PageOrganizeOp(i, 0))
-            }
-            gridAdapter.notifyDataSetChanged()
-        }.apply {
-            visibility = if (isPdf) View.VISIBLE else View.GONE
-        }
-
-        hdr.addView(titleLbl)
-        hdr.addView(organizeBtn)
-        hdr.addView(saveOrgBtn)
-        container.addView(hdr)
-
-        gridAdapter = ThumbnailGridAdapter(ops, isOrganizeMode = { organizeMode }) { pos ->
-            if (!organizeMode) {
-                sheet.dismiss()
-                goToPage(ops[pos].sourcePageIndex)
-            } else {
-                val item = ops[pos]
-                val actions = mutableListOf("Rotate 90° CW")
-                if (pos > 0) actions.add("Move Left")
-                if (pos < ops.size - 1) actions.add("Move Right")
-                if (ops.size > 1) actions.add("Delete Page")
-                AlertDialog.Builder(this@OfflinePdfActivity)
-                    .setTitle("Page ${pos + 1} (Orig p.${item.sourcePageIndex + 1})")
-                    .setItems(actions.toTypedArray()) { _, which ->
-                        when (actions[which]) {
-                            "Rotate 90° CW" -> ops[pos] = item.copy(extraRotationDeg = (item.extraRotationDeg + 90) % 360)
-                            "Move Left" -> {
-                                val prev = ops[pos - 1]
-                                ops[pos - 1] = item
-                                ops[pos] = prev
-                            }
-                            "Move Right" -> {
-                                val next = ops[pos + 1]
-                                ops[pos + 1] = item
-                                ops[pos] = next
-                            }
-                            "Delete Page" -> ops.removeAt(pos)
-                        }
-                        titleLbl.text = "Tap a page to edit (${ops.size})"
-                        gridAdapter.notifyDataSetChanged()
-                    }
-                    .show()
-            }
-        }
-
-        val grid = RecyclerView(this).apply {
-            layoutManager = GridLayoutManager(this@OfflinePdfActivity, 3)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.62f).toInt()
-            )
-            adapter = gridAdapter
-            scrollToPosition(pageIndex)
-        }
-        container.addView(grid)
-        sheet.setContentView(container)
-        sheet.show()
+        val safeTitle = doc.title.ifBlank { "ZPDF Document" }
+        val adapter = PdfPrintDocumentAdapter(this, doc, docLock, safeTitle)
+        printManager.print("ZPDF: $safeTitle", adapter, PrintAttributes.Builder().build())
     }
 
     private fun shareCurrentDocument() {
@@ -2229,7 +1435,7 @@ class OfflinePdfActivity : AppCompatActivity() {
         }
     }
 
-    private fun makeMiniPill(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+    override fun makeMiniPill(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
         textSize = 13f
         setTypeface(null, Typeface.BOLD)
@@ -2245,7 +1451,7 @@ class OfflinePdfActivity : AppCompatActivity() {
         setOnClickListener { onClick() }
     }
 
-    private fun pillBg(fillHex: String, radiusPx: Float, strokeColor: String? = null): GradientDrawable {
+    override fun pillBg(fillHex: String, radiusPx: Float, strokeColor: String? = null): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radiusPx
@@ -2261,181 +1467,34 @@ class OfflinePdfActivity : AppCompatActivity() {
         else -> "Light"
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    override fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    // --- Continuous Vertical Scroll Adapter ---
-    private inner class VerticalPageAdapter : RecyclerView.Adapter<VerticalPageAdapter.PageVH>() {
-        inner class PageVH(val frame: FrameLayout, val image: ImageView, val badge: TextView) :
-            RecyclerView.ViewHolder(frame) {
-            var boundPage = -1
-        }
+    override fun onPause() {
+        super.onPause()
+        flushProgressUpdate()
+    }
 
-        override fun getItemCount(): Int = pageCount
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageVH {
-            val frame = FrameLayout(parent.context).apply {
-                layoutParams = RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(dp(6), dp(5), dp(6), dp(5)) }
-                setBackgroundColor(Color.parseColor("#1B202A"))
-            }
-            val img = ImageView(parent.context).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
-                )
-                adjustViewBounds = true
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                minimumHeight = (resources.displayMetrics.widthPixels * 1.25f).toInt()
-                setOnClickListener { toggleBars() }
-            }
-            val badge = TextView(parent.context).apply {
-                textSize = 10.5f
-                setTextColor(Color.parseColor("#D1D5DB"))
-                background = pillBg("#B3111318", dp(6).toFloat())
-                setPadding(dp(7), dp(2), dp(7), dp(2))
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM or Gravity.END
-                ).apply { setMargins(0, 0, dp(8), dp(8)) }
-            }
-            frame.addView(img)
-            frame.addView(badge)
-            return PageVH(frame, img, badge)
-        }
-
-        override fun onBindViewHolder(holder: PageVH, position: Int) {
-            holder.boundPage = position
-            holder.badge.text = "${position + 1}"
-            holder.image.colorFilter = currentColorFilter()
-
-            val targetW = defaultPageWidthPx()
-            val widthBucket = (targetW / 120) * 120
-            val k = bitmapCache.key(position, widthBucket, cropMargins, rotationDeg)
-            val cached = bitmapCache.get(k)
-            if (cached != null) {
-                holder.image.setImageBitmap(cached)
-                return
-            }
-            holder.image.setImageDrawable(null)
-            val gen = renderGen.get()
-            renderExecutor.execute {
-                if (gen != renderGen.get()) return@execute
-                val bmp = synchronized(docLock) {
-                    document?.renderPage(position, targetW, cropMargins = cropMargins, rotationDeg = rotationDeg)
-                } ?: return@execute
-                bitmapCache.put(k, bmp)
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed && gen == renderGen.get() && holder.boundPage == position) {
-                        holder.image.setImageBitmap(bmp)
-                        holder.image.colorFilter = currentColorFilter()
-                    }
-                }
-            }
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_MODERATE) {
+            bitmapCache.clear()
+            synchronized(docLock) { document?.trimMemory() }
+        } else if (level >= TRIM_MEMORY_RUNNING_MODERATE) {
+            bitmapCache.trimToHalf()
         }
     }
 
-    // --- 3-Column Thumbnail Grid & Page Organizer Adapter ---
-    private inner class ThumbnailGridAdapter(
-        val ops: List<PageOrganizeOp>,
-        val isOrganizeMode: () -> Boolean,
-        val onSelect: (Int) -> Unit,
-    ) : RecyclerView.Adapter<ThumbnailGridAdapter.ThumbVH>() {
-        inner class ThumbVH(val card: LinearLayout, val img: ImageView, val lbl: TextView) :
-            RecyclerView.ViewHolder(card) {
-            var boundPage = -1
-        }
-
-        override fun getItemCount(): Int = ops.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ThumbVH {
-            val card = LinearLayout(parent.context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(4), dp(4), dp(4), dp(6))
-                layoutParams = RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
-            }
-            val img = ImageView(parent.context).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(140)
-                )
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setBackgroundColor(Color.parseColor("#0E1117"))
-            }
-            val lbl = TextView(parent.context).apply {
-                textSize = 11.5f
-                setTextColor(Color.parseColor("#D1D5DB"))
-                gravity = Gravity.CENTER
-                setPadding(0, dp(4), 0, 0)
-            }
-            card.addView(img)
-            card.addView(lbl)
-            return ThumbVH(card, img, lbl)
-        }
-
-        override fun onBindViewHolder(holder: ThumbVH, position: Int) {
-            val op = ops[position]
-            val srcPage = op.sourcePageIndex
-            val totalRot = (rotationDeg + op.extraRotationDeg) % 360
-            holder.boundPage = position
-            val isCurrent = (!isOrganizeMode() && srcPage == pageIndex)
-            holder.card.background = pillBg(
-                "#1F2633",
-                dp(10).toFloat(),
-                strokeColor = when {
-                    isOrganizeMode() -> "#38BDF8"
-                    isCurrent -> "#EA4335"
-                    else -> "#2B3344"
-                }
-            )
-            holder.lbl.text = if (op.extraRotationDeg != 0) {
-                "Page ${position + 1} (${op.extraRotationDeg}°)"
-            } else {
-                "Page ${position + 1}"
-            }
-            holder.lbl.setTextColor(
-                when {
-                    isOrganizeMode() -> Color.parseColor("#38BDF8")
-                    isCurrent -> Color.parseColor("#F87171")
-                    else -> Color.parseColor("#D1D5DB")
-                }
-            )
-            holder.card.setOnClickListener { onSelect(position) }
-
-            val thumbKey = bitmapCache.key(srcPage, 240, crop = false, rot = totalRot)
-            val cached = bitmapCache.get(thumbKey)
-            if (cached != null) {
-                holder.img.setImageBitmap(cached)
-                return
-            }
-            holder.img.setImageDrawable(null)
-            val gen = renderGen.get()
-            renderExecutor.execute {
-                if (gen != renderGen.get()) return@execute
-                val bmp = synchronized(docLock) {
-                    document?.renderPage(srcPage, 240, cropMargins = false, rotationDeg = totalRot)
-                } ?: return@execute
-                bitmapCache.put(thumbKey, bmp)
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed && gen == renderGen.get() && holder.boundPage == position) {
-                        holder.img.setImageBitmap(bmp)
-                    }
-                }
-            }
-        }
+    override fun onLowMemory() {
+        super.onLowMemory()
+        bitmapCache.clear()
+        synchronized(docLock) { document?.trimMemory() }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        stopReadAloud()
-        try { ttsEngine?.shutdown() } catch (_: Exception) {}
-        ttsEngine = null
+        flushProgressUpdate()
+        mainHandler.removeCallbacksAndMessages(null)
+        ttsController.shutdown()
         renderGen.incrementAndGet()
         renderExecutor.execute {
             synchronized(docLock) {
@@ -2445,6 +1504,7 @@ class OfflinePdfActivity : AppCompatActivity() {
             bitmapCache.clear()
         }
         renderExecutor.shutdown()
+        progressExecutor.shutdown()
     }
 
     companion object {
@@ -2476,206 +1536,5 @@ class OfflinePdfActivity : AppCompatActivity() {
             if (uri != null) i.putExtra(EXTRA_PDF_URI, uri.toString())
             context.startActivity(i)
         }
-    }
-}
-
-/**
- * Pro pinch-to-zoom, clamped pan, smart double-tap (1x <-> 2.5x at tap point),
- * high-DPI zoom callback, center-tap fullscreen toggle, and swipe-to-turn ImageView.
- */
-private class ZoomPdfImageView(context: Context) : ImageView(context) {
-    var onSwipePage: ((Int) -> Unit)? = null
-    var onCenterTap: (() -> Unit)? = null
-    var onZoomSettled: ((Float) -> Unit)? = null
-
-    private val imgMatrix = Matrix()
-    private val matVals = FloatArray(9)
-    private var baseScale = 1f
-    private var currentScale = 1f
-    private var lastX = 0f
-    private var lastY = 0f
-    private var dragging = false
-    private var currentBitmap: Bitmap? = null
-
-    private val scaleDetector = ScaleGestureDetector(
-        context,
-        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val next = (currentScale * detector.scaleFactor).coerceIn(1f, 5f)
-                val applied = next / currentScale
-                currentScale = next
-                imgMatrix.postScale(applied, applied, detector.focusX, detector.focusY)
-                clampTranslation()
-                imageMatrix = imgMatrix
-                return true
-            }
-
-            override fun onScaleEnd(detector: ScaleGestureDetector) {
-                onZoomSettled?.invoke(currentScale)
-            }
-        }
-    )
-
-    private val gestureDetector = GestureDetector(
-        context,
-        object : GestureDetector.SimpleOnGestureListener() {
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                onCenterTap?.invoke()
-                return true
-            }
-
-            override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (currentScale > 1.15f) {
-                    fitToView()
-                } else {
-                    val target = 2.5f
-                    val applied = target / currentScale
-                    currentScale = target
-                    imgMatrix.postScale(applied, applied, e.x, e.y)
-                    clampTranslation()
-                    imageMatrix = imgMatrix
-                    onZoomSettled?.invoke(currentScale)
-                }
-                return true
-            }
-
-            override fun onFling(
-                e1: MotionEvent?,
-                e2: MotionEvent,
-                velocityX: Float,
-                velocityY: Float
-            ): Boolean {
-                if (e1 == null || currentScale > 1.05f) return false
-                val dx = e2.x - e1.x
-                val dy = e2.y - e1.y
-                if (abs(dx) > 90f && abs(dx) > abs(dy) * 1.4f && abs(velocityX) > 220f) {
-                    onSwipePage?.invoke(if (dx < 0f) 1 else -1)
-                    return true
-                }
-                return false
-            }
-        }
-    )
-
-    init {
-        scaleType = ScaleType.MATRIX
-    }
-
-    fun setPageBitmap(bmp: Bitmap, resetZoom: Boolean = true) {
-        val prevScale = currentScale
-        val prevBmp = currentBitmap
-        var normCx = 0.5f
-        var normCy = 0.5f
-        var hadPan = false
-        if (!resetZoom && prevScale > 1.05f && prevBmp != null && prevBmp.width > 0 && prevBmp.height > 0 && width > 0 && height > 0) {
-            val inv = Matrix()
-            if (imgMatrix.invert(inv)) {
-                val centerPt = floatArrayOf(width / 2f, height / 2f)
-                inv.mapPoints(centerPt)
-                normCx = (centerPt[0] / prevBmp.width.toFloat()).coerceIn(0f, 1f)
-                normCy = (centerPt[1] / prevBmp.height.toFloat()).coerceIn(0f, 1f)
-                hadPan = true
-            }
-        }
-        currentBitmap = bmp
-        setImageBitmap(bmp)
-        if (resetZoom || prevScale <= 1.05f) {
-            fitToView()
-        } else {
-            // Preserve current zoom ratio AND exact pan offset when swapping in a higher-DPI bitmap
-            fitToView()
-            val applied = prevScale.coerceIn(1f, 5f)
-            currentScale = applied
-            imgMatrix.postScale(applied, applied, width / 2f, height / 2f)
-            if (hadPan && bmp.width > 0 && bmp.height > 0) {
-                val targetPt = floatArrayOf(normCx * bmp.width.toFloat(), normCy * bmp.height.toFloat())
-                imgMatrix.mapPoints(targetPt)
-                imgMatrix.postTranslate(width / 2f - targetPt[0], height / 2f - targetPt[1])
-            }
-            clampTranslation()
-            imageMatrix = imgMatrix
-        }
-    }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        fitToView()
-    }
-
-    fun getDisplayedPageRect(): RectF? {
-        val bmp = currentBitmap ?: return null
-        if (bmp.width <= 0 || bmp.height <= 0) return null
-        val r = RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat())
-        imgMatrix.mapRect(r)
-        return r
-    }
-
-    private fun fitToView() {
-        val bmp = currentBitmap ?: return
-        if (width <= 0 || height <= 0 || bmp.width <= 0 || bmp.height <= 0) return
-        baseScale = min(width.toFloat() / bmp.width.toFloat(), height.toFloat() / bmp.height.toFloat())
-        val dx = (width - bmp.width * baseScale) / 2f
-        val dy = (height - bmp.height * baseScale) / 2f
-        imgMatrix.reset()
-        imgMatrix.postScale(baseScale, baseScale)
-        imgMatrix.postTranslate(dx, dy)
-        currentScale = 1f
-        imageMatrix = imgMatrix
-    }
-
-    private fun clampTranslation() {
-        val bmp = currentBitmap ?: return
-        if (width <= 0 || height <= 0) return
-        imgMatrix.getValues(matVals)
-        val sx = matVals[Matrix.MSCALE_X]
-        val tx = matVals[Matrix.MTRANS_X]
-        val ty = matVals[Matrix.MTRANS_Y]
-        val contentW = bmp.width * sx
-        val contentH = bmp.height * sx
-
-        val newTx = if (contentW <= width) {
-            (width - contentW) / 2f
-        } else {
-            tx.coerceIn(width - contentW, 0f)
-        }
-        val newTy = if (contentH <= height) {
-            (height - contentH) / 2f
-        } else {
-            ty.coerceIn(height - contentH, 0f)
-        }
-        imgMatrix.postTranslate(newTx - tx, newTy - ty)
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        scaleDetector.onTouchEvent(event)
-        gestureDetector.onTouchEvent(event)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                lastX = event.x
-                lastY = event.y
-                dragging = true
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (dragging && !scaleDetector.isInProgress && currentScale > 1.01f) {
-                    imgMatrix.postTranslate(event.x - lastX, event.y - lastY)
-                    clampTranslation()
-                    imageMatrix = imgMatrix
-                }
-                lastX = event.x
-                lastY = event.y
-            }
-            MotionEvent.ACTION_POINTER_UP -> {
-                val liftedIdx = event.actionIndex
-                val remainIdx = if (liftedIdx == 0) 1 else 0
-                if (remainIdx < event.pointerCount) {
-                    lastX = event.getX(remainIdx)
-                    lastY = event.getY(remainIdx)
-                } else {
-                    dragging = false
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
-        }
-        return true
     }
 }

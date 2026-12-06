@@ -100,7 +100,7 @@ def test_translated_pdf_bg_sampling_preserves_dark_banners():
 def test_android_zoom_fidelity_controls_present():
     android_dir = REPO_ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "tempura446" / "zpdf"
     engine_kt = (android_dir / "DocumentEngine.kt").read_text("utf-8")
-    offline_kt = (android_dir / "OfflinePdfActivity.kt").read_text("utf-8")
+    offline_kt = (android_dir / "OfflinePdfActivity.kt").read_text("utf-8") + "\n" + (android_dir / "ZoomPdfImageView.kt").read_text("utf-8")
 
     # Aspect-ratio-preserving scale cap
     assert "min(safeW.toFloat() / pw, 5400f / ph)" in engine_kt

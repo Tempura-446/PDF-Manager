@@ -85,7 +85,7 @@ def test_frontend_imports_and_tab_doc_fixes():
 
 
 def test_android_v294_bug_sweep_guards():
-    offline = (ANDROID_SRC / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
+    offline = (ANDROID_SRC / "OfflinePdfActivity.kt").read_text(encoding="utf-8") + "\n" + (ANDROID_SRC / "ReaderSheets.kt").read_text(encoding="utf-8")
     assert "if (readingMode != MODE_VERTICAL || annotateMode)" in offline
     assert "password = pw" in offline
     assert "var searchGen = 0" in offline

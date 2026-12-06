@@ -109,5 +109,5 @@ def test_android_kotlin_bug_sweep_guards():
     assert "@Volatile\n    private var missedFrames" in cam_kt
     assert "if (isFinishing || isDestroyed) return@addListener" in cam_kt
 
-    offline_kt = (ANDROID_SRC / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
+    offline_kt = (ANDROID_SRC / "OfflinePdfActivity.kt").read_text(encoding="utf-8") + "\n" + (ANDROID_SRC / "ReaderSheets.kt").read_text(encoding="utf-8")
     assert "p.coerceIn(0, span.length)" in offline_kt

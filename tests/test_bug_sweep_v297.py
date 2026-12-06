@@ -161,7 +161,7 @@ def test_frontend_bug_fixes_v297():
 
 
 def test_android_bug_fixes_v297():
-    offline = (ANDROID / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
+    offline = (ANDROID / "OfflinePdfActivity.kt").read_text(encoding="utf-8") + "\n" + (ANDROID / "ZoomPdfImageView.kt").read_text(encoding="utf-8")
     assert "resetZoom: Boolean = true" in offline
     assert "val isVert = (readingMode == MODE_VERTICAL) && !annotateMode" in offline
     assert "MotionEvent.ACTION_POINTER_UP" in offline
