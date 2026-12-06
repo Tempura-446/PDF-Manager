@@ -13,7 +13,7 @@ const snapReady = import("./snap.js").then((m) => { snap = m; }, () => {});
 let measureSeq = 0;  // numbers the measurements
 // Measurement groups' colours, in the order the groups are made.
 const GROUP_COLORS = ["#2b6cb0", "#c0392b", "#1f8a3b", "#c77700", "#7b3fb5", "#0f8a8a", "#b83280", "#5a6b2c"];
-const MEASURE_KINDS = { distance: "Length", path: "Path", area: "Area", count: "Count", angle: "Angle" };
+const MEASURE_KINDS = { distance: "Length", path: "Path", area: "Area", circle: "Circle", count: "Count", angle: "Angle" };
 const SNAP_PX = 12;  // how close (on screen) a measuring click snaps to a line of the drawing
 const GEOMETRY_PAGES = 8;  // how many pages' lines to keep per document
 const isScale = (s) => !!s && typeof s === "object" && Number.isFinite(s.ratio) && s.ratio > 0 && (s.units === "ft" || s.units === "m") && typeof s.label === "string";
@@ -49,6 +49,7 @@ export const Measuring = (Base) => class extends Base {
       title: "Measure an area: click its corners, then click the first one again (or press Enter)", html: svg("area") + "<span>Area</span>" });
     const tool = (mode, icon, label, title) => el("button", { class: "rd-btn rd-tool", type: "button", "aria-pressed": "false", "data-measure": mode, title, html: svg(icon) + `<span>${label}</span>` });
     this.rectBtn = tool("rect", "rect", "Rectangle", "Measure a rectangular area: click two opposite corners");
+    this.circleBtn = tool("circle", "circle", "Circle", "Measure a circle's radius, diameter, and area: click its centre, then a point on its edge");
     this.cutoutBtn = tool("cutout", "cutout", "Cut-out", "Take an opening (a stair, a shaft, a column) out of an area: click its corners inside the area, then the first one again (or Enter)");
     this.countBtn = tool("count", "count", "Count", "Count things (outlets, doors, fixtures): click each one. Enter starts a new count.");
     this.angleBtn = tool("angle", "angle", "Angle", "Measure an angle: click a point on one line, the corner, then a point on the other line");
@@ -56,6 +57,12 @@ export const Measuring = (Base) => class extends Base {
     this.straightOnly = !!store.get("pdfm-measure-straight", false);
     this.straightBtn = el("button", { class: "rd-btn rd-tool", type: "button", "aria-pressed": String(this.straightOnly),
       title: "Straight only: lines go across or up and down, never at a slant (Shift: steps of 45°)", html: svg("straight") + "<span>Straight</span>" });
+    this.snapEnabled = store.get("pdfm-snap-enabled", true) !== false;
+    this.snapFilters = { end: true, cross: true, center: true, mid: true, perp: true, on: true, ...(store.get("pdfm-snap-filters", null) || {}) };
+    this.alwaysLoupe = !!store.get("pdfm-measure-loupe", false);
+    this.snapBtn = el("button", { class: "rd-btn rd-tool", type: "button", "aria-pressed": String(this.snapEnabled), "aria-expanded": "false", "aria-haspopup": "true",
+      title: "Vector snap settings & magnifier loupe (Alt temporarily disables snapping)", html: svg("magnet") + "<span>Snap</span>" });
+    this.snapMenu = this.#buildSnapMenu();
     this.units = store.get("pdfm-measure-units", "auto");
     this.listBtn = el("button", { class: "rd-btn rd-tool", type: "button", "aria-pressed": "false",
       title: "The list of measurements: values, totals, units, copy", html: svg("list") + "<span>List</span>" });
@@ -71,7 +78,8 @@ export const Measuring = (Base) => class extends Base {
     this.scalebar = el("div", { class: "rd-findbar rd-scalebar", hidden: true, role: "toolbar", "aria-label": "Scale and measuring" },
       el("label", {}, "Sheet scale", this.sheetScaleSelect), this.fromDimensionBtn, el("span", { class: "rd-sep" }),
       el("label", {}, "Zoom to scale", this.viewAtSelect), el("span", { class: "rd-sep" }),
-      this.distanceBtn, this.pathBtn, this.areaBtn, this.rectBtn, this.cutoutBtn, this.countBtn, this.angleBtn, this.straightBtn,
+      this.distanceBtn, this.pathBtn, this.areaBtn, this.rectBtn, this.circleBtn, this.cutoutBtn, this.countBtn, this.angleBtn,
+      this.straightBtn, this.snapBtn,
       el("span", { class: "rd-sep" }), this.listBtn, this.clearMeasuresBtn,
       el("span", { style: "flex:1" }), this.compareBtn, this.calibrateBtn, close);
     this.sheetScaleSelect.addEventListener("change", () => this.#pickSheetScale(this.sheetScaleSelect.value));
@@ -79,7 +87,7 @@ export const Measuring = (Base) => class extends Base {
     this.viewAtSelect.addEventListener("change", () => { if (this.viewAtSelect.value) this._viewAt(this.viewAtSelect.value); });
     this.distanceBtn.addEventListener("click", () => this.measureTool(this.measureMode === "distance" ? null : "distance"));
     this.areaBtn.addEventListener("click", () => this.measureTool(this.measureMode === "area" ? null : "area"));
-    for (const btn of [this.rectBtn, this.cutoutBtn, this.countBtn, this.angleBtn]) {
+    for (const btn of [this.rectBtn, this.circleBtn, this.cutoutBtn, this.countBtn, this.angleBtn]) {
       btn.addEventListener("click", () => {
         if (btn.dataset.measure === "count" && this.measureMode === "count" && this.countTarget) {  // again: a new count
           this.countTarget = null;
@@ -99,9 +107,62 @@ export const Measuring = (Base) => class extends Base {
       store.set("pdfm-measure-straight", this.straightOnly);
       this.straightBtn.setAttribute("aria-pressed", String(this.straightOnly));
     });
+    this.snapBtn.addEventListener("click", (e) => { e.stopPropagation(); this.#toggleSnapMenu(); });
+    document.addEventListener("pointerdown", (e) => {
+      if (this.snapMenu && !this.snapMenu.hidden && !this.snapMenu.contains(e.target) && !this.snapBtn.contains(e.target)) this.#toggleSnapMenu(false);
+    });
     this.listBtn.addEventListener("click", () => this._toggleMeasPanel());
     this.calibrateBtn.addEventListener("click", () => this.calibrateScreen());
     close.addEventListener("click", () => this.toggleScaleBar(false));
+  }
+
+  #buildSnapMenu() {
+    const menu = el("div", { class: "rd-snapmenu", hidden: true, role: "menu", "aria-label": "Snap options" });
+    const row = (label, checked, onChange, cls = "") => {
+      const cb = el("input", { type: "checkbox", checked: checked || null });
+      cb.addEventListener("change", () => onChange(cb.checked));
+      return el("label", { class: "rd-snapopt" + (cls ? " " + cls : "") }, cb, el("span", {}, label));
+    };
+    const master = row("Snap to drawing lines", this.snapEnabled, (v) => {
+      this.snapEnabled = v;
+      store.set("pdfm-snap-enabled", v);
+      this.snapBtn.setAttribute("aria-pressed", String(v));
+      for (const cb of menu.querySelectorAll(".rd-snaptype input")) cb.disabled = !v;
+    }, "rd-snapmaster");
+    const types = [
+      ["end", "Endpoints"],
+      ["cross", "Intersections"],
+      ["center", "Centers & quadrants"],
+      ["mid", "Midpoints"],
+      ["perp", "Perpendicular"],
+      ["on", "On line"],
+    ];
+    const typeRows = types.map(([k, lbl]) => {
+      const r = row(lbl, this.snapFilters[k] !== false, (v) => {
+        this.snapFilters[k] = v;
+        store.set("pdfm-snap-filters", this.snapFilters);
+      }, "rd-snaptype");
+      r.querySelector("input").disabled = !this.snapEnabled;
+      return r;
+    });
+    const loupe = row("Always show magnifier loupe", this.alwaysLoupe, (v) => {
+      this.alwaysLoupe = v;
+      store.set("pdfm-measure-loupe", v);
+    });
+    menu.append(master, el("hr"), ...typeRows, el("hr"), loupe);
+    return menu;
+  }
+
+  #toggleSnapMenu(open = this.snapMenu.hidden) {
+    if (!this.snapMenu) return;
+    if (open && !this.snapMenu.isConnected) (this.root || document.body).append(this.snapMenu);
+    this.snapMenu.hidden = !open;
+    this.snapBtn.setAttribute("aria-expanded", String(open));
+    if (open) {
+      const r = this.snapBtn.getBoundingClientRect();
+      this.snapMenu.style.top = `${Math.round(r.bottom + 4)}px`;
+      this.snapMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - 230, Math.round(r.left)))}px`;
+    }
   }
 
   toggleScaleBar(open = this.scalebar.hidden) {
@@ -109,7 +170,7 @@ export const Measuring = (Base) => class extends Base {
     this.scalebar.hidden = !open;
     this.scaleBtn.setAttribute("aria-expanded", String(open));
     if (open) this._refreshScale(true);
-    else this.measureTool(null);
+    else { this.#toggleSnapMenu(false); this.measureTool(null); }
   }
 
   /** The scale of page ``n``: set by hand for that page, else read from the
@@ -120,6 +181,26 @@ export const Measuring = (Base) => class extends Base {
     const own = tab.scales?.[n];
     if (own === false) return null;
     return own || tab.detected?.get(n) || tab.scales?.["*"] || null;
+  }
+
+  /** The scale at PDF point ``pt`` on page ``n``: honors a manual per-page
+   *  override, else checks multi-viewport ``/VP`` boxes (smallest enclosing
+   *  detail viewport wins), else falls back to #pageScale(n). */
+  #scaleAt(n, pt = null) {
+    const tab = this.activeTab;
+    if (!tab) return null;
+    const own = tab.scales?.[n];
+    if (own === false) return null;
+    if (own) return own;
+    if (pt && tab.viewports?.get(n)?.length > 1) {
+      const vp = measure.scaleAtPoint(tab.viewports.get(n), pt);
+      if (vp) {
+        const near = measure.nearestScale(vp.ratio, vp.units);
+        const label = vp.label || (near.off < 0.005 ? near.scale.label : `1:${+vp.ratio.toFixed(vp.ratio < 10 ? 2 : 0)}`);
+        return { ratio: vp.ratio, units: vp.units, label, stored: true };
+      }
+    }
+    return this.#pageScale(n);
   }
 
   #scaleKey() { return "pdfm-scale:" + this._key(); }
@@ -157,7 +238,10 @@ export const Measuring = (Base) => class extends Base {
       // A scale the drawing program stored in the PDF is exact; the one
       // written on the sheet is read from its text.
       tab.stored ||= this.#storedScales(tab);
-      const stored = (await tab.stored)[n]?.[0];
+      const vpList = (await tab.stored)[n] || [];
+      tab.viewports ||= new Map();
+      if (vpList.length) tab.viewports.set(n, vpList);
+      const stored = vpList[0];
       if (!here()) return;
       if (!stored && !now) {
         await this.#drawn(n);
@@ -417,11 +501,12 @@ export const Measuring = (Base) => class extends Base {
     this.distanceBtn.setAttribute("aria-pressed", String(mode === "distance"));
     this.areaBtn.setAttribute("aria-pressed", String(mode === "area"));
     this.pathBtn.setAttribute("aria-pressed", String(mode === "path"));
-    for (const btn of [this.rectBtn, this.cutoutBtn, this.countBtn, this.angleBtn]) btn.setAttribute("aria-pressed", String(mode === btn.dataset.measure));
+    for (const btn of [this.rectBtn, this.circleBtn, this.cutoutBtn, this.countBtn, this.angleBtn]) btn.setAttribute("aria-pressed", String(mode === btn.dataset.measure));
     this.countTarget = null;
     if (!mode) this.selected = null;
     this.fromDimensionBtn.setAttribute("aria-pressed", String(mode === "calibrate"));
     if (mode === "path") this.toast("Click along the run of lines; Enter, a double-click or Path again for the total. Backspace takes back a point.", 5000);
+    else if (mode === "circle") this.toast("Click the centre of the circle, then a point on its edge.", 5000);
     else if (mode === "count") this.toast("Click each thing to count it; each gets a number. Enter (or Count again) starts a new count, e.g. for another kind of fixture.", 6000);
     else if (mode === "cutout") this.toast("Click the corners of the opening inside an area, then the first corner again (or Enter): it's taken off that area.", 6000);
     else if (mode === "angle") this.toast("Click a point on one line, then the corner, then a point on the other line.", 5000);
@@ -445,23 +530,38 @@ export const Measuring = (Base) => class extends Base {
     this._drawAllMeasures();
   }
 
-  /** For the Dimension markup (annotate.js): ``pdf`` moved onto the
-   *  drawing's lines near it, as a measuring click is; as it was if there's
-   *  nothing near or the lines aren't read yet. */
-  _snapNear(n, pdf, viewScale) {
+  /** Snap ``pdf`` onto nearby vector geometry on page ``n``, returning full
+   *  snap details ``{ pdf, snapped, segs, cands }`` for markup & edit tools. */
+  _snapPoint(n, pdf, viewScale, { from = null, ortho = null, altKey = false } = {}) {
+    if (!this.snapEnabled || altKey) return { pdf, snapped: null, segs: null, cands: [] };
     try {
-      const c = this._geometry(n)?.candidates(pdf, SNAP_PX / viewScale, { from: null, ortho: null })?.[0];
-      return c && Number.isFinite(c.x) && Number.isFinite(c.y) ? [c.x, c.y] : pdf;
-    } catch (err) {
-      return pdf;
-    }
+      const cands = this._geometry(n)?.candidates(pdf, SNAP_PX / viewScale, { from, ortho, enabled: this.snapFilters }) || [];
+      const c = cands[0];
+      if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) return { pdf: [c.x, c.y], snapped: c.kind, segs: c.segs, cands };
+    } catch (err) { /* ignore snap errors */ }
+    return { pdf, snapped: null, segs: null, cands: [] };
+  }
+
+  /** For vector markup tools (annotate.js / markedit.js): ``pdf`` moved onto
+   *  the drawing's lines near it; unchanged if snapping is off or nothing near. */
+  _snapNear(n, pdf, viewScale, opts = {}) {
+    return this._snapPoint(n, pdf, viewScale, opts).pdf;
+  }
+
+  /** Show or clear the vector snap indicator while placing/dragging a shape. */
+  _setShapeAim(aim) {
+    const prev = this.shapeAim?.page;
+    this.shapeAim = aim || null;
+    const next = this.shapeAim?.page;
+    if (prev && prev !== next) this._drawMeasures(prev);
+    if (next) this._drawMeasures(next);
   }
 
   /** The real length between two points of page ``n`` as the Scale bar
    *  says it, and the sheet's scale (null: none set, the length is in
    *  inches on paper). */
   _dimensionOf(n, a, b, own = undefined) {
-    const scale = own === undefined ? this.#pageScale(n) : own;   // (``own``: the scale a dimension was drawn with)
+    const scale = own === undefined ? this.#scaleAt(n, a) : own;   // (``own``: the scale a dimension was drawn with)
     const uu = this.pdfViewer.getPageView(n - 1)?.pdfPage?.userUnit || 1;
     const length = measure.distance(a, b) * uu;
     return { value: scale ? measure.formatLength(length, scale, this.units) : `${(length / 72).toFixed(2)} in`, scale };
@@ -537,10 +637,10 @@ export const Measuring = (Base) => class extends Base {
       pdf = [from[0] + len * Math.cos(ortho), from[1] + len * Math.sin(ortho)];
     }
     let snapped = null, segs = null, cands = [], index = 0;
-    if (this.measureMode && !e.altKey) {
+    if (this.measureMode && this.snapEnabled && !e.altKey) {
       try {
         const geometry = this._geometry(n);
-        cands = geometry?.candidates(pdf, SNAP_PX / view.viewport.scale, { from, ortho }) || [];
+        cands = geometry?.candidates(pdf, SNAP_PX / view.viewport.scale, { from, ortho, enabled: this.snapFilters }) || [];
         if (cands.length) {
           const kept = this.pick && this.pick.page === n && Math.hypot(e.clientX - this.pick.x, e.clientY - this.pick.y) < 6;
           index = kept ? ((this.pick.index % cands.length) + cands.length) % cands.length : 0;
@@ -567,11 +667,18 @@ export const Measuring = (Base) => class extends Base {
     if (!view?.div || !view.viewport) return null;
     const box = view.div.getBoundingClientRect();
     const x = e.clientX - box.left - view.div.clientLeft, y = e.clientY - box.top - view.div.clientTop;
-    const screen = (m) => m.pts.map((p) => view.viewport.convertToViewportPoint(...p));
+    const toScreen = (pts) => pts.map((p) => view.viewport.convertToViewportPoint(...p));
     for (let k = items.length - 1; k >= 0; k--) {
-      const pts = screen(items[k]);
+      const m = items[k], pts = toScreen(m.pts);
       const i = pts.findIndex(([px, py]) => Math.hypot(px - x, py - y) <= 8);
-      if (i >= 0) return { m: items[k], index: i, page: n };
+      if (i >= 0) return { m, index: i, hole: null, page: n };
+      if (m.holes?.length) {
+        for (let hi = m.holes.length - 1; hi >= 0; hi--) {
+          const hpts = toScreen(m.holes[hi]);
+          const vi = hpts.findIndex(([px, py]) => Math.hypot(px - x, py - y) <= 8);
+          if (vi >= 0) return { m, index: vi, hole: hi, page: n };
+        }
+      }
     }
     const toSegment = ([ax, ay], [bx, by]) => {
       const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
@@ -579,12 +686,27 @@ export const Measuring = (Base) => class extends Base {
       return Math.hypot(ax + t * dx - x, ay + t * dy - y);
     };
     for (let k = items.length - 1; k >= 0; k--) {
-      const m = items[k], pts = screen(m);
-      const edges = m.kind === "area" ? pts.map((p, i) => [p, pts[(i + 1) % pts.length]])
-        : m.kind === "count" ? [] : pts.slice(1).map((p, i) => [pts[i], p]);
-      if (edges.some(([a, b]) => toSegment(a, b) <= 5)) return { m, index: null, page: n };
+      const m = items[k], pts = toScreen(m.pts);
+      if (m.kind === "circle" && pts.length >= 2) {
+        const r = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+        const d = Math.hypot(x - pts[0][0], y - pts[0][1]);
+        if (Math.abs(d - r) <= 6 || toSegment(pts[0], pts[1]) <= 5) return { m, index: null, hole: null, page: n };
+      } else {
+        const edges = m.kind === "area" ? pts.map((p, i) => [p, pts[(i + 1) % pts.length], i])
+          : m.kind === "count" ? [] : pts.slice(1).map((p, i) => [pts[i], p, i]);
+        const edgeHit = edges.find(([a, b]) => toSegment(a, b) <= 5);
+        if (edgeHit) return { m, index: null, hole: null, edgeIndex: edgeHit[2], page: n };
+        if (m.holes?.length) {
+          for (let hi = 0; hi < m.holes.length; hi++) {
+            const hpts = toScreen(m.holes[hi]);
+            const hedges = hpts.map((p, i) => [p, hpts[(i + 1) % hpts.length], i]);
+            const hh = hedges.find(([a, b]) => toSegment(a, b) <= 5);
+            if (hh) return { m, index: null, hole: hi, edgeIndex: hh[2], page: n };
+          }
+        }
+      }
       const label = this.labelBoxes?.get(m.id);
-      if (label && x >= label.x && x <= label.x + label.width && y >= label.y && y <= label.y + label.height) return { m, index: null, page: n };
+      if (label && x >= label.x && x <= label.x + label.width && y >= label.y && y <= label.y + label.height) return { m, index: null, hole: null, page: n };
     }
     return null;
   }
@@ -592,11 +714,26 @@ export const Measuring = (Base) => class extends Base {
   _measureDown(e) {
     if (!this.measureMode || e.button !== 0) return;
     // On a measurement already made: drag it (or a point of it) to move it;
-    // a click without dragging measures from there as usual.
+    // Shift+click or double-click an area/path edge inserts a vertex.
     if (!this.draft && this.measureMode !== "calibrate") {
       const hit = this.#hitMeasure(e);
-      if (hit) this.selected = { id: hit.m.id, index: hit.index };
       if (hit) {
+        if (hit.index === null && hit.edgeIndex !== undefined && (e.shiftKey || e.detail === 2)
+          && (hit.m.kind === "area" || hit.m.kind === "path")) {
+          const at = this.#pageAt(e, hit.page, null);
+          if (at) {
+            e.preventDefault();
+            e.stopPropagation();
+            this.#rememberMeasures();
+            const ring = hit.hole !== null && hit.hole !== undefined ? hit.m.holes[hit.hole] : hit.m.pts;
+            ring.splice(hit.edgeIndex + 1, 0, at.pdf);
+            this.selected = { id: hit.m.id, index: hit.edgeIndex + 1, hole: hit.hole ?? null };
+            this._drawMeasures(hit.page);
+            this.#renderMeasPanel();
+            return;
+          }
+        }
+        this.selected = { id: hit.m.id, index: hit.index, hole: hit.hole ?? null };
         e.preventDefault();
         e.stopPropagation();
         const at = this.#pageAt(e, hit.page, null);
@@ -667,7 +804,7 @@ export const Measuring = (Base) => class extends Base {
     });
   }
 
-  /** Move a measurement, or one of its points, with the pointer. */
+  /** Move a measurement, or one of its points (including cut-out hole vertices), with the pointer. */
   #dragMeasure(e) {
     const g = this.dragging, m = g.m;
     if (g.index === null) {  // the whole of it: by how far the pointer went
@@ -677,6 +814,13 @@ export const Measuring = (Base) => class extends Base {
       m.pts = g.orig.map(([x, y]) => [x + dx, y + dy]);
       if (g.origHoles) m.holes = g.origHoles.map((h) => h.map(([x, y]) => [x + dx, y + dy]));
       this.aim = null;
+    } else if (g.hole !== null && g.hole !== undefined && m.holes?.[g.hole]) {
+      const ring = m.holes[g.hole];
+      const other = ring[(g.index + ring.length - 1) % ring.length];
+      const at = this.#pageAt(e, g.page, other);
+      if (!at) return;
+      ring[g.index] = at.pdf;
+      this.aim = { page: at.page, x: at.x, y: at.y, raw: at.raw, pdf: at.pdf, snapped: at.snapped, segs: at.segs, cands: at.cands, index: at.index };
     } else {  // one point: it snaps, kept straight from its neighbour with Shift or Straight only
       const other = m.kind === "area" ? m.pts[(g.index + m.pts.length - 1) % m.pts.length]
         : m.kind === "path" ? m.pts[g.index ? g.index - 1 : 1]
@@ -874,14 +1018,36 @@ export const Measuring = (Base) => class extends Base {
     if (e.key === "Backspace" || e.key === "Delete") {
       if (this.draft && this.draft.pts.length > 1) { this.draft.pts.pop(); this._drawMeasures(this.draft.page); }
       else if (this.draft) { const n = this.draft.page; this.draft = null; this._drawMeasures(n); }
-      else if (this.#selectedMeasure()?.kind === "count" && this.#selectedMeasure().pts.length > 1) {  // one mark of a count
+      else if (this.#selectedMeasure()) {
         const m = this.#selectedMeasure();
-        this.#rememberMeasures();
-        m.pts.splice(Number.isInteger(this.selected.index) ? this.selected.index : m.pts.length - 1, 1);
-        this.selected = { id: m.id, index: m.pts.length - 1 };
-        this._drawMeasures(m.page);
-        this.#renderMeasPanel();
-      } else if (this.#selectedMeasure()) this.#deleteMeasure(this.selected.id);
+        const idx = this.selected.index, hi = this.selected.hole;
+        if (Number.isInteger(hi) && Number.isInteger(idx) && m.holes?.[hi]) {
+          this.#rememberMeasures();
+          if (m.holes[hi].length > 3) {
+            m.holes[hi].splice(idx, 1);
+            this.selected = { id: m.id, index: Math.min(idx, m.holes[hi].length - 1), hole: hi };
+          } else {
+            m.holes.splice(hi, 1);
+            this.selected = { id: m.id, index: null, hole: null };
+          }
+          this._drawMeasures(m.page);
+          this.#renderMeasPanel();
+        } else if (m.kind === "count" && m.pts.length > 1) {
+          this.#rememberMeasures();
+          m.pts.splice(Number.isInteger(idx) ? idx : m.pts.length - 1, 1);
+          this.selected = { id: m.id, index: m.pts.length - 1 };
+          this._drawMeasures(m.page);
+          this.#renderMeasPanel();
+        } else if (Number.isInteger(idx) && ((m.kind === "area" && m.pts.length > 3) || (m.kind === "path" && m.pts.length > 2))) {
+          this.#rememberMeasures();
+          m.pts.splice(idx, 1);
+          this.selected = { id: m.id, index: Math.min(idx, m.pts.length - 1) };
+          this._drawMeasures(m.page);
+          this.#renderMeasPanel();
+        } else {
+          this.#deleteMeasure(this.selected.id);
+        }
+      }
       else if (this.activeTab?.measures?.length) this.#deleteMeasure(this.activeTab.measures.at(-1).id);
       return true;
     }
@@ -902,14 +1068,15 @@ export const Measuring = (Base) => class extends Base {
     const ddx = x1 - x0, ddy = y1 - y0;
     // Arrow presses close together are one step to undo.
     const now = performance.now();
-    if (!this.nudging || this.nudging.id !== m.id || this.nudging.index !== this.selected.index || now - this.nudging.at > 1200) this.#rememberMeasures();
-    this.nudging = { id: m.id, index: this.selected.index, at: now };
+    if (!this.nudging || this.nudging.id !== m.id || this.nudging.index !== this.selected.index || this.nudging.hole !== this.selected.hole || now - this.nudging.at > 1200) this.#rememberMeasures();
+    this.nudging = { id: m.id, index: this.selected.index, hole: this.selected.hole, at: now };
     const move = (p) => [p[0] + ddx, p[1] + ddy];
     if (this.selected.index === null || this.selected.index === undefined) {
       m.pts = m.pts.map(move);
       if (m.holes) m.holes = m.holes.map((h) => h.map(move));
-    }
-    else m.pts[this.selected.index] = move(m.pts[this.selected.index]);
+    } else if (Number.isInteger(this.selected.hole) && m.holes?.[this.selected.hole]) {
+      m.holes[this.selected.hole][this.selected.index] = move(m.holes[this.selected.hole][this.selected.index]);
+    } else m.pts[this.selected.index] = move(m.pts[this.selected.index]);
     this._drawMeasures(m.page);
     this.#renderMeasPanel();
   }
@@ -961,7 +1128,7 @@ export const Measuring = (Base) => class extends Base {
   /** A measurement's value: { text, sub, real (inches or square inches,
    *  when the sheet has a scale), units (the sheet's) }. */
   #measureValue(m) {
-    const scale = this.#pageScale(m.page);
+    const scale = this.#scaleAt(m.page, m.pts?.[0]);
     const uu = this.pdfViewer.getPageView(m.page - 1)?.pdfPage?.userUnit || 1;
     if (m.kind === "count") {
       const n = m.pts.length;
@@ -970,6 +1137,17 @@ export const Measuring = (Base) => class extends Base {
     if (m.kind === "angle") {
       const deg = measure.angle(m.pts[0], m.pts[1], m.pts[2]);
       return { text: `${deg.toFixed(1)}°`, sub: "", real: null, angle: deg, units: scale?.units };
+    }
+    if (m.kind === "circle") {
+      const cm = measure.circleMetrics(m.pts[0], m.pts[1]);
+      const rPts = cm.radius * uu, dPts = cm.diameter * uu, aPts2 = cm.area * uu * uu;
+      return {
+        text: "R " + measure.formatLength(rPts, scale, this.units),
+        sub: "Ø " + measure.formatLength(dPts, scale, this.units) + " · " + measure.formatArea(aPts2, scale, this.units),
+        real: scale ? measure.realInches(rPts, scale) : null,
+        areaReal: scale ? aPts2 / 5184 * scale.ratio * scale.ratio : null,
+        units: scale?.units,
+      };
     }
     if (m.kind === "area") {
       const a = measure.netArea(m.pts, m.holes) * uu * uu, holes = m.holes?.length || 0;
@@ -984,10 +1162,12 @@ export const Measuring = (Base) => class extends Base {
       real: scale ? measure.realInches(len, scale) : null, units: scale?.units };
   }
 
-  /** The colour of measurement group ``name`` (by the order groups were
-   *  made); null for no group. */
+  /** The colour of measurement group ``name`` (custom colour if set, else by
+   *  the order groups were made); null for no group. */
   #groupColor(name) {
     if (!name) return null;
+    const custom = this.activeTab?.groupMeta?.[name]?.color;
+    if (custom) return custom;
     const groups = this.activeTab?.measureGroups || [];
     const i = groups.indexOf(name);
     return GROUP_COLORS[(i < 0 ? groups.length : i) % GROUP_COLORS.length];
@@ -999,14 +1179,16 @@ export const Measuring = (Base) => class extends Base {
     if (!view?.div) return;
     const items = (this.activeTab?.measures || []).filter((m) => m.page === n);
     const d = this.draft?.page === n ? this.draft : null;
-    const aim = this.measureMode && this.aim?.page === n ? this.aim : null;
+    const aim = this.measureMode && this.aim?.page === n ? this.aim
+      : (!this.measureMode && this.shapeAim?.page === n ? this.shapeAim : null);
     let layer = view.div.querySelector(":scope > svg.rd-measures");
     if (!items.length && !d && !aim) { layer?.remove(); return; }
     const NS = "http://www.w3.org/2000/svg";
     const make = (tag, attrs = {}) => { const node = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v); return node; };
     if (!layer) { layer = make("svg", { class: "rd-measures", "aria-hidden": "true" }); view.div.append(layer); }
     layer.replaceChildren();
-    const vp = view.viewport, scale = this.#pageScale(n);
+    const vp = view.viewport;
+    let scale = this.#pageScale(n);
     const uu = view.pdfPage?.userUnit || 1;  // a page can declare its unit bigger than a point
     const length = (pts) => measure.formatLength(pts * uu, scale, this.units);
     const area = (pts2) => measure.formatArea(pts2 * uu * uu, scale, this.units);
@@ -1035,7 +1217,15 @@ export const Measuring = (Base) => class extends Base {
     };
     const dot = (x, y, picked = false) => into.append(make("circle", { cx: x, cy: y, r: picked ? 5.5 : 3.5, class: "rd-measure-dot" + (picked ? " picked" : "") }));
     const sel = this.measureMode ? this.selected : null;
-    const isPicked = (id, i) => sel && sel.id === id && (sel.index === null || sel.index === undefined || sel.index === i);
+    const isPicked = (id, i, hole = null) => sel && sel.id === id && (sel.hole ?? null) === hole && (sel.index === null || sel.index === undefined || sel.index === i);
+    const slopeLine = (a, b) => {
+      const s = measure.slopeInfo(a, b);
+      if (s.dist < 1) return null;
+      let extra = `${s.angleDeg.toFixed(1)}°`;
+      if (scale?.units === "m" && s.gradePct !== null && s.gradePct > 0.2 && s.gradePct < 200) extra += ` (${s.gradePct.toFixed(1)}%)`;
+      else if (scale?.units !== "m" && s.pitch12 !== null && s.pitch12 > 0.2 && s.pitch12 < 36) extra += ` (${s.pitch12.toFixed(1)}:12)`;
+      return `ΔX ${length(s.dx)} · ΔY ${length(s.dy)} · ${extra}`;
+    };
     const drawLine = (a, b, { draft = false, calibrate = false, hot = "", id = null } = {}) => {
       const [ax, ay] = xy(a), [bx, by] = xy(b);
       into.append(make("line", { x1: ax, y1: ay, x2: bx, y2: by, class: "rd-measure-line" + (draft ? " draft" : "") + (calibrate ? " calibrate" : "") + hot }));
@@ -1046,21 +1236,39 @@ export const Measuring = (Base) => class extends Base {
       const len = Math.hypot(nx, ny);
       nx /= len; ny /= len;
       if (ny > 0) { nx = -nx; ny = -ny; }
-      label((ax + bx) / 2 + nx * 15, (ay + by) / 2 + ny * 15, [length(measure.distance(a, b))], hot, id);
+      const lines = [length(measure.distance(a, b))];
+      if (draft) { const sl = slopeLine(a, b); if (sl) lines.push(sl); }
+      label((ax + bx) / 2 + nx * (draft ? 22 : 15), (ay + by) / 2 + ny * (draft ? 22 : 15), lines, (draft ? " area" : "") + hot, id);
+    };
+    const drawCircle = (pts, { draft = false, hot = "", id = null } = {}) => {
+      const [cx, cy] = xy(pts[0]);
+      if (pts.length < 2) { dot(cx, cy, isPicked(id, 0)); return; }
+      const [ex, ey] = xy(pts[1]);
+      const r = Math.hypot(ex - cx, ey - cy);
+      into.append(make("circle", { cx, cy, r, class: "rd-measure-area" + (draft ? " draft" : "") + hot }));
+      into.append(make("line", { x1: cx, y1: cy, x2: ex, y2: ey, class: "rd-measure-line" + (draft ? " draft" : "") + hot }));
+      dot(cx, cy, isPicked(id, 0)); dot(ex, ey, isPicked(id, 1));
+      if (r < 3) return;
+      const cm = measure.circleMetrics(pts[0], pts[1]);
+      label(cx, cy - Math.min(r + 16, r * 0.45 + 16), ["R " + length(cm.radius), "Ø " + length(cm.diameter) + " · " + area(cm.area)], " area" + hot, id);
     };
     const drawArea = (pts, { draft = false, hot = "", id = null, holes = [], cutout = false } = {}) => {
       const screen = pts.map(xy);
       if (holes.length) {  // the area with its openings left out
         const ring = (ps) => "M" + ps.map((p) => xy(p).join(" ")).join("L") + "Z";
         into.append(make("path", { d: ring(pts) + holes.map(ring).join(""), "fill-rule": "evenodd", class: "rd-measure-area" + hot }));
-        for (const h of holes) into.append(make("polygon", { points: h.map((p) => xy(p).join(",")).join(" "), class: "rd-measure-hole" }));
+        holes.forEach((h, hi) => {
+          const hs = h.map(xy);
+          into.append(make("polygon", { points: hs.map((p) => p.join(",")).join(" "), class: "rd-measure-hole" }));
+          hs.forEach(([hx, hy], vi) => dot(hx, hy, isPicked(id, vi, hi)));
+        });
       } else {
         into.append(make(draft ? "polyline" : "polygon", { points: screen.map((p) => p.join(",")).join(" "),
           class: "rd-measure-area" + (draft ? " draft" : "") + (cutout ? " cutout" : "") + hot }));
       }
       screen.forEach(([x, y], i) => dot(x, y, isPicked(id, i)));
       if (pts.length < 3) return;
-      const [cx, cy] = measure.centre(screen);
+      const [cx, cy] = xy(measure.labelPoint(pts, holes));
       if (cutout) { label(cx, cy, ["cut-out " + area(measure.polygonArea(pts))], " area"); return; }
       label(cx, cy, [area(measure.netArea(pts, holes)), "perimeter " + length(measure.perimeter(pts))], " area" + hot, id);
     };
@@ -1117,15 +1325,19 @@ export const Measuring = (Base) => class extends Base {
       }
       const [ex, ey] = screen.at(-1), [px, py] = screen.at(-2);
       const ux = ex - px, uy = ey - py, ul = Math.hypot(ux, uy) || 1;
-      label(ex + (ux / ul) * 34, ey + (uy / ul) * 18 - 4, [(pts.length > 2 ? "total " : "") + length(measure.pathLength(pts))], " total" + hot, id);
+      const lines = [(pts.length > 2 ? "total " : "") + length(measure.pathLength(pts))];
+      if (draft) { const sl = slopeLine(pts.at(-2), pts.at(-1)); if (sl) lines.push(sl); }
+      label(ex + (ux / ul) * 34, ey + (uy / ul) * 18 - 4, lines, (draft ? " area" : "") + " total" + hot, id);
     };
     for (const m of items) {
+      scale = this.#scaleAt(n, m.pts?.[0]);
       const opts = { hot: m.id === this.hot || m === this.dragging?.m || (sel && sel.id === m.id) ? " hot" : "", id: m.id };
       const color = this.#groupColor(m.group);
       into = make("g", color ? { style: `--mc:${color}` } : {});
       layer.append(into);
       named = m.label || null;
       if (m.kind === "area") drawArea(m.pts, { ...opts, holes: m.holes || [] });
+      else if (m.kind === "circle") drawCircle(m.pts, opts);
       else if (m.kind === "path") drawPath(m.pts, opts);
       else if (m.kind === "count") drawCount(m.pts, opts);
       else if (m.kind === "angle") drawAngle(m.pts, opts);
@@ -1135,9 +1347,11 @@ export const Measuring = (Base) => class extends Base {
     named = null;
     if (d) {
       const pts = d.hover ? [...d.pts, d.hover] : d.pts;
+      scale = this.#scaleAt(n, pts[0]);
       const color = this.#groupColor(this.activeTab?.measureGroup);
       if (color) { into = make("g", { style: `--mc:${color}` }); layer.append(into); }
       if (d.kind === "area") drawArea(pts, { draft: true });
+      else if (d.kind === "circle") drawCircle(pts, { draft: true });
       else if (d.kind === "cutout") drawArea(pts, { draft: true, cutout: true });
       else if (d.kind === "rect") { if (pts.length > 1) drawArea(measure.rectangle(pts[0], pts[1]), { draft: true }); else { const [x, y] = xy(pts[0]); dot(x, y); } }
       else if (d.kind === "path") drawPath(pts, { draft: true });
@@ -1148,7 +1362,7 @@ export const Measuring = (Base) => class extends Base {
     }
     if (!aim || !aim.snapped) return;
     // What the next click would land on: the line(s) it's on, a mark, and
-    // when there's more than one thing close by, a magnified view and Tab.
+    // when there's more than one thing close by (or loupe is always-on), a magnified view and Tab.
     const geometry = this.activeTab?.geometry?.get(n) || null;
     if (geometry && aim.segs) {
       for (const i of aim.segs) {
@@ -1161,6 +1375,8 @@ export const Measuring = (Base) => class extends Base {
     const shapes = {
       end: () => make("rect", { x: x - r, y: y - r, width: 2 * r, height: 2 * r }),
       cross: () => make("path", { d: `M${x - r} ${y - r}L${x + r} ${y + r}M${x + r} ${y - r}L${x - r} ${y + r}` }),
+      center: () => make("path", { d: `M${x - r} ${y}H${x + r}M${x} ${y - r}V${y + r}M${x - 4} ${y}a4 4 0 1 0 8 0a4 4 0 1 0 -8 0` }),
+      quad: () => make("path", { d: `M${x} ${y - r}L${x + r} ${y}L${x} ${y + r}L${x - r} ${y}Z` }),
       mid: () => make("path", { d: `M${x} ${y - r}L${x + r} ${y + r}L${x - r} ${y + r}Z` }),
       perp: () => make("path", { d: `M${x - r} ${y - r}V${y + r}H${x + r}M${x - r} ${y}H${x}V${y + r}` }),
       on: () => make("circle", { cx: x, cy: y, r }),
@@ -1168,20 +1384,25 @@ export const Measuring = (Base) => class extends Base {
     const mark = (shapes[aim.snapped] || shapes.on)();
     mark.setAttribute("class", "rd-snap");
     layer.append(mark);
-    const words = { end: "end of line", cross: "crossing", mid: "middle", perp: "perpendicular", on: "on line" };
-    const many = aim.cands?.length > 1;
+    const words = { end: "end of line", cross: "crossing", center: "center", quad: "quadrant", mid: "middle", perp: "perpendicular", on: "on line" };
+    const many = this.measureMode && aim.cands?.length > 1;
     const hint = make("text", { x: x + 12, y: y - 10, class: "rd-measure-label rd-snap-hint" });
-    hint.textContent = words[aim.snapped] + (many ? `  ·  Tab: next (${aim.index + 1} of ${aim.cands.length})` : "");
+    hint.textContent = (words[aim.snapped] || aim.snapped) + (many ? `  ·  Tab: next (${aim.index + 1} of ${aim.cands.length})` : "");
     layer.append(hint);
-    if (many && geometry) this.#drawLoupe(layer, make, geometry, vp, aim);
+    if (this.measureMode && (many || this.alwaysLoupe) && geometry && aim.raw) this.#drawLoupe(layer, make, geometry, vp, aim);
   }
 
-  /** A magnified view of the drawing's lines around the pointer, with the
-   *  points there are to snap to and the one chosen, for lines close together. */
+  /** A magnified view of the drawing's lines around the pointer, clamped inside
+   *  the page bounds so it never clips off the top/right edges. */
   #drawLoupe(layer, make, geometry, vp, aim) {
     const R = 58, Z = 5;  // radius on screen, magnification
     const [cx, cy] = [aim.x, aim.y];
-    const ox = cx + R + 28, oy = cy - R - 28;  // up and to the right of the pointer
+    const pw = vp.width || 800, ph = vp.height || 800;
+    let ox = cx + R + 28, oy = cy - R - 28;
+    if (ox + R + 6 > pw) ox = cx - R - 28;
+    if (oy - R - 6 < 0) oy = cy + R + 28;
+    ox = Math.max(R + 6, Math.min(pw - R - 6, ox));
+    oy = Math.max(R + 6, Math.min(ph - R - 6, oy));
     const toLoupe = (p) => { const [sx, sy] = vp.convertToViewportPoint(...p); return [ox + (sx - cx) * Z, oy + (sy - cy) * Z]; };
     const id = `rd-loupe-${aim.page}`;
     const g = make("g", { class: "rd-loupe" });
@@ -1225,14 +1446,35 @@ export const Measuring = (Base) => class extends Base {
       if (m.kind === "angle") continue;
       if (v.real === null) { t.unscaled++; continue; }
       t.sheet ||= v.units;
-      if (m.kind === "area") { t.areas += v.real; t.nAreas++; } else { t.lengths += v.real; t.nLengths++; }
+      if (m.kind === "area") { t.areas += v.real; t.nAreas++; }
+      else if (m.kind === "circle") { t.areas += v.areaReal || 0; t.nAreas++; }
+      else { t.lengths += v.real; t.nLengths++; }
     }
     return t;
   }
 
-  #totalsText(t) {
-    return [t.nLengths ? measure.formatInches(t.lengths, this.units, t.sheet) : "", t.nAreas ? measure.formatSquareInches(t.areas, this.units, t.sheet) : "",
-      t.nCounts ? `${t.items} ${t.items === 1 ? "item" : "items"}` : ""].filter(Boolean).join(" · ");
+  #totalsText(t, group = null) {
+    const parts = [
+      t.nLengths ? measure.formatInches(t.lengths, this.units, t.sheet) : "",
+      t.nAreas ? measure.formatSquareInches(t.areas, this.units, t.sheet) : "",
+      t.nCounts ? `${t.items} ${t.items === 1 ? "item" : "items"}` : "",
+    ].filter(Boolean);
+    const meta = group ? this.activeTab?.groupMeta?.[group] : null;
+    if (meta) {
+      const metric = t.sheet === "m";
+      const areaUnits = metric ? t.areas * 25.4 * 25.4 / 1e6 : t.areas / 144;
+      const lenUnits = metric ? t.lengths * 25.4 / 1000 : t.lengths / 12;
+      if (meta.depth > 0 && t.nAreas) {
+        const vol = areaUnits * meta.depth;
+        parts.push(`${vol.toFixed(2)} ${metric ? "m³" : "cu ft"}`);
+      }
+      if (meta.unitPrice > 0) {
+        const qty = t.nAreas ? (meta.depth > 0 ? areaUnits * meta.depth : areaUnits)
+          : t.nLengths ? lenUnits : t.nCounts ? t.items : 0;
+        if (qty > 0) parts.push(`$${(qty * meta.unitPrice).toFixed(2)}`);
+      }
+    }
+    return parts.join(" · ");
   }
 
   #renderMeasPanel() {
@@ -1267,8 +1509,8 @@ export const Measuring = (Base) => class extends Base {
     if (!items.length) {
       this.measPanel.replaceChildren(head, unitRow, groupRow, el("p", { class: "rd-mempty" },
         "Click two points with Distance, along a run of walls with Path, the corners of a room with Area (or two corners with Rectangle), "
-        + "openings inside an area with Cut-out, each fixture with Count, or three points with Angle. Drag a measurement to move it, or a point of it "
-        + "to change it; arrow keys nudge the selected point. Ctrl+Z undoes. Measurements are kept with the file on this computer."),
+        + "a centre and rim with Circle, openings inside an area with Cut-out, each fixture with Count, or three points with Angle. Drag a measurement to move it, or a point of it "
+        + "to change it; Shift+click or double-click an edge to insert a vertex; arrow keys nudge. Ctrl+Z undoes."),
         // (Dimensions and measurements already in the document can still be totalled up.)
         el("p", { class: "rd-mempty" }, "A quantity schedule of the dimensions and measurements already in the document:"),
         el("div", { class: "rd-mfoot" }, ...[["CSV", "csv"], ["Excel", "xlsx"]].map(([label, format]) => {
@@ -1279,7 +1521,7 @@ export const Measuring = (Base) => class extends Base {
         })));
       return;
     }
-    const kindIcon = { area: "area", path: "path", count: "count", angle: "angle" };
+    const kindIcon = { area: "area", circle: "circle", path: "path", count: "count", angle: "angle" };
     const row = (m, i) => {
       const v = this.#measureValue(m);
       const del = el("button", { class: "rd-mdel", type: "button", title: "Delete this measurement", "aria-label": `Delete measurement ${i + 1}`, html: svg("x") });
@@ -1306,8 +1548,10 @@ export const Measuring = (Base) => class extends Base {
     for (const [g, members] of sections) {
       if (grouped) {
         const color = this.#groupColor(g);
+        const editBtn = g ? el("button", { class: "rd-mdel", type: "button", title: "Group colour, depth/volume & unit price", "aria-label": `Edit group ${g}`, html: svg("sliders") }) : null;
+        if (editBtn) editBtn.addEventListener("click", (e) => { e.stopPropagation(); this.#editGroup(g); });
         list.append(el("li", { class: "rd-mgroup", style: color ? `--mc:${color}` : null },
-          el("i", { class: "rd-mgroupdot" }), el("b", {}, g || "No group"), el("span", {}, this.#totalsText(this.#totals(members)))));
+          el("i", { class: "rd-mgroupdot" }), el("b", {}, g || "No group"), el("span", {}, this.#totalsText(this.#totals(members), g)), editBtn));
       }
       for (const m of members) list.append(row(m, k++));
     }
@@ -1325,6 +1569,31 @@ export const Measuring = (Base) => class extends Base {
       el("span", { style: "flex:1" }),
       button("trash", "", "Remove every measurement", () => this.clearMeasures()));
     this.measPanel.replaceChildren(...[head, unitRow, groupRow, list, totals.length ? el("div", { class: "rd-mtotals" }, ...totals) : null, foot].filter(Boolean));
+  }
+
+  /** Edit a group's custom colour, depth/height (for volume), and unit price. */
+  async #editGroup(name) {
+    const tab = this.activeTab;
+    if (!tab || !name) return;
+    const meta = tab.groupMeta?.[name] || {};
+    const curColor = this.#groupColor(name) || "#2b6cb0";
+    const color = el("input", { type: "color", value: curColor, "aria-label": "Group colour" });
+    const depth = el("input", { type: "number", min: "0", step: "any", value: meta.depth > 0 ? String(meta.depth) : "", placeholder: "e.g. 0.5 (ft or m, for volume)", "aria-label": "Depth or height" });
+    const price = el("input", { type: "number", min: "0", step: "0.01", value: meta.unitPrice > 0 ? String(meta.unitPrice) : "", placeholder: "e.g. 4.50", "aria-label": "Unit price" });
+    const answer = await this._dialog(`Group: ${name}`, [
+      el("label", { class: "rd-field" }, "Colour", color),
+      el("label", { class: "rd-field" }, "Depth / height (for area volume, in sheet units)", depth),
+      el("label", { class: "rd-field" }, "Unit price (optional, for takeoff cost)", price),
+    ], [["cancel", "Cancel"], ["ok", "Save", true]]);
+    if (answer !== "ok") return;
+    tab.groupMeta ||= {};
+    const dVal = parseFloat(depth.value), pVal = parseFloat(price.value);
+    tab.groupMeta[name] = {
+      color: color.value || undefined,
+      depth: Number.isFinite(dVal) && dVal > 0 ? dVal : undefined,
+      unitPrice: Number.isFinite(pVal) && pVal > 0 ? pVal : undefined,
+    };
+    this._drawAllMeasures();
   }
 
   /** Ask for a new group's name. */
@@ -1363,17 +1632,21 @@ export const Measuring = (Base) => class extends Base {
 
   // ---- measurements kept with the file, as a spreadsheet, in the PDF ------------------
   /** Where a document's measurements are kept on this computer: by the
-   *  file's place (a saved file keeps them), else by the document itself. */
+   *  file's place (a saved file keeps them), else by the document fingerprint +
+   *  page count + page 1 size so similar unsaved PDFs don't collide. */
   #measuresStore(tab = this.activeTab) {
     if (!tab) return null;
     if (tab.path) return "pdfm-measures:path:" + tab.path.toLowerCase();
-    return tab === this.activeTab && this.doc ? "pdfm-measures:doc:" + this.doc.fingerprints[0] : null;
+    if (tab !== this.activeTab || !this.doc) return null;
+    const vp = this.pdfViewer?.getPageView?.(0)?.viewport;
+    const sz = vp ? `${Math.round(vp.viewBox?.[2] || 0)}x${Math.round(vp.viewBox?.[3] || 0)}` : "";
+    return `pdfm-measures:doc:${this.doc.fingerprints[0]}:${this.doc.numPages}${sz ? ":" + sz : ""}`;
   }
 
   #persistMeasures() {
     const tab = this.activeTab, key = tab?.measuresLoaded && this.#measuresStore(tab);
     if (!key) return;
-    const data = { measures: tab.measures || [], groups: tab.measureGroups || [], group: tab.measureGroup || null };
+    const data = { measures: tab.measures || [], groups: tab.measureGroups || [], group: tab.measureGroup || null, groupMeta: tab.groupMeta || {} };
     const text = JSON.stringify(data);
     if (text === tab.measuresSaved) return;
     tab.measuresSaved = text;
@@ -1397,7 +1670,8 @@ export const Measuring = (Base) => class extends Base {
     if (tab?.measListOpen) { tab.measListOpen = false; this._toggleMeasPanel(true, false); }
     if (!tab || tab.measuresLoaded || !key) return;
     tab.measuresLoaded = true;
-    const data = store.get(key, null);
+    const legacyKey = !tab.path && this.doc ? "pdfm-measures:doc:" + this.doc.fingerprints[0] : null;
+    const data = store.get(key, null) || (legacyKey ? store.get(legacyKey, null) : null);
     const ok = (m) => m && Number.isInteger(m.page) && m.page >= 1 && m.page <= this.doc.numPages && Array.isArray(m.pts)
       && m.pts.every((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)) && MEASURE_KINDS[m.kind];
     const kept = Array.isArray(data?.measures) ? data.measures.filter(ok) : [];
@@ -1406,7 +1680,8 @@ export const Measuring = (Base) => class extends Base {
     tab.measures = kept.map((m) => ({ ...m, id: m.id || ++measureSeq }));
     tab.measureGroups = Array.isArray(data.groups) ? data.groups.filter((g) => typeof g === "string") : [];
     tab.measureGroup = tab.measureGroups.includes(data.group) ? data.group : null;
-    tab.measuresSaved = JSON.stringify({ measures: tab.measures, groups: tab.measureGroups, group: tab.measureGroup });
+    tab.groupMeta = data.groupMeta && typeof data.groupMeta === "object" ? data.groupMeta : {};
+    tab.measuresSaved = JSON.stringify({ measures: tab.measures, groups: tab.measureGroups, group: tab.measureGroup, groupMeta: tab.groupMeta });
     if (kept.length) {
       this.listCount.hidden = false;
       this.listCount.textContent = String(kept.length);
@@ -1423,9 +1698,10 @@ export const Measuring = (Base) => class extends Base {
       let quantity = "", unit = "";
       if (m.kind === "count") [quantity, unit] = [v.count, "items"];
       else if (m.kind === "angle") [quantity, unit] = [+v.angle.toFixed(2), "°"];
+      else if (m.kind === "circle" && v.areaReal != null) [quantity, unit] = measure.plainNumber(v.areaReal, true, v.units);
       else if (v.real !== null) [quantity, unit] = measure.plainNumber(v.real, m.kind === "area", v.units);
       rows.push([m.group || "", m.label || "", this.labels?.[m.page - 1] || m.page, MEASURE_KINDS[m.kind] || "Length", v.text, quantity, unit,
-        m.kind === "area" ? v.sub.replace(/^perimeter /, "").replace(/ · .*$/, "") : ""]);
+        m.kind === "area" ? v.sub.replace(/^perimeter /, "").replace(/ · .*$/, "") : m.kind === "circle" ? v.sub : ""]);
     }
     return rows;
   }
@@ -1442,9 +1718,9 @@ export const Measuring = (Base) => class extends Base {
       [["cancel", "Cancel"], ["ok", "Put them in the PDF", true]]);
     if (answer !== "ok") return;
     const changes = items.map((m) => {
-      const v = this.#measureValue(m), scale = this.#pageScale(m.page);
+      const v = this.#measureValue(m), scale = this.#scaleAt(m.page, m.pts?.[0]);
       return { op: "add", page: m.page, kind: "measure", shape: m.kind, points: m.pts, holes: m.holes || [],
-        label: m.label || "", group: m.group || "", value: v.text, sub: m.kind === "area" ? v.sub : "",
+        label: m.label || "", group: m.group || "", value: v.text, sub: (m.kind === "area" || m.kind === "circle") ? v.sub : "",
         color: this.#groupColor(m.group) || "#1f4fd8",
         scale: scale ? { ratio: scale.ratio, units: scale.units, label: scale.label } : null };
     });
@@ -1466,15 +1742,28 @@ export const Measuring = (Base) => class extends Base {
     if (!tab || !this.doc) return;
     const author = this.authorInput?.value.trim() || "";
     const measures = (tab.measures || []).map((m) => {
-      const v = this.#measureValue(m), scale = this.#pageScale(m.page);
+      const v = this.#measureValue(m), scale = this.#scaleAt(m.page, m.pts?.[0]);
+      const meta = m.group ? tab.groupMeta?.[m.group] : null;
       const row = { page: m.page, sheet: String(this.labels?.[m.page - 1] || m.page), group: m.group || "", name: m.label || "",
-        kind: { area: "Area", count: "Count", angle: "Angle" }[m.kind] || "Length", measured: v.text,
+        kind: { area: "Area", circle: "Circle", count: "Count", angle: "Angle" }[m.kind] || "Length", measured: v.text,
         scale: scale ? scale.label : "", colour: this.#groupColor(m.group) || "#1f4fd8", by: author };
       if (m.kind === "count") [row.quantity, row.unit] = [v.count, "items"];
       else if (m.kind === "angle") [row.quantity, row.unit] = [+v.angle.toFixed(2), "°"];
-      else if (v.real !== null) {
+      else if (m.kind === "circle" && v.areaReal != null) {
+        [row.quantity, row.unit] = measure.plainNumber(v.areaReal, true, v.units);
+      } else if (v.real !== null) {
         [row.quantity, row.unit] = measure.plainNumber(v.real, m.kind === "area", v.units);
         if (m.kind === "area" && v.perimeter != null) [row.perimeter, row.perimeter_unit] = measure.plainNumber(v.perimeter, false, v.units);
+      }
+      if (meta?.depth > 0 && (m.kind === "area" || m.kind === "circle") && typeof row.quantity === "number") {
+        row.depth = meta.depth;
+        row.volume = +(row.quantity * meta.depth).toFixed(3);
+        row.volume_unit = v.units === "m" ? "m³" : "cu ft";
+      }
+      if (meta?.unitPrice > 0 && typeof row.quantity === "number") {
+        row.unit_price = meta.unitPrice;
+        const basis = row.volume != null ? row.volume : row.quantity;
+        row.cost = +(basis * meta.unitPrice).toFixed(2);
       }
       return row;
     });

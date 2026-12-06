@@ -100,8 +100,36 @@ def clean_page_text(raw_text):
 
 
 def extract_readable_sentences(pdf_path, *, pages=None, password=None):
-    """Extract ordered ``{"page": int, "text": str}`` spoken sentences from ``pdf_path``."""
-    from pdfmanager import pageranges
+    """Extract ordered ``{"page": int, "text": str}`` spoken sentences from ``pdf_path`` (PDF or e-book)."""
+    from pdfmanager import ebooks, pageranges
+
+    if ebooks.is_ebook(pdf_path):
+        doc = ebooks.parse_ebook(pdf_path, load_assets=False, parse_chapters=True)
+        chapters = doc.get("chapters") or ()
+        total = len(chapters)
+        if pages and str(pages).strip() and total > 0:
+            indices = pageranges.parse_page_ranges(str(pages).strip(), total)
+        else:
+            indices = list(range(total))
+        sentences = []
+        for idx in indices:
+            ch = chapters[idx]
+            ch_title = (ch.get("title") or "").strip()
+            parts = []
+            for blk in (ch.get("blocks") or ()):
+                if blk.get("text"):
+                    parts.append(str(blk["text"]))
+                elif blk.get("rows"):
+                    for row in blk["rows"]:
+                        row_txt = " ".join(str(c or "") for c in row if c)
+                        if row_txt:
+                            parts.append(row_txt)
+            ch_sents = clean_page_text("\n".join(parts))
+            if ch_title and (not ch_sents or not ch_sents[0].lower().startswith(ch_title.lower()[:24])):
+                sentences.append({"page": idx + 1, "chapter": ch_title, "text": ch_title})
+            for sent in ch_sents:
+                sentences.append({"page": idx + 1, "chapter": ch_title, "text": sent})
+        return sentences
 
     reader = core.open_pdf(pdf_path, password)
     total = len(reader.pages)
@@ -256,10 +284,14 @@ def export_audiobook(
     backend="auto",
     password=None,
 ):
-    """Convert a PDF (or selected page range) into a single offline ``.wav`` audiobook."""
+    """Convert a PDF or e-book (or selected range) into a single offline ``.wav`` audiobook."""
+    from pdfmanager import ebooks
+
+    is_book = ebooks.is_ebook(pdf_path)
     sentences = extract_readable_sentences(pdf_path, pages=pages, password=password)
     if not sentences:
-        raise core.PdfManagerError("no selectable text found in PDF (run OCR first)")
+        msg = "no readable text found in e-book" if is_book else "no selectable text found in PDF (run OCR first)"
+        raise core.PdfManagerError(msg)
 
     by_page = {}
     for s in sentences:
@@ -267,17 +299,18 @@ def export_audiobook(
 
     page_nums = sorted(by_page)
     used_backend = ""
+    unit_lbl = "chapter" if is_book else "page"
     with tempfile.TemporaryDirectory(prefix="zpdf-tts-") as tmp:
         tmp_dir = Path(tmp)
         segments = []
         for idx, pnum in enumerate(page_nums):
             progress.check()
-            progress.report(idx, len(page_nums), f"synthesizing page {pnum}")
+            progress.report(idx, len(page_nums), f"synthesizing {unit_lbl} {pnum}")
             seg = tmp_dir / f"page_{pnum:04d}.wav"
             page_text = " ".join(by_page[pnum])
             used_backend = synthesize_wav(page_text, seg, voice=voice, speed=speed, backend=backend)
             segments.append(seg)
-        duration = _concat_wavs(segments, output_wav)
+        duration = _concat_wavs(segments, output_wav, pause_sec=0.9 if is_book else 0.45)
     progress.report(len(page_nums), len(page_nums), "done")
     return {
         "output": str(output_wav),

@@ -2,18 +2,18 @@
 """Persistent SQLite FTS5 Library Index and Offline Bookshelf RAG.
 
 Maintains an incremental ``mtime_ns``-cached SQLite FTS5 full-text index across
-all PDFs and EPUBs in configured Bookshelf folders for sub-20 ms BM25-ranked
-search and grounded local-LLM "Ask Your Bookshelf" answers with citations.
+all PDFs and E-Books (EPUB, FB2, FB2.ZIP, MOBI, AZW, AZW3) in configured
+Bookshelf folders for sub-20 ms BM25-ranked search and grounded local-LLM
+"Ask Your Bookshelf" answers with citations.
 """
 
 import logging
 import re
 import sqlite3
 import threading
-import zipfile
 from pathlib import Path
 
-from pdfmanager import appdata, core, epub
+from pdfmanager import appdata, core, ebooks
 
 _LOG = logging.getLogger("zpdf")
 _DB_LOCK = threading.Lock()
@@ -162,47 +162,37 @@ def _extract_pdf_pages(path):
     return out
 
 
-def _extract_epub_pages(path):
+_INDEXABLE_EBOOK_EXTS = frozenset({"epub", "fb2", "fb2.zip", "mobi", "prc", "azw", "azw3"})
+_INDEXABLE_EXTS = frozenset({"pdf"}) | _INDEXABLE_EBOOK_EXTS
+
+
+def _extract_ebook_pages(path):
     out = []
-    if not zipfile.is_zipfile(path):
-        return out
     try:
-        with zipfile.ZipFile(path, "r") as zf:
-            members = sorted(
-                (
-                    inf for inf in zf.infolist()
-                    if not inf.is_dir()
-                    and inf.file_size <= 8 * 1024 * 1024
-                    and Path(inf.filename).suffix.lower() in (".xhtml", ".html", ".htm")
-                ),
-                key=lambda inf: _natural_key(inf.filename),
-            )
-            for chap_idx, inf in enumerate(members, 1):
-                try:
-                    raw = zf.read(inf).decode("utf-8", errors="ignore")
-                    parser = epub._ChapterParser()
-                    parser.feed(raw)
-                    parser.close()
-                    txt = " ".join(t for tag, t in parser.blocks if tag != "img" and t)
-                except Exception as exc:  # noqa: BLE001
-                    _LOG.debug("library_index._extract_epub_pages %s %s: %s", path, inf.filename, exc)
-                    continue
-                if txt:
-                    out.append((chap_idx, txt))
+        book = ebooks.parse_ebook(path, load_assets=False, parse_chapters=True)
+        for chap_idx, ch in enumerate(book.get("chapters") or (), 1):
+            txt = " ".join((b.get("text") or "") for b in (ch.get("blocks") or ()) if b.get("text")).strip()
+            if txt:
+                out.append((chap_idx, txt))
     except Exception as exc:  # noqa: BLE001
-        _LOG.debug("library_index._extract_epub_pages %s: %s", path, exc)
+        _LOG.debug("library_index._extract_ebook_pages %s: %s", path, exc)
     return out
+
+
+def _extract_epub_pages(path):
+    """Extract EPUB chapter text strictly in OPF spine order for accurate chapter hits."""
+    return _extract_ebook_pages(path)
 
 
 def sync_index(items):
     """Incrementally synchronize the SQLite index with ``items`` (from Bookshelf).
 
-    Only new or modified PDFs/EPUBs (by ``mtime_ns`` + ``size_bytes``) are parsed.
+    Only new or modified PDFs and E-Books (by ``mtime_ns`` + ``size_bytes``) are parsed.
     """
     candidates = {}
     for it in items or ():
         ext = str(it.get("ext") or "").lower()
-        if ext not in ("pdf", "epub"):
+        if ext not in _INDEXABLE_EXTS:
             continue
         mtime_ns = it.get("mtime_ns")
         size_bytes = it.get("size_bytes")
@@ -240,8 +230,8 @@ def sync_index(items):
         ext = str(it.get("ext") or "").lower()
         if ext == "pdf":
             pages = _extract_pdf_pages(path)
-        elif ext == "epub":
-            pages = _extract_epub_pages(path)
+        elif ext in _INDEXABLE_EBOOK_EXTS:
+            pages = _extract_ebook_pages(path)
         else:
             from pdfmanager import universal
 

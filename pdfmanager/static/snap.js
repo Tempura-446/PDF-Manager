@@ -43,6 +43,8 @@ export function segmentsFromOperatorList({ fnArray, argsArray }, OPS) {
   out.truncated = false;
   out.contexts = null;
   out.layerOf = null;
+  out.circles = [];
+  out.endMask = null;
   if (!fnArray || !argsArray || typeof OPS?.constructPath !== "number") return out;  // not the pdf.js we know
   let ctm = [1, 0, 0, 1, 0, 0];
   const stack = [];
@@ -76,7 +78,7 @@ export function segmentsFromOperatorList({ fnArray, argsArray }, OPS) {
         if (!paint.has(args?.[0])) break;  // a clip, or a path thrown away
         const path = args[1]?.[0];
         const before = out.length;
-        if (path?.length) addPath(out, path, ctm);
+        if (path?.length) addPath(out, path, ctm, ctx);
         if (layerOf) for (let k = before; k < out.length; k += 4) layerOf.push(ctx);
         if (out.length >= MAX_SEGMENTS * 4) { out.truncated = true; break; }
         break;
@@ -89,9 +91,53 @@ export function segmentsFromOperatorList({ fnArray, argsArray }, OPS) {
   return out;
 }
 
-function addPath(out, path, m) {
+/** Fit a circle through three points, or null if collinear / degenerate. */
+function fitCircle3(ax, ay, bx, by, cx, cy) {
+  const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+  if (Math.abs(d) < 1e-6) return null;
+  const a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+  const ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+  const uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+  const r = Math.hypot(ax - ux, ay - uy);
+  if (!Number.isFinite(r) || r < 2 || r > 1e5) return null;
+  return { cx: ux, cy: uy, r };
+}
+
+/** Detect whether a cubic Bézier is a circular arc; if so, record its circle. */
+function detectCubicCircle(out, x0, y0, x1, y1, x2, y2, x3, y3, layer) {
+  const evalAt = (t) => {
+    const u = 1 - t;
+    return [
+      u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3,
+      u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3,
+    ];
+  };
+  const [mx, my] = evalAt(0.5);
+  const c = fitCircle3(x0, y0, mx, my, x3, y3);
+  if (!c) return;
+  const tol = Math.max(0.25, c.r * 0.015);
+  for (const t of [0.125, 0.25, 0.75, 0.875]) {
+    const [px, py] = evalAt(t);
+    if (Math.abs(Math.hypot(px - c.cx, py - c.cy) - c.r) > tol) return;
+  }
+  const dedup = Math.max(0.5, c.r * 0.01);
+  if (out.circles.some((o) => o.layer === layer && Math.abs(o.cx - c.cx) < dedup && Math.abs(o.cy - c.cy) < dedup && Math.abs(o.r - c.r) < dedup)) return;
+  out.circles.push({ cx: c.cx, cy: c.cy, r: c.r, layer });
+}
+
+function addPath(out, path, m, layer = 0) {
   let cx = 0, cy = 0, sx = 0, sy = 0;
-  const line = (x, y) => { if (Number.isFinite(x) && Number.isFinite(y)) out.push(cx, cy, x, y); cx = x; cy = y; };
+  const line = (x, y, mask = 0) => {
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      const idx = out.length / 4;
+      out.push(cx, cy, x, y);
+      if (mask) {
+        if (!out.endMask) out.endMask = new Map();
+        out.endMask.set(idx, mask);
+      }
+    }
+    cx = x; cy = y;
+  };
   for (let i = 0; i < path.length;) {
     switch (path[i++]) {
       case 0: [cx, cy] = apply(m, path[i++], path[i++]); sx = cx; sy = cy; break;
@@ -99,10 +145,12 @@ function addPath(out, path, m) {
       case 2: {
         const [x1, y1] = apply(m, path[i++], path[i++]), [x2, y2] = apply(m, path[i++], path[i++]), [x, y] = apply(m, path[i++], path[i++]);
         const [x0, y0] = [cx, cy];
+        detectCubicCircle(out, x0, y0, x1, y1, x2, y2, x, y, layer);
         for (let k = 1; k <= CURVE_STEPS; k++) {
           const t = k / CURVE_STEPS, u = 1 - t;
+          const mask = (k > 1 ? 1 : 0) | (k < CURVE_STEPS ? 2 : 0);
           line(u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x,
-            u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y);
+            u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y, mask);
         }
         break;
       }
@@ -111,7 +159,8 @@ function addPath(out, path, m) {
         const [x0, y0] = [cx, cy];
         for (let k = 1; k <= CURVE_STEPS; k++) {
           const t = k / CURVE_STEPS, u = 1 - t;
-          line(u * u * x0 + 2 * u * t * x1 + t * t * x, u * u * y0 + 2 * u * t * y1 + t * t * y);
+          const mask = (k > 1 ? 1 : 0) | (k < CURVE_STEPS ? 2 : 0);
+          line(u * u * x0 + 2 * u * t * x1 + t * t * x, u * u * y0 + 2 * u * t * y1 + t * t * y, mask);
         }
         break;
       }
@@ -150,6 +199,8 @@ export class Geometry {
     this.truncated = !!segments.truncated;
     this.contexts = segments.contexts || null;  // layers (see segmentsFromOperatorList)
     this.layerOf = segments.layerOf || null;
+    this.circles = segments.circles || [];      // [{ cx, cy, r, layer }]
+    this.endMask = segments.endMask || null;    // Map(segIdx -> bitmask: 1=skip start end, 2=skip end end)
     this.shown = null;  // per layer chain: shown (null: every line counts)
     this.indexed = 0;
     if (index) this.indexTo(this.count);
@@ -213,10 +264,10 @@ export class Geometry {
   }
 
   /** The best point of the drawing to snap to within ``tol`` of p, or null:
-   *  a line's end, where two lines cross, a line's middle, the foot of the
-   *  perpendicular from ``from``, or a point on a line, in that order. With
-   *  ``ortho`` (an angle in radians, with ``from``), where the locked line
-   *  from ``from`` crosses a line of the drawing. Returns
+   *  a line's end, where two lines cross, a circle's center/quadrant, a line's
+   *  middle, the foot of the perpendicular from ``from``, or a point on a line,
+   *  in that order. With ``ortho`` (an angle in radians, with ``from``), where
+   *  the locked line from ``from`` crosses a line of the drawing. Returns
    *  { x, y, kind, dist }. */
   snap(p, tol, options = {}) {
     const best = this.candidates(p, tol, options)[0];
@@ -226,13 +277,15 @@ export class Geometry {
   /** Every point snap() could choose within ``tol`` of p, best first (the
    *  order snap() goes by), each once: [{ x, y, kind, dist, segs }], with
    *  ``segs`` the indices of the lines it's on (to show which line it is). */
-  candidates([px, py], tol, { from = null, ortho = null } = {}) {
+  candidates([px, py], tol, { from = null, ortho = null, enabled = null } = {}) {
     if (this.indexed < this.count || !Number.isFinite(px) || !Number.isFinite(py) || !(tol > 0)) return [];
     const s = this.segments;
     let ids = [...this.near(px, py, tol)];
     if (this.shown) ids = ids.filter((i) => this.visible(i));
 
-    if (!ids.length) return [];
+    if (!ids.length && !this.circles.length) return [];
+    const allow = (kind) => !enabled || enabled[kind] !== false;
+    const allowQuad = !enabled || (enabled.quad !== undefined ? enabled.quad !== false : enabled.center !== false);
     const d = (x, y) => Math.hypot(x - px, y - py);
     const found = [];
     const consider = (x, y, kind, limit, priority, segs) => {
@@ -248,29 +301,58 @@ export class Geometry {
         if (hit) consider(hit[0], hit[1], "cross", tol, 0, [i]);
       }
     } else {
-      for (const i of ids) {
-        consider(s[i * 4], s[i * 4 + 1], "end", tol, 0, [i]);
-        consider(s[i * 4 + 2], s[i * 4 + 3], "end", tol, 0, [i]);
+      if (allow("end")) {
+        for (const i of ids) {
+          const mask = this.endMask ? (this.endMask.get(i) || 0) : 0;
+          if (!(mask & 1)) consider(s[i * 4], s[i * 4 + 1], "end", tol, 0, [i]);
+          if (!(mask & 2)) consider(s[i * 4 + 2], s[i * 4 + 3], "end", tol, 0, [i]);
+        }
       }
-      if (ids.length <= 80) {
-        for (let a = 0; a < ids.length; a++) {
-          const i = ids[a];
-          for (let b = a + 1; b < ids.length; b++) {
-            const j = ids[b];
+      if (allow("cross") && ids.length >= 2) {
+        // On dense CAD sheets (> 80 nearby segments), rank by distance and check
+        // the closest 60 segments instead of dropping intersection snaps altogether.
+        let crossIds = ids;
+        if (ids.length > 80) {
+          crossIds = ids.map((i) => {
+            const [ox, oy] = nearestOnSegment(s[i * 4], s[i * 4 + 1], s[i * 4 + 2], s[i * 4 + 3], px, py);
+            return [i, Math.hypot(ox - px, oy - py)];
+          }).sort((a, b) => a[1] - b[1]).slice(0, 60).map(([i]) => i);
+        }
+        for (let a = 0; a < crossIds.length; a++) {
+          const i = crossIds[a];
+          for (let b = a + 1; b < crossIds.length; b++) {
+            const j = crossIds[b];
             const hit = intersection(s[i * 4], s[i * 4 + 1], s[i * 4 + 2], s[i * 4 + 3], s[j * 4], s[j * 4 + 1], s[j * 4 + 2], s[j * 4 + 3]);
             if (hit) consider(hit[0], hit[1], "cross", tol * 0.9, 1, [i, j]);
           }
         }
       }
-      for (const i of ids) {
-        const ax = s[i * 4], ay = s[i * 4 + 1], bx = s[i * 4 + 2], by = s[i * 4 + 3];
-        consider((ax + bx) / 2, (ay + by) / 2, "mid", tol * 0.8, 2, [i]);
-        if (from) {
-          const [fx, fy, t] = nearestOnSegment(ax, ay, bx, by, from[0], from[1]);
-          if (t > 0 && t < 1) consider(fx, fy, "perp", tol * 0.8, 3, [i]);
+      if (this.circles.length && (allow("center") || allowQuad)) {
+        for (const c of this.circles) {
+          if (this.shown && c.layer !== undefined && this.shown[c.layer] === false) continue;
+          if (allow("center")) consider(c.cx, c.cy, "center", tol, 1.5, []);
+          if (allowQuad) {
+            consider(c.cx + c.r, c.cy, "quad", tol * 0.9, 1.8, []);
+            consider(c.cx - c.r, c.cy, "quad", tol * 0.9, 1.8, []);
+            consider(c.cx, c.cy + c.r, "quad", tol * 0.9, 1.8, []);
+            consider(c.cx, c.cy - c.r, "quad", tol * 0.9, 1.8, []);
+          }
         }
-        const [ox, oy] = nearestOnSegment(ax, ay, bx, by, px, py);
-        consider(ox, oy, "on", tol * 0.8, 4, [i]);
+      }
+      const wantMid = allow("mid"), wantPerp = allow("perp") && !!from, wantOn = allow("on");
+      if (wantMid || wantPerp || wantOn) {
+        for (const i of ids) {
+          const ax = s[i * 4], ay = s[i * 4 + 1], bx = s[i * 4 + 2], by = s[i * 4 + 3];
+          if (wantMid) consider((ax + bx) / 2, (ay + by) / 2, "mid", tol * 0.8, 2, [i]);
+          if (wantPerp) {
+            const [fx, fy, t] = nearestOnSegment(ax, ay, bx, by, from[0], from[1]);
+            if (t > 0 && t < 1) consider(fx, fy, "perp", tol * 0.8, 3, [i]);
+          }
+          if (wantOn) {
+            const [ox, oy] = nearestOnSegment(ax, ay, bx, by, px, py);
+            consider(ox, oy, "on", tol * 0.8, 4, [i]);
+          }
+        }
       }
     }
     found.sort((a, b) => a.priority - b.priority || a.dist - b.dist);

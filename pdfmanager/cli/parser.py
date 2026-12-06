@@ -729,6 +729,38 @@ def build_parser():
     sp.add_argument("--password", help=f"password for encrypted input (or set {PASSWORD_ENV})")
     sp.add_argument("--json", action="store_true", help="print JSON")
 
+    sp = other("pdf-to-epub", cmd_pdf_to_epub,
+               "convert a PDF into a clean reflowable EPUB 3.3 e-book")
+    sp.add_argument("input", metavar="input.pdf", help="PDF to convert")
+    sp.add_argument("-o", "--output", help="output EPUB path")
+    sp.add_argument("--title", help="override book title")
+    sp.add_argument("--author", help="override book author")
+    sp.add_argument("--language", default="en", help="BCP-47 language tag (default: en)")
+    sp.add_argument("--no-cover", action="store_true", help="omit rendered cover page image")
+    sp.add_argument("--no-images", action="store_true", help="do not embed extracted images")
+    sp.add_argument("--no-split-chapters", action="store_true", help="keep as a single chapter")
+    sp.add_argument("--password", help=f"password for encrypted input (or set {PASSWORD_ENV})")
+    sp.add_argument("--json", action="store_true", help="print JSON")
+
+    sp = other("epub-to-pdf", cmd_epub_to_pdf,
+               "typeset an EPUB, FB2 (.fb2 / .fb2.zip), or DRM-free MOBI / AZW3 e-book into a PDF")
+    sp.add_argument("input", metavar="input_ebook", help="e-book path (.epub, .fb2, .fb2.zip, .mobi, .azw3)")
+    sp.add_argument("-o", "--output", help="output PDF path")
+    sp.add_argument("--preset", choices=("trade_6x9", "digest", "a5", "ereader", "letter", "a4"),
+                    default="trade_6x9", help="page / trim preset (default: trade_6x9)")
+    sp.add_argument("--font", choices=("serif", "sans", "mono"), default="serif", help="font family (default: serif)")
+    sp.add_argument("--font-size", type=float, default=11.0, help="body font size in pt (default: 11.0)")
+    sp.add_argument("--no-justify", action="store_true", help="left-align paragraphs instead of full justify")
+    sp.add_argument("--no-headers", action="store_true", help="disable running book headers")
+    sp.add_argument("--no-page-numbers", action="store_true", help="disable page numbers")
+    sp.add_argument("--no-cover", action="store_true", help="omit cover page")
+    sp.add_argument("--json", action="store_true", help="print JSON")
+
+    sp = other("ebook-info", cmd_ebook_info,
+               "inspect metadata, chapters, word count, and TOC of an EPUB, FB2, or MOBI/AZW3 e-book")
+    sp.add_argument("input", metavar="input_ebook", help="e-book path (.epub, .fb2, .fb2.zip, .mobi, .azw3)")
+    sp.add_argument("--json", action="store_true", help="print JSON")
+
     sp = other("spine", cmd_spine,
                "calculate book spine width and full-wrap cover dimensions for print-on-demand")
     sp.add_argument("pages", type=int, help="total interior page count")

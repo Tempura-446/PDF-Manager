@@ -33,7 +33,7 @@ atexit.register(_cleanup_turbo_book_cache)
 def _resolve_opened_pdf(opened_path, tmp_dir):
     """Return a PDF Path for ``opened_path``, converting & caching any supported non-PDF format."""
     p = Path(opened_path)
-    if p.suffix.lower() not in _BOOK_OPEN_EXTS:
+    if not _universal.is_convertible(p):
         return p
     pdf_bytes = _universal.to_pdf_bytes_cached(p)
     if isinstance(pdf_bytes, Exception):
@@ -46,7 +46,7 @@ def _resolve_opened_pdf(opened_path, tmp_dir):
 def _get_cached_turbo_pdf(opened_path):
     """Return a persistent cached PDF Path for a convertible book so Turbo Render can pool handles & prefetch."""
     p = Path(opened_path)
-    if p.suffix.lower() not in _BOOK_OPEN_EXTS:
+    if not _universal.is_convertible(p):
         return p
     resolved = str(p.resolve())
     mtime_ns = p.stat().st_mtime_ns

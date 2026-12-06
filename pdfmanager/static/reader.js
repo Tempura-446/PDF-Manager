@@ -40,6 +40,7 @@ import { ReaderSave } from "./reader-save.js";
 import { ReaderTools } from "./reader-tools.js";
 import { ReaderTts } from "./reader-tts.js";
 import { ReaderTurbo } from "./reader-turbo.js";
+import { ReaderEbook } from "./reader-ebook.js";
 import { Signing } from "./sign.js";
 import { SplitView } from "./splitview.js";
 import { Tabs } from "./tabs.js";
@@ -111,7 +112,7 @@ function formScriptsOnly(doc) {
  *  t, e and m are the reader's own: next, previous, rotate, panel, edit text, measure). */
 const ANNOT_KEYS = { h: "HIGHLIGHT", c: "NOTE", a: "FREETEXT", d: "INK", s: "SIGN" };
 
-export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(Annotating(MarkupEditing(TextEditing(Measuring(Layering(SplitView(ReaderPreflight(ReaderTools(ReaderTts(ReaderTurbo(ReaderNav(ReaderRender(ReaderSave(Object))))))))))))))))))) {
+export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(Annotating(MarkupEditing(TextEditing(Measuring(Layering(SplitView(ReaderPreflight(ReaderTools(ReaderEbook(ReaderTts(ReaderTurbo(ReaderNav(ReaderRender(ReaderSave(Object)))))))))))))))))))) {
   constructor(host, { token, isDesktop, api, tools = [], onEdit, onAllTools, onCommands, onHome, onChange, recent, onFormHint, onFormSelect, onFormCheck, onRepair, onForgetRecent, onSaveTab, onUnsaved, onBrokenWhy, onOpenWithId } = {}) {
     super();
     this.host = host;
@@ -186,6 +187,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.homeBtn = this.onHome ? b("home", "Home: all of ZPDF's tools (your documents stay open)") : null;
 
     const t = (name, label, title, attrs = {}) => el("button", { class: "rd-btn rd-labelled", type: "button", title, html: svg(name) + `<span>${label}</span>`, ...attrs });
+    this.ebookModeBtn = t("book", "Book View", "Reflowable E-Book Reading View (Aa)", { "aria-pressed": "false", disabled: true });
     this.findBtn = b("search", "Find in document (Ctrl+F)", { "aria-pressed": "false", disabled: true });
     this.printBtn = b("print", "Print (Ctrl+P)", { disabled: true });
     this.annotateBtn = t("pen", "Annotate & sign", "Annotate and sign", { "aria-pressed": "false", disabled: true });
@@ -202,7 +204,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       el("div", { class: "rd-group rd-zoomgroup" }, this.zoomOutBtn, this.zoomInput, this.zoomMenuBtn, this.zoomInBtn),
       el("span", { class: "rd-sep" }),
       this.undoNowBtn, this.saveNowBtn, this.scaleBtn,
-      el("div", { class: "rd-group" }, this.findBtn, this.printBtn, this.annotateBtn, this.moreBtn, this.panelBtn));
+      el("div", { class: "rd-group" }, this.ebookModeBtn, this.findBtn, this.printBtn, this.annotateBtn, this.moreBtn, this.panelBtn));
 
     this._buildFind();  // the find bar (find.js)
 
@@ -240,6 +242,12 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       ...SHAPES.map(([v, label]) => el("option", { value: v }, label)),
       el("optgroup", { label: "For drawings" }, ...DRAWING_SHAPES.map(([v, label]) => el("option", { value: v }, label))));
     this.shapeSelect.value = store.get("pdfm-shape", "rect");
+    this.dashSelect = el("select", { class: "rd-zoom", "aria-label": "Line style", title: "Stroke style: solid, dashed or dotted", hidden: true },
+      el("option", { value: "solid" }, "Solid"), el("option", { value: "dashed" }, "Dashed"), el("option", { value: "dotted" }, "Dotted"));
+    this.dashSelect.value = store.get("pdfm-shape-dash", "solid");
+    this.fillSelect = el("select", { class: "rd-zoom", "aria-label": "Shape fill", title: "Interior fill opacity for closed shapes", hidden: true },
+      el("option", { value: "0" }, "No fill"), el("option", { value: "0.15" }, "Light fill"), el("option", { value: "0.35" }, "Medium fill"));
+    this.fillSelect.value = String(store.get("pdfm-shape-fill", "0"));
     tip("EDITTEXT", "Change words on the page: click a line of text (E)");
     this.signBtn = el("button", { class: "rd-btn rd-tool", type: "button", title: "Add your signature (S)", html: svg("sign") + "<span>Sign</span>" });
     this.certSignBtn = el("button", { class: "rd-btn rd-tool compact", type: "button", "data-mode": "CERTSIGN", "aria-pressed": "false",
@@ -274,6 +282,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       ...["NONE", "HIGHLIGHT", "NOTE", "FREETEXT", "INK"].map(byMode), this.signBtn, this.moreToolsBtn,
       el("span", { class: "rd-sep" }),
       el("div", { class: "rd-swatches", role: "group", "aria-label": "Colour" }, ...this.swatches), this.shapeSelect, this.stampSelect, this.stampDatedLabel, this.sizeSelect,
+      this.dashSelect, this.fillSelect,
       this.redactHow, this.redactApplyBtn,
       el("span", { class: "rd-sep" }), this.undoBtn, this.redoBtn, this.deleteBtn,
       el("span", { style: "flex:1" }), this.annotSaveBtn, this.annotCloseBtn);
@@ -323,7 +332,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.loading = el("div", { class: "rd-loading", hidden: true }, el("div", { class: "rd-spinner", role: "progressbar", "aria-label": "Loading" }));
     this.fileInput = el("input", {
       type: "file",
-      accept: ".pdf,application/pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.odt,.ods,.odp,.rtf,.epub,.fb2,.cbz,.cbr,.md,.markdown,.txt,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.html,.htm,.eml,.dxf,.dwg,.tif,.tiff,.png,.jpg,.jpeg,.webp,.bmp,.gif",
+      accept: ".pdf,application/pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.odt,.ods,.odp,.rtf,.epub,.fb2,.fb2.zip,.mobi,.prc,.azw,.azw3,.cbz,.cbr,.md,.markdown,.txt,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.html,.htm,.eml,.dxf,.dwg,.tif,.tiff,.png,.jpg,.jpeg,.webp,.bmp,.gif",
       multiple: true,
       hidden: true,
     });
@@ -355,7 +364,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
         this.brokenWhy,
         el("div", { class: "rd-broken-actions" }, this.brokenOpenId, this.brokenRepair, this.brokenForget, this.brokenClose),
         this.brokenSaid));
-    this.main = el("div", { class: "rd-main" }, this.container, this.loading, this.empty, this.broken, this.measPanel);
+    this._buildEbookView();
+    this.main = el("div", { class: "rd-main" }, this.container, this.ebookStage, this.loading, this.empty, this.broken, this.measPanel);
     this._buildSplitView();
     this._buildCropMode();
     // The file panel: beside the pages in a wide window, over them (with a
@@ -535,6 +545,9 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       el("div", { class: "label" }, "AI, Translate & Export"),
       this.#menuItem("edittext", "Translate this page…", () => this.translateCurrentPage()),
       this.#menuItem("edittext", "Vision-LLM OCR / Translate page…", () => this.openVlmPageTool()),
+      this.#menuItem("book", "Reflowable Reading View (Aa)", () => this.toggleEbookView(), !!this._ebState?.active),
+      this.#menuItem("book", "Re-Typeset E-Book as PDF…", () => this.openTypesetPdfDialog()),
+      this.#menuItem("book", "Export as EPUB E-Book…", () => this.exportCurrentAsEpub()),
       this.#menuItem("book", "Read aloud (Audiobook player)", () => this.toggleReadAloud(), !!this._ttsBar && !this._ttsBar.hidden),
       this.#menuItem("book", "Export Study Flashcards / Guide…", () => this.exportStudyPack()),
       this.#menuItem("save", "Export Markdown + Figures + Notes (Obsidian / Notion)…", () => this.exportKnowledgeBundle()),
@@ -649,6 +662,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.zoomMenuBtn.addEventListener("click", () => this.#toggleZoomMenu());
     document.addEventListener("pointerdown", (e) => { if (!this.zoomMenu.hidden && !this.zoomMenu.contains(e.target) && !this.zoomMenuBtn.contains(e.target)) this.#closeZoomMenu(); });
     this.scaleBtn.addEventListener("click", () => this.toggleScaleBar());
+    this.ebookModeBtn.addEventListener("click", () => this.toggleEbookView());
     this.findBtn.addEventListener("click", () => (this.findbar.hidden ? this.openFind() : this.closeFind()));
     this.printBtn.addEventListener("click", () => this.print());
     this.moreBtn.addEventListener("click", () => this.#toggleMenu());
@@ -703,6 +717,15 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     });
     for (const sw of this.swatches) sw.addEventListener("click", () => this._setColor(+sw.dataset.index));
     this.sizeSelect.addEventListener("change", () => this._setSize(+this.sizeSelect.value));
+    this.dashSelect.addEventListener("change", () => {
+      store.set("pdfm-shape-dash", this.dashSelect.value);
+      this._markRestyle({ dash: this.dashSelect.value });
+    });
+    this.fillSelect.addEventListener("change", () => {
+      const v = +this.fillSelect.value || 0;
+      store.set("pdfm-shape-fill", String(v));
+      this._markRestyle({ fill_opacity: v });
+    });
     this.undoBtn.addEventListener("click", () => this._undo());
     this.redoBtn.addEventListener("click", () => this._undo(true));
     this.deleteBtn.addEventListener("click", () => { if (!this._markDelete()) this.uiManager?.delete(); });
@@ -718,7 +741,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       if (!hasFiles(e)) return;
       e.preventDefault(); e.stopPropagation();
       const dropped = [...e.dataTransfer.files];
-      const isDoc = (f) => f.type === "application/pdf" || /\.(pdf|epub|fb2|cbz|cbr|dxf|dwg|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|md|markdown|csv|tsv|json|xml|ya?ml|log|html?|eml|tiff?)$/i.test(f.name);
+      const isDoc = (f) => f.type === "application/pdf" || /(\.fb2\.zip|\.(pdf|epub|fb2|mobi|prc|azw3?|cbz|cbr|dxf|dwg|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|md|markdown|csv|tsv|json|xml|ya?ml|log|html?|eml|tiff?))$/i.test(f.name);
       const isImg = (f) => /\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name);
       const file = dropped.find(isDoc);
       if (file) {
@@ -734,7 +757,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
         this.openImageFiles(imgs);
         return;
       }
-      this.toast("That isn't a PDF, EPUB, CBZ/CBR, drawing, or image.");
+      this.toast("That isn't a PDF, EPUB/FB2/MOBI, CBZ/CBR, drawing, or image.");
     });
 
     // Ctrl/⌘ + wheel zooms around the pointer.

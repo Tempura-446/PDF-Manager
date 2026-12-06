@@ -1020,6 +1020,8 @@ export const ReaderRender = (Base) => class extends Base {
     const doc = this.doc, tab = this.activeTab;
     this.formbar.hidden = true;
     if (!doc || !tab || tab.formHint === "hidden" || tab.formHint === "has-fields" || tab.formHint === "checking") return;
+    const isNonPdfSource = tab.isEbook || (tab.path && !/\.pdf$/i.test(tab.path)) || (tab.sourceName && !/\.pdf$/i.test(tab.sourceName));
+    if (isNonPdfSource || this._ebState?.active) { tab.formHint = "none"; return; }
     tab.formHint ||= "checking";
     try {
       // (Fields first: also after "Make it fillable" reloads the document.)

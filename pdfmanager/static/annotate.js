@@ -176,6 +176,9 @@ export const Annotating = (Base) => class extends Base {
       : name === "SHAPE" ? [[1, "Thin"], [2, "Medium"], [4, "Thick"], [8, "Heavy"]] : [];
     const key = { FREETEXT: "text", INK: "ink", HIGHLIGHT: "mark", SHAPE: "shape", NOTE: "note", UNDERLINE: "line", STRIKEOUT: "line" }[name];
     this.shapeSelect.hidden = name !== "SHAPE";
+    if (this.dashSelect) this.dashSelect.hidden = name !== "SHAPE";
+    if (this.fillSelect) this.fillSelect.hidden = name !== "SHAPE";
+    if (name !== "SHAPE") this._setShapeAim?.(null);
     this.stampSelect.hidden = this.stampDatedLabel.hidden = name !== "STAMPS";
     const chosen = this.annotParams?.size?.[key] ?? (key === "shape" ? 2 : undefined);
     this.sizeSelect.replaceChildren(...sizes.map(([v, label]) => el("option", { value: v, selected: v === chosen }, label)));
@@ -275,8 +278,17 @@ export const Annotating = (Base) => class extends Base {
     this.shapeDraft?.el.remove();
     this.shapeDraft = null;
     this.#endPoly();
+    this._setShapeAim?.(null);
     this.noteBox?.remove();
     this.noteBox = null;
+  }
+
+  #shapeDash() { return this.dashSelect?.value || "solid"; }
+  #shapeFill() { return +(this.fillSelect?.value || 0) || 0; }
+  #dashAttr(dash, width) {
+    if (dash === "dashed") return ` stroke-dasharray="${(width * 3).toFixed(1)} ${(width * 2).toFixed(1)}"`;
+    if (dash === "dotted") return ` stroke-dasharray="${Math.max(1, width).toFixed(1)} ${(width * 2).toFixed(1)}"`;
+    return "";
   }
 
   _markupDown(e) {
@@ -299,10 +311,10 @@ export const Annotating = (Base) => class extends Base {
     const shape = this.shapeSelect.value;
     if (POLY_SHAPES.has(shape)) { this.#polyClick(e, at, shape); return; }
     this.#cancelMarkup();
-    if (shape === "dimension" && !e.altKey) {  // onto the drawing's lines, like a measurement (Alt: exactly here)
-      // (The page's lines may still be being read: then the start is snapped as soon as they are.)
+    if (!e.altKey) {  // universal vector snapping across all shapes (Alt: bypass)
       at.unsnapped = !this._geometry(at.n);
-      at.pt = this._snapNear(at.n, at.pt, at.view.viewport.scale);
+      const hit = this._snapPoint(at.n, at.pt, at.view.viewport.scale, { altKey: e.altKey });
+      at.pt = hit.pdf;
       [at.x, at.y] = at.view.viewport.convertToViewportPoint(...at.pt);
     }
     const svgEl = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -316,7 +328,18 @@ export const Annotating = (Base) => class extends Base {
     if (this._markEditMove(e)) return;
     if (this.polyDraft) { this.#polyMove(e); return; }
     const d = this.shapeDraft;
-    if (!d || e.pointerId !== d.pointer) return;
+    if (!d) {
+      // Hovering in SHAPE mode: show live vector snap target before clicking.
+      if (this.markupMode === "SHAPE" && !e.altKey) {
+        const at = this.#pointOnPage(e);
+        if (at) {
+          const hit = this._snapPoint(at.n, at.pt, at.view.viewport.scale, { altKey: e.altKey });
+          this._setShapeAim?.(hit.snapped ? { page: at.n, x: at.x, y: at.y, raw: at.pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0 } : null);
+        } else this._setShapeAim?.(null);
+      } else if (this.shapeAim) this._setShapeAim?.(null);
+      return;
+    }
+    if (e.pointerId !== d.pointer) return;
     const view = d.start.view, box = view.div.getBoundingClientRect();
     let x = e.clientX - box.left - view.div.clientLeft, y = e.clientY - box.top - view.div.clientTop;
     const line = d.kind === "arrow" || d.kind === "line" || d.kind === "dimension" || d.kind === "callout";
@@ -331,23 +354,28 @@ export const Annotating = (Base) => class extends Base {
       }
     }
     d.end = { x, y, pt: view.viewport.convertToPdfPoint(x, y) };
-    if (d.kind === "dimension" && d.start.unsnapped && this._geometry(d.start.n)) {
+    if (d.start.unsnapped && this._geometry(d.start.n)) {
       d.start.unsnapped = false;
       d.start.pt = this._snapNear(d.start.n, d.start.pt, view.viewport.scale);
       [d.start.x, d.start.y] = view.viewport.convertToViewportPoint(...d.start.pt);
     }
-    if (d.kind === "dimension" && !e.altKey && !e.shiftKey) {
-      d.end.pt = this._snapNear(d.start.n, d.end.pt, view.viewport.scale);
+    if (!e.altKey && !e.shiftKey) {
+      const hit = this._snapPoint(d.start.n, d.end.pt, view.viewport.scale, { from: line ? d.start.pt : null, altKey: e.altKey });
+      d.end.pt = hit.pdf;
       [x, y] = [d.end.x, d.end.y] = view.viewport.convertToViewportPoint(...d.end.pt);
-    }
+      this._setShapeAim?.(hit.snapped ? { page: d.start.n, x, y, raw: d.end.pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0 } : null);
+    } else this._setShapeAim?.(null);
     const color = this.#markupColor(), width = Math.max(1, (this.annotParams?.size?.shape || 2) * view.viewport.scale);
+    const dash = this.#shapeDash(), fillOp = this.#shapeFill();
+    const dashAttr = d.kind === "cloud" ? ' stroke-dasharray="2 3"' : (d.kind !== "callout" && d.kind !== "dimension" ? this.#dashAttr(dash, width) : "");
+    const fillAttr = !line && fillOp > 0 ? ` fill="${color}" fill-opacity="${fillOp}"` : ' fill="none"';
     const [x0, y0, x1, y1] = [Math.min(d.start.x, x), Math.min(d.start.y, y), Math.max(d.start.x, x), Math.max(d.start.y, y)];
-    const shape = d.kind === "ellipse" ? `<ellipse cx="${(x0 + x1) / 2}" cy="${(y0 + y1) / 2}" rx="${(x1 - x0) / 2}" ry="${(y1 - y0) / 2}"/>`
-      : line ? `<line x1="${d.start.x}" y1="${d.start.y}" x2="${x}" y2="${y}"${d.kind === "arrow" || d.kind === "dimension" ? ' marker-end="url(#rd-arrowhead)"' : ""}`
+    const shape = d.kind === "ellipse" ? `<ellipse cx="${(x0 + x1) / 2}" cy="${(y0 + y1) / 2}" rx="${(x1 - x0) / 2}" ry="${(y1 - y0) / 2}"${fillAttr}${dashAttr}/>`
+      : line ? `<line x1="${d.start.x}" y1="${d.start.y}" x2="${x}" y2="${y}"${dashAttr}${d.kind === "arrow" || d.kind === "dimension" ? ' marker-end="url(#rd-arrowhead)"' : ""}`
         + `${d.kind === "dimension" || d.kind === "callout" ? ' marker-start="url(#rd-arrowhead)"' : ""}/>`
         + (d.kind === "dimension" ? `<text x="${(d.start.x + x) / 2}" y="${(d.start.y + y) / 2 - 8}" text-anchor="middle" stroke="none" fill="${color}" class="rd-dimdraft">${
           this._dimensionOf(d.start.n, d.start.pt, d.end.pt).value.replace(/[<&]/g, "")}</text>` : "")
-      : `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}"${d.kind === "cloud" ? ' stroke-dasharray="2 3" rx="6"' : ""}/>`;
+      : `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}"${fillAttr}${dashAttr}${d.kind === "cloud" ? ' rx="6"' : ""}/>`;
     d.el.innerHTML = `<defs><marker id="rd-arrowhead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">`
       + `<path d="M0 0 10 5 0 10z" fill="${color}"/></marker></defs><g fill="none" stroke="${color}" stroke-width="${width}">${shape}</g>`;
   }
@@ -368,9 +396,11 @@ export const Annotating = (Base) => class extends Base {
     if (!d || e.pointerId !== d.pointer) return;
     this._markupMove(e);
     this.shapeDraft = null;
+    this._setShapeAim?.(null);
     const { start, end, kind } = d;
     if (Math.hypot(end.x - start.x, end.y - start.y) < 4) { d.el.remove(); return; }  // a click, not a drag
     const page = start.n, color = this.#markupColor(), width = this.annotParams?.size?.shape || 2;
+    const dash = this.#shapeDash(), fillOp = this.#shapeFill();
     if (kind === "callout") { this.#openCalloutBox(start, end, d.el, { color, width: Math.min(width, 3) }); return; }
     if (kind === "dimension") {
       const { value, scale } = this._dimensionOf(page, start.pt, end.pt);
@@ -382,9 +412,10 @@ export const Annotating = (Base) => class extends Base {
         });
       return;
     }
+    const style = { ...(dash !== "solid" ? { dash } : {}), ...((kind === "rect" || kind === "ellipse" || kind === "cloud") && fillOp > 0 ? { fill_opacity: fillOp } : {}) };
     const change = kind === "arrow" || kind === "line"
-      ? { op: "add", page, kind, points: [start.pt, end.pt], color, width }
-      : { op: "add", page, kind, rect: [start.pt[0], start.pt[1], end.pt[0], end.pt[1]], color, width };
+      ? { op: "add", page, kind, points: [start.pt, end.pt], color, width, ...style }
+      : { op: "add", page, kind, rect: [start.pt[0], start.pt[1], end.pt[0], end.pt[1]], color, width, ...style };
     this._applyMarkup([change]).finally(() => d.el.remove());
   }
 
@@ -393,12 +424,12 @@ export const Annotating = (Base) => class extends Base {
   _shapeChosen(byHand = true) {
     this.#cancelMarkup();
     const shape = this.shapeSelect.value;
-    if (shape === "dimension") this._geometry(this.pdfViewer.currentPageNumber || 1);  // the drawing's lines, read ahead for snapping
+    this._geometry(this.pdfViewer.currentPageNumber || 1);  // pre-read vector lines for universal snapping
     // Said when the shape is picked in the list (and the first time its tool
     // is turned on): not after every markup placed, when the tool is set again.
     if (!byHand && this.shapeHinted === shape) return;
     this.shapeHinted = shape;
-    const how = POLY_SHAPES.has(shape) ? "Click each corner; double-click or press Enter to finish (Backspace: back one point, Esc: cancel)."
+    const how = POLY_SHAPES.has(shape) ? "Click each corner; double-click or press Enter to finish (Backspace: back one point, Esc: cancel, Alt: no snapping)."
       : shape === "dimension" ? "Drag from one end to the other: the ends snap to the drawing's lines (Alt: no snapping), and the length uses the sheet's scale."
       : shape === "callout" ? "Drag from what you're pointing at to where the words go, then type them." : "";
     if (how) this._hint(how, 7000);
@@ -412,10 +443,11 @@ export const Annotating = (Base) => class extends Base {
     if (d && (d.page !== at.n || d.kind !== kind)) { this.#endPoly(); d = null; }
     if (!d) {
       this.#cancelMarkup();
+      const hit = this._snapPoint(at.n, at.pt, at.view.viewport.scale, { altKey: e.altKey });
       const svgEl = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svgEl.setAttribute("class", "rd-shapedraft");
       at.view.div.append(svgEl);
-      d = this.polyDraft = { el: svgEl, kind, page: at.n, view: at.view, pts: [at.pt], hover: null, pressed: e.timeStamp,
+      d = this.polyDraft = { el: svgEl, kind, page: at.n, view: at.view, pts: [hit.pdf], hover: null, pressed: e.timeStamp,
         key: (ev) => this.#polyKey(ev) };
       document.addEventListener("keydown", d.key, true);
       this.#polyDraw();
@@ -437,18 +469,25 @@ export const Annotating = (Base) => class extends Base {
   }
 
   /** The point for a pointer event while drawing: with Shift, at a
-   *  multiple of 45° from the last point. */
+   *  multiple of 45° from the last point; snaps to vector geometry unless Alt. */
   #polyPoint(e, at) {
     const d = this.polyDraft;
-    if (!e.shiftKey || !d?.pts.length) return at.pt;
-    const from = d.pts.at(-1), a = Math.round(Math.atan2(at.pt[1] - from[1], at.pt[0] - from[0]) / (Math.PI / 4)) * (Math.PI / 4);
-    const len = Math.hypot(at.pt[0] - from[0], at.pt[1] - from[1]);
-    return [from[0] + len * Math.cos(a), from[1] + len * Math.sin(a)];
+    const from = d?.pts.length ? d.pts.at(-1) : null;
+    let pt = at.pt, ortho = null;
+    if (e.shiftKey && from) {
+      ortho = Math.round(Math.atan2(at.pt[1] - from[1], at.pt[0] - from[0]) / (Math.PI / 4)) * (Math.PI / 4);
+      const len = Math.hypot(at.pt[0] - from[0], at.pt[1] - from[1]);
+      pt = [from[0] + len * Math.cos(ortho), from[1] + len * Math.sin(ortho)];
+    }
+    const hit = this._snapPoint(at.n, pt, at.view.viewport.scale, { from, ortho, altKey: e.altKey });
+    this._setShapeAim?.(hit.snapped ? { page: at.n, x: at.x, y: at.y, raw: pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0 } : null);
+    return hit.pdf;
   }
 
   #polyMove(e) {
     const d = this.polyDraft, at = this.#pointOnPage(e);
     d.hover = at && at.n === d.page ? this.#polyPoint(e, at) : null;
+    if (!d.hover) this._setShapeAim?.(null);
     this.#polyDraw();
   }
 
@@ -460,14 +499,17 @@ export const Annotating = (Base) => class extends Base {
     if (!d.el.isConnected || d.el.parentNode !== d.view.div) d.view.div?.append(d.el);
     const vp = d.view.viewport, color = this.#markupColor();
     const width = Math.max(1, (this.annotParams?.size?.shape || 2) * vp.scale);
+    const dash = this.#shapeDash(), fillOp = this.#shapeFill();
     const pts = [...d.pts, ...(d.hover ? [d.hover] : [])].map((p) => vp.convertToViewportPoint(...p));
     const path = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ") + (d.kind === "polycloud" && pts.length > 2 ? " Z" : "");
     const dots = d.pts.map((p) => vp.convertToViewportPoint(...p)).map(([x, y], i) =>
       `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${i === 0 && d.kind === "polycloud" && d.pts.length >= 3 ? 6 : 3}" fill="#fff" stroke="${color}" stroke-width="1.5"/>`).join("");
+    const fillAttr = d.kind === "polycloud" && fillOp > 0 ? `fill="${color}" fill-opacity="${fillOp}"` : 'fill="none"';
+    const dashAttr = d.kind === "polycloud" ? ' stroke-dasharray="2 3"' : this.#dashAttr(dash, width);
     d.el.innerHTML = `<defs><marker id="rd-polyhead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">`
       + `<path d="M0 0 10 5 0 10z" fill="${color}"/></marker></defs>`
-      + `<path d="${path}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linejoin="round"${
-        d.kind === "polycloud" ? ' stroke-dasharray="2 3"' : d.kind === "polyarrow" ? ' marker-end="url(#rd-polyhead)"' : ""}/>${dots}`;
+      + `<path d="${path}" ${fillAttr} stroke="${color}" stroke-width="${width}" stroke-linejoin="round"${dashAttr}${
+        d.kind === "polyarrow" ? ' marker-end="url(#rd-polyhead)"' : ""}/>${dots}`;
   }
 
   #polyKey(e) {
@@ -488,6 +530,7 @@ export const Annotating = (Base) => class extends Base {
     document.removeEventListener("keydown", d.key, true);
     d.el.remove();
     this.polyDraft = null;
+    this._setShapeAim?.(null);
   }
 
   #polyFinish() {
@@ -500,10 +543,13 @@ export const Annotating = (Base) => class extends Base {
     }
     document.removeEventListener("keydown", d.key, true);
     this.polyDraft = null;
+    this._setShapeAim?.(null);
     d.hover = null;
     const color = this.#markupColor(), width = this.annotParams?.size?.shape || 2;
-    const change = d.kind === "polycloud" ? { op: "add", page: d.page, kind: "polycloud", points: d.pts, color, width }
-      : { op: "add", page: d.page, kind: "polyline", points: d.pts, arrow: d.kind === "polyarrow" ? "end" : "none", color, width };
+    const dash = this.#shapeDash(), fillOp = this.#shapeFill();
+    const style = { ...(dash !== "solid" ? { dash } : {}), ...(d.kind === "polycloud" && fillOp > 0 ? { fill_opacity: fillOp } : {}) };
+    const change = d.kind === "polycloud" ? { op: "add", page: d.page, kind: "polycloud", points: d.pts, color, width, ...style }
+      : { op: "add", page: d.page, kind: "polyline", points: d.pts, arrow: d.kind === "polyarrow" ? "end" : "none", color, width, ...style };
     this._applyMarkup([change]).finally(() => d.el.remove());
   }
 

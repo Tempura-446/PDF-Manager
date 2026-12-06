@@ -236,6 +236,96 @@ export function centre(points) {
   return [points.reduce((s, p) => s + p[0], 0) / points.length, points.reduce((s, p) => s + p[1], 0) / points.length];
 }
 
+/** Distance from point p to segment a-b. */
+function pointToSegmentDist(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2));
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+/** A visual interior point for placing a polygon's label — handles concave
+ *  (L/U-shaped) polygons and cut-out holes where centre() falls outside. */
+export function labelPoint(points, holes = []) {
+  if (!points || !points.length) return [0, 0];
+  const c = centre(points);
+  if (points.length < 3) return c;
+  const inPoly = (p) => inside(p, points) && !holes.some((h) => h.length >= 3 && inside(p, h));
+  const minEdgeDist = (p) => {
+    let best = Infinity;
+    const checkRing = (ring) => {
+      for (let i = 0; i < ring.length; i++) {
+        const d = pointToSegmentDist(p, ring[i], ring[(i + 1) % ring.length]);
+        if (d < best) best = d;
+      }
+    };
+    checkRing(points);
+    for (const h of holes) if (h.length >= 2) checkRing(h);
+    return best;
+  };
+  let bestPt = inPoly(c) ? c : null;
+  let bestDist = bestPt ? minEdgeDist(bestPt) : -1;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of points) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  const w = maxX - minX, h = maxY - minY;
+  if (w > 1e-6 && h > 1e-6) {
+    const N = 10;
+    for (let ix = 1; ix < N; ix++) {
+      for (let iy = 1; iy < N; iy++) {
+        const p = [minX + (w * ix) / N, minY + (h * iy) / N];
+        if (!inPoly(p)) continue;
+        const d = minEdgeDist(p);
+        if (d > bestDist) { bestDist = d; bestPt = p; }
+      }
+    }
+  }
+  return bestPt || c;
+}
+
+/** Horizontal/vertical delta, angle (deg), grade (%), and roof pitch (X:12)
+ *  between two PDF points. */
+export function slopeInfo(a, b) {
+  const dx = Math.abs(b[0] - a[0]), dy = Math.abs(b[1] - a[1]);
+  const dist = Math.hypot(dx, dy);
+  const angleDeg = dist > 1e-9 ? Math.atan2(dy, dx) * 180 / Math.PI : 0;
+  const gradePct = dx > 1e-6 ? (dy / dx) * 100 : null;
+  const pitch12 = dx > 1e-6 ? (dy / dx) * 12 : null;
+  return { dx, dy, dist, angleDeg, gradePct, pitch12 };
+}
+
+/** Radius, diameter, circumference, and area (in PDF points / sq points) of
+ *  a circle defined by its centre and a point on its rim. */
+export function circleMetrics(center, edgePt) {
+  const radius = distance(center, edgePt);
+  return {
+    radius,
+    diameter: radius * 2,
+    circumference: 2 * Math.PI * radius,
+    area: Math.PI * radius * radius,
+  };
+}
+
+/** Pick the most specific (smallest bbox) stored viewport containing ``pt``
+ *  from a page's ``/VP`` list, or null if none contains ``pt``. */
+export function scaleAtPoint(viewports, pt) {
+  if (!viewports?.length || !pt) return null;
+  let best = null, bestArea = Infinity;
+  for (const vp of viewports) {
+    const b = vp?.bbox;
+    if (!b || b.length < 4) continue;
+    const x0 = Math.min(b[0], b[2]), x1 = Math.max(b[0], b[2]);
+    const y0 = Math.min(b[1], b[3]), y1 = Math.max(b[1], b[3]);
+    if (pt[0] >= x0 && pt[0] <= x1 && pt[1] >= y0 && pt[1] <= y1) {
+      const area = (x1 - x0) * (y1 - y0);
+      if (area < bestArea) { bestArea = area; best = vp; }
+    }
+  }
+  return best;
+}
+
 /** An area's own size less its cut-outs (``holes``), in square PDF points. */
 export function netArea(points, holes = []) {
   return Math.max(0, polygonArea(points) - holes.reduce((s, h) => s + polygonArea(h), 0));

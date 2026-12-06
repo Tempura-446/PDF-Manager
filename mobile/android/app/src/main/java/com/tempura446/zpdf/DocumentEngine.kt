@@ -8,25 +8,33 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.util.LruCache
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URLDecoder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.max
 import kotlin.math.min
 
@@ -125,13 +133,15 @@ object DocumentOpener {
     }
 
     fun detectFormat(context: Context, uri: Uri, displayName: String): String {
-        val ext = displayName.substringAfterLast('.', "").lowercase()
+        val lowerName = displayName.lowercase()
+        val ext = lowerName.substringAfterLast('.', "")
         val mime = try {
             context.contentResolver.getType(uri)?.lowercase() ?: ""
         } catch (_: Exception) {
             ""
         }
         return when {
+            lowerName.endsWith(".fb2.zip") || ext == "fb2" || mime.contains("fictionbook") -> "FB2"
             ext == "pdf" || mime == "application/pdf" -> "PDF"
             ext == "epub" || mime == "application/epub+zip" -> "EPUB"
             ext == "docx" || mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "DOCX"
@@ -148,6 +158,7 @@ object DocumentOpener {
         val fmt = detectFormat(context, uri, name)
         return when (fmt) {
             "EPUB" -> EpubOfflineDocument.open(context, uri, name)
+            "FB2" -> Fb2OfflineDocument.open(context, uri, name)
             "DOCX" -> DocxOfflineDocument.open(context, uri, name)
             "CBZ" -> CbzOfflineDocument.open(context, uri, name)
             "IMG" -> ImageOfflineDocument.open(context, uri, name)
@@ -701,44 +712,85 @@ class TextOfflineDocument private constructor(
     }
 }
 
+internal fun renderBookPageBitmap(
+    text: String,
+    pageIndex: Int,
+    totalPages: Int,
+    headingTitles: Set<String>,
+    targetWidthPx: Int,
+    cropMargins: Boolean,
+    rotationDeg: Int,
+): Bitmap {
+    val w = targetWidthPx.coerceIn(360, 2200)
+    val h = (w * 1.414f).toInt()
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    bmp.eraseColor(Color.parseColor("#FDFCF8"))
+    val canvas = Canvas(bmp)
+    val pad = (w * 0.08f).toInt()
+    val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#1C1917")
+        typeface = Typeface.SERIF
+        textSize = (w * 0.030f).coerceIn(15f, 48f)
+    }
+
+    val span = SpannableStringBuilder(text)
+    if (headingTitles.isNotEmpty()) {
+        var cursor = 0
+        for (para in text.split("\n\n")) {
+            val idx = text.indexOf(para, cursor)
+            if (idx >= 0) {
+                val clean = para.trim()
+                if (clean in headingTitles || clean.startsWith("Chapter ")) {
+                    span.setSpan(StyleSpan(Typeface.BOLD), idx, idx + para.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    span.setSpan(RelativeSizeSpan(1.24f), idx, idx + para.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                cursor = idx + para.length
+            }
+        }
+    }
+
+    val contentW = max(100, w - pad * 2)
+    val layout = StaticLayout.Builder
+        .obtain(span, 0, span.length, paint, contentW)
+        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+        .setLineSpacing(5f, 1.32f)
+        .build()
+    canvas.save()
+    canvas.translate(pad.toFloat(), pad.toFloat())
+    layout.draw(canvas)
+    canvas.restore()
+
+    if (totalPages > 0) {
+        val footPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#78716C")
+            typeface = Typeface.SERIF
+            textSize = (w * 0.020f).coerceIn(11f, 28f)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("${pageIndex + 1} / $totalPages", w / 2f, h - pad * 0.42f, footPaint)
+    }
+
+    val transformed = applyTransformations(bmp, cropMargins, rotationDeg)
+    if (transformed !== bmp) bmp.recycle()
+    return transformed
+}
+
 /**
- * 100% Offline EPUB e-book reader: parses container.xml -> OPF spine -> XHTML chapters
- * into crisp paginated pages with real chapter Table of Contents, Full-Text Search, and Read Out Loud.
+ * 100% Offline EPUB e-book reader: parses container.xml -> OPF spine + nav.xhtml/toc.ncx
+ * -> XHTML chapters into styled paginated pages with real chapter TOC, search, and read aloud.
  */
 class EpubOfflineDocument private constructor(
     override val title: String,
     private val pages: List<String>,
     private val toc: List<TocEntry>,
+    private val headingTitles: Set<String> = emptySet(),
 ) : OfflineDocument {
     override val formatBadge: String = "EPUB"
     override val pageCount: Int = pages.size
 
     override fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean, rotationDeg: Int): Bitmap? {
         if (index !in pages.indices) return null
-        val w = targetWidthPx.coerceIn(360, 2200)
-        val h = (w * 1.414f).toInt()
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        bmp.eraseColor(Color.WHITE)
-        val canvas = Canvas(bmp)
-        val pad = (w * 0.075f).toInt()
-        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#111827")
-            textSize = (w * 0.030f).coerceIn(15f, 48f)
-        }
-        val contentW = max(100, w - pad * 2)
-        val layout = StaticLayout.Builder
-            .obtain(pages[index], 0, pages[index].length, paint, contentW)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(5f, 1.3f)
-            .build()
-        canvas.save()
-        canvas.translate(pad.toFloat(), pad.toFloat())
-        layout.draw(canvas)
-        canvas.restore()
-
-        val transformed = applyTransformations(bmp, cropMargins, rotationDeg)
-        if (transformed !== bmp) bmp.recycle()
-        return transformed
+        return renderBookPageBitmap(pages[index], index, pages.size, headingTitles, targetWidthPx, cropMargins, rotationDeg)
     }
 
     override fun extractPageText(index: Int): String = pages.getOrNull(index) ?: ""
@@ -760,20 +812,67 @@ class EpubOfflineDocument private constructor(
 
     companion object {
         private val TAG_RE = Regex("<[^>]+>")
-        private val BLOCK_RE = Regex("(?i)</?(p|div|br|h[1-6]|li|tr|blockquote)[^>]*>")
+        private val BLOCK_RE = Regex("(?i)</?(p|div|br|h[1-6]|li|tr|blockquote|section|article)[^>]*>")
         private val TITLE_RE = Regex("(?is)<h[1-3][^>]*>(.*?)</h[1-3]>|<title[^>]*>(.*?)</title>")
+        private val HEADING_EXTRACT_RE = Regex("(?is)<h[1-3][^>]*>(.*?)</h[1-3]>")
+        private val ENTITY_RE = Regex("&([a-zA-Z]+|#[0-9]+|#x[0-9a-fA-F]+);")
+
+        private val NAMED_ENTITIES = mapOf(
+            "nbsp" to " ",
+            "ensp" to " ",
+            "emsp" to " ",
+            "thinsp" to " ",
+            "amp" to "&",
+            "lt" to "<",
+            "gt" to ">",
+            "quot" to "\"",
+            "apos" to "'",
+            "mdash" to "\u2014",
+            "ndash" to "\u2013",
+            "hellip" to "\u2026",
+            "lsquo" to "\u2018",
+            "rsquo" to "\u2019",
+            "sbquo" to "\u201A",
+            "ldquo" to "\u201C",
+            "rdquo" to "\u201D",
+            "bdquo" to "\u201E",
+            "laquo" to "\u00AB",
+            "raquo" to "\u00BB",
+            "copy" to "\u00A9",
+            "reg" to "\u00AE",
+            "trade" to "\u2122",
+            "bull" to "\u2022",
+            "middot" to "\u00B7",
+            "sect" to "\u00A7",
+            "deg" to "\u00B0",
+            "times" to "\u00D7",
+            "divide" to "\u00F7",
+            "plusmn" to "\u00B1",
+            "shy" to "",
+        )
+
+        internal fun decodeHtmlEntities(s: String): String {
+            return ENTITY_RE.replace(s) { m ->
+                val tok = m.groupValues[1]
+                when {
+                    tok.startsWith("#x", ignoreCase = true) -> {
+                        val cp = tok.substring(2).toIntOrNull(16)
+                        if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+                    }
+                    tok.startsWith("#") -> {
+                        val cp = tok.substring(1).toIntOrNull()
+                        if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+                    }
+                    else -> NAMED_ENTITIES[tok] ?: NAMED_ENTITIES[tok.lowercase()] ?: m.value
+                }
+            }
+        }
 
         internal fun stripHtml(html: String): String {
             var s = html.replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
             s = s.replace(BLOCK_RE, "\n")
             s = s.replace(TAG_RE, "")
-            s = s.replace("&nbsp;", " ")
-                .replace("&amp;", "&")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&apos;", "'")
+            s = decodeHtmlEntities(s)
             return s.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
         }
 
@@ -801,6 +900,37 @@ class EpubOfflineDocument private constructor(
             return out
         }
 
+        private fun safeRelPath(baseDir: String, rawHref: String): String {
+            val noFrag = rawHref.substringBefore('#').substringBefore('?')
+            val decoded = try {
+                URLDecoder.decode(noFrag, "UTF-8")
+            } catch (_: Exception) {
+                noFrag
+            }
+            val joined = if (baseDir.isEmpty()) decoded else "$baseDir$decoded"
+            val parts = ArrayList<String>()
+            for (seg in joined.replace('\\', '/').split('/')) {
+                when {
+                    seg.isEmpty() || seg == "." -> Unit
+                    seg == ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.size - 1)
+                    else -> parts.add(seg)
+                }
+            }
+            return parts.joinToString("/")
+        }
+
+        private fun readZipText(zip: ZipFile, entry: ZipEntry, maxBytes: Long = 24L * 1024L * 1024L): String {
+            if (".." in entry.name.split('/')) throw SecurityException("Unsafe ZIP path")
+            val raw = zip.getInputStream(entry).use { it.readBytes() }
+            if (raw.size > maxBytes) throw IllegalStateException("ZIP entry too large")
+            return raw.toString(Charsets.UTF_8)
+        }
+
+        private fun parseAttr(tag: String, attrName: String): String? {
+            return Regex("$attrName\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                .find(tag)?.groupValues?.get(1)
+        }
+
         fun open(context: Context, uri: Uri, title: String): EpubOfflineDocument {
             val tmp = File(context.cacheDir, "epub_${System.nanoTime()}.epub")
             try {
@@ -809,57 +939,328 @@ class EpubOfflineDocument private constructor(
                 } ?: throw IllegalStateException("Cannot read EPUB file")
 
                 val pages = ArrayList<String>()
-                val toc = ArrayList<TocEntry>()
+                var toc = ArrayList<TocEntry>()
+                val headings = HashSet<String>()
+                var resolvedTitle = title
+
                 ZipFile(tmp).use { zip ->
-                    // 1. Find OPF path from META-INF/container.xml
                     val containerEntry = zip.getEntry("META-INF/container.xml")
                     val opfPath = if (containerEntry != null) {
-                        val xml = zip.getInputStream(containerEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                        Regex("full-path\\s*=\\s*\"([^\"]+)\"").find(xml)?.groupValues?.get(1)
+                        val xml = readZipText(zip, containerEntry)
+                        Regex("full-path\\s*=\\s*[\"']([^\"']+)[\"']").find(xml)?.groupValues?.get(1)
                     } else null
 
-                    val chapterEntries = ArrayList<ZipEntry>()
+                    val chapterSpecs = ArrayList<Pair<String, ZipEntry>>()
+                    var navPath: String? = null
+                    var ncxPath: String? = null
+                    var opfDir = ""
+
                     if (opfPath != null) {
                         val opfEntry = zip.getEntry(opfPath)
                         if (opfEntry != null) {
-                            val opfDir = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
-                            val opfXml = zip.getInputStream(opfEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                            val idToHref = HashMap<String, String>()
-                            for (m in Regex("<item\\s+[^>]*>").findAll(opfXml)) {
+                            opfDir = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+                            val opfXml = readZipText(zip, opfEntry)
+                            val opfTitleMatch = Regex("(?is)<dc:title[^>]*>(.*?)</dc:title>").find(opfXml)
+                            val opfTitle = opfTitleMatch?.groupValues?.get(1)
+                                ?.replace(TAG_RE, "")?.let { decodeHtmlEntities(it) }?.trim()
+                            if (!opfTitle.isNullOrBlank()) resolvedTitle = opfTitle
+
+                            val idToPath = HashMap<String, String>()
+                            var ncxId: String? = null
+                            val spineMatch = Regex("(?is)<spine[^>]*toc\\s*=\\s*[\"']([^\"']+)[\"']").find(opfXml)
+                            if (spineMatch != null) ncxId = spineMatch.groupValues[1]
+
+                            for (m in Regex("(?is)<item\\s+[^>]*>").findAll(opfXml)) {
                                 val tag = m.value
-                                val id = Regex("id\\s*=\\s*\"([^\"]+)\"").find(tag)?.groupValues?.get(1) ?: continue
-                                val href = Regex("href\\s*=\\s*\"([^\"]+)\"").find(tag)?.groupValues?.get(1) ?: continue
-                                idToHref[id] = href
+                                val id = parseAttr(tag, "id") ?: continue
+                                val rawHref = parseAttr(tag, "href") ?: continue
+                                val resolved = safeRelPath(opfDir, rawHref)
+                                idToPath[id] = resolved
+                                val props = parseAttr(tag, "properties") ?: ""
+                                val media = parseAttr(tag, "media-type") ?: ""
+                                if (navPath == null && Regex("\\bnav\\b").containsMatchIn(props)) {
+                                    navPath = resolved
+                                }
+                                if (ncxPath == null && (media.equals("application/x-dtbncx+xml", true) || id == ncxId)) {
+                                    ncxPath = resolved
+                                }
                             }
-                            for (m in Regex("<itemref\\s+[^>]*idref\\s*=\\s*\"([^\"]+)\"").findAll(opfXml)) {
-                                val href = idToHref[m.groupValues[1]] ?: continue
-                                val e = zip.getEntry("$opfDir$href") ?: zip.getEntry(href)
-                                if (e != null) chapterEntries.add(e)
+                            for (m in Regex("(?is)<itemref\\s+[^>]*>").findAll(opfXml)) {
+                                val idref = parseAttr(m.value, "idref") ?: continue
+                                val resolved = idToPath[idref] ?: continue
+                                val e = zip.getEntry(resolved) ?: zip.getEntry(rawRelFallback(resolved))
+                                if (e != null) chapterSpecs.add(resolved to e)
                             }
                         }
                     }
-                    // Fallback: all .xhtml / .html files in archive order
-                    if (chapterEntries.isEmpty()) {
+
+                    if (chapterSpecs.isEmpty()) {
                         val all = zip.entries().toList().filter {
                             val n = it.name.lowercase()
-                            !it.isDirectory && (n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm"))
+                            !it.isDirectory && ".." !in it.name.split('/') &&
+                                (n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm"))
                         }.sortedBy { it.name }
-                        chapterEntries.addAll(all)
+                        for (e in all) chapterSpecs.add(e.name to e)
                     }
 
-                    for ((cIdx, entry) in chapterEntries.withIndex()) {
-                        val html = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val pathToStartPage = HashMap<String, Int>()
+                    val fallbackToc = ArrayList<TocEntry>()
+                    for ((cIdx, pair) in chapterSpecs.withIndex()) {
+                        val (chapPath, entry) = pair
+                        val html = readZipText(zip, entry)
+                        val startPage = pages.size
+                        pathToStartPage[chapPath.lowercase()] = startPage
+                        pathToStartPage[chapPath.substringAfterLast('/').lowercase()] = startPage
+
+                        for (hm in HEADING_EXTRACT_RE.findAll(html)) {
+                            val hText = decodeHtmlEntities(hm.groupValues[1].replace(TAG_RE, "")).trim()
+                            if (hText.isNotEmpty()) headings.add(hText)
+                        }
                         val titleMatch = TITLE_RE.find(html)
-                        val chTitle = (titleMatch?.groupValues?.get(1)?.ifBlank { titleMatch.groupValues[2] } ?: "")
-                            .replace(TAG_RE, "").trim().ifBlank { "Chapter ${cIdx + 1}" }
+                        val chTitle = decodeHtmlEntities(
+                            (titleMatch?.groupValues?.get(1)?.ifBlank { titleMatch.groupValues[2] } ?: "")
+                                .replace(TAG_RE, "")
+                        ).trim().ifBlank { "Chapter ${cIdx + 1}" }
+
                         val plain = stripHtml(html)
                         if (plain.isBlank()) continue
-                        toc.add(TocEntry(chTitle, pages.size, 0))
+                        fallbackToc.add(TocEntry(chTitle, startPage, 0))
                         pages.addAll(paginateText(plain))
                     }
+
+                    // Parse nav.xhtml or toc.ncx for real chapter hierarchy when present
+                    if (navPath != null) {
+                        val navEntry = zip.getEntry(navPath)
+                        if (navEntry != null) {
+                            val navHtml = readZipText(zip, navEntry)
+                            val navDir = navPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+                            val navBlock = Regex("(?is)<nav[^>]*epub:type\\s*=\\s*[\"'][^\"']*\\btoc\\b[^\"']*[\"'][^>]*>(.*?)</nav>")
+                                .find(navHtml)?.groupValues?.get(1) ?: navHtml
+                            for (aMatch in Regex("(?is)<a\\s+[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a>").findAll(navBlock)) {
+                                val target = safeRelPath(navDir, aMatch.groupValues[1])
+                                val label = decodeHtmlEntities(aMatch.groupValues[2].replace(TAG_RE, "")).trim()
+                                if (label.isEmpty()) continue
+                                val pg = pathToStartPage[target.lowercase()]
+                                    ?: pathToStartPage[target.substringAfterLast('/').lowercase()]
+                                    ?: continue
+                                toc.add(TocEntry(label, pg, 0))
+                                headings.add(label)
+                            }
+                        }
+                    }
+                    if (toc.isEmpty() && ncxPath != null) {
+                        val ncxEntry = zip.getEntry(ncxPath)
+                        if (ncxEntry != null) {
+                            val ncxXml = readZipText(zip, ncxEntry)
+                            val ncxDir = ncxPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+                            val npRe = Regex("(?is)<navPoint\\b[^>]*>.*?<text[^>]*>(.*?)</text>.*?<content[^>]*src\\s*=\\s*[\"']([^\"']+)[\"']")
+                            for (m in npRe.findAll(ncxXml)) {
+                                val label = decodeHtmlEntities(m.groupValues[1].replace(TAG_RE, "")).trim()
+                                val target = safeRelPath(ncxDir, m.groupValues[2])
+                                if (label.isEmpty()) continue
+                                val pg = pathToStartPage[target.lowercase()]
+                                    ?: pathToStartPage[target.substringAfterLast('/').lowercase()]
+                                    ?: continue
+                                toc.add(TocEntry(label, pg, 0))
+                                headings.add(label)
+                            }
+                        }
+                    }
+                    if (toc.isEmpty()) toc = fallbackToc
                 }
                 if (pages.isEmpty()) pages.add("(No readable chapters found in EPUB)")
-                return EpubOfflineDocument(title, pages, toc)
+                return EpubOfflineDocument(resolvedTitle, pages, toc, headings)
+            } finally {
+                try { tmp.delete() } catch (_: Exception) {}
+            }
+        }
+
+        private fun rawRelFallback(resolved: String): String = resolved.trimStart('/')
+    }
+}
+
+/**
+ * 100% Offline FictionBook 2 (.fb2 / .fb2.zip) e-book reader: XXE-safe XML parser extracting
+ * book title, nested section TOC, paragraphs, epigraphs, poems, and clean paginated book typography.
+ */
+class Fb2OfflineDocument private constructor(
+    override val title: String,
+    private val pages: List<String>,
+    private val toc: List<TocEntry>,
+    private val headingTitles: Set<String>,
+) : OfflineDocument {
+    override val formatBadge: String = "FB2"
+    override val pageCount: Int = pages.size
+
+    override fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean, rotationDeg: Int): Bitmap? {
+        if (index !in pages.indices) return null
+        return renderBookPageBitmap(pages[index], index, pages.size, headingTitles, targetWidthPx, cropMargins, rotationDeg)
+    }
+
+    override fun extractPageText(index: Int): String = pages.getOrNull(index) ?: ""
+    override fun getTableOfContents(): List<TocEntry> = toc
+
+    override fun searchText(query: String, maxHits: Int): List<SearchHit> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val hits = ArrayList<SearchHit>()
+        for ((idx, content) in pages.withIndex()) {
+            if (hits.size >= maxHits) break
+            val pair = buildSnippet(content, q)
+            if (pair != null) hits.add(SearchHit(idx, pair.first, pair.second))
+        }
+        return hits
+    }
+
+    override fun close() {}
+
+    companion object {
+        private val DOCTYPE_RE = Regex("(?is)<!DOCTYPE[^>]*?(?:\\[[^]]*\\][^>]*)?>")
+        private val XML_ENC_RE = Regex("encoding\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+
+        internal data class ParsedFb2(
+            val bookTitle: String?,
+            val pages: List<String>,
+            val toc: List<TocEntry>,
+            val headings: Set<String>,
+        )
+
+        internal fun parseFb2Xml(xml: String): Pair<List<String>, List<TocEntry>> {
+            val res = parseFb2XmlDetailed(xml)
+            return res.pages to res.toc
+        }
+
+        internal fun parseFb2XmlDetailed(xml: String): ParsedFb2 {
+            val safeXml = DOCTYPE_RE.replace(xml, "")
+            val factory = DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = false
+                isXIncludeAware = false
+                setExpandEntityReferences(false)
+                for ((feat, state) in listOf(
+                    "http://apache.org/xml/features/disallow-doctype-decl" to true,
+                    "http://xml.org/sax/features/external-general-entities" to false,
+                    "http://xml.org/sax/features/external-parameter-entities" to false,
+                    "http://apache.org/xml/features/nonvalidating/load-external-dtd" to false,
+                )) {
+                    try { setFeature(feat, state) } catch (_: Exception) {}
+                }
+            }
+            val doc = factory.newDocumentBuilder().parse(ByteArrayInputStream(safeXml.toByteArray(Charsets.UTF_8)))
+            doc.documentElement?.normalize()
+
+            var bookTitle: String? = null
+            val titleNodes = doc.getElementsByTagName("book-title")
+            if (titleNodes.length > 0) {
+                bookTitle = titleNodes.item(0)?.textContent?.replace(Regex("\\s+"), " ")?.trim()
+            }
+
+            val allPages = ArrayList<String>()
+            val toc = ArrayList<TocEntry>()
+            val headings = HashSet<String>()
+
+            fun nodeText(n: org.w3c.dom.Node): String = n.textContent.replace(Regex("\\s+"), " ").trim()
+
+            fun flushParas(paras: MutableList<String>) {
+                if (paras.isEmpty()) return
+                val text = paras.joinToString("\n\n")
+                allPages.addAll(EpubOfflineDocument.paginateText(text))
+                paras.clear()
+            }
+
+            fun walkSection(el: org.w3c.dom.Element, depth: Int, paras: MutableList<String>) {
+                val children = el.childNodes
+                for (i in 0 until children.length) {
+                    val ch = children.item(i) as? org.w3c.dom.Element ?: continue
+                    val tag = ch.tagName.substringAfter(':').lowercase()
+                    when (tag) {
+                        "title" -> {
+                            flushParas(paras)
+                            val titleLine = nodeText(ch)
+                            if (titleLine.isNotEmpty()) {
+                                toc.add(TocEntry(titleLine, allPages.size, depth.coerceIn(0, 3)))
+                                headings.add(titleLine)
+                                paras.add(titleLine)
+                            }
+                        }
+                        "subtitle" -> {
+                            val sub = nodeText(ch)
+                            if (sub.isNotEmpty()) {
+                                headings.add(sub)
+                                paras.add(sub)
+                            }
+                        }
+                        "section" -> walkSection(ch, depth + 1, paras)
+                        "poem" -> {
+                            val lines = ArrayList<String>()
+                            val stanzas = ch.getElementsByTagName("v")
+                            for (j in 0 until stanzas.length) {
+                                val line = nodeText(stanzas.item(j))
+                                if (line.isNotEmpty()) lines.add(line)
+                            }
+                            if (lines.isNotEmpty()) paras.add(lines.joinToString("\n"))
+                        }
+                        "epigraph", "cite" -> {
+                            val subParas = ch.getElementsByTagName("p")
+                            for (j in 0 until subParas.length) {
+                                val t = nodeText(subParas.item(j))
+                                if (t.isNotEmpty()) paras.add(t)
+                            }
+                        }
+                        "p" -> {
+                            val t = nodeText(ch)
+                            if (t.isNotEmpty()) paras.add(t)
+                        }
+                    }
+                }
+            }
+
+            val bodies = doc.getElementsByTagName("body")
+            val buffer = ArrayList<String>()
+            for (i in 0 until bodies.length) {
+                val bodyEl = bodies.item(i) as? org.w3c.dom.Element ?: continue
+                walkSection(bodyEl, -1, buffer)
+                flushParas(buffer)
+            }
+            if (allPages.isEmpty()) allPages.add("(No readable content found in FB2 e-book)")
+            return ParsedFb2(bookTitle?.ifBlank { null }, allPages, toc, headings)
+        }
+
+        private fun decodeFb2Bytes(raw: ByteArray): String {
+            val head = raw.take(256).toByteArray().toString(Charsets.ISO_8859_1)
+            val encName = XML_ENC_RE.find(head)?.groupValues?.get(1) ?: "UTF-8"
+            val cs = try {
+                java.nio.charset.Charset.forName(encName)
+            } catch (_: Exception) {
+                Charsets.UTF_8
+            }
+            return String(raw, cs)
+        }
+
+        fun open(context: Context, uri: Uri, title: String): Fb2OfflineDocument {
+            val tmp = File(context.cacheDir, "fb2_${System.nanoTime()}.tmp")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tmp).use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Cannot read FB2 file")
+
+                val rawBytes = tmp.readBytes()
+                val xmlBytes = if (rawBytes.size >= 4 &&
+                    rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte()
+                ) {
+                    ZipFile(tmp).use { zip ->
+                        val entry = zip.entries().toList().firstOrNull {
+                            !it.isDirectory && ".." !in it.name.split('/') &&
+                                (it.name.lowercase().endsWith(".fb2") || it.name.lowercase().endsWith(".xml"))
+                        } ?: throw IllegalStateException("No .fb2 document found in archive")
+                        val b = zip.getInputStream(entry).use { it.readBytes() }
+                        if (b.size > 32 * 1024 * 1024) throw IllegalStateException("FB2 entry too large")
+                        b
+                    }
+                } else {
+                    rawBytes
+                }
+                val parsed = parseFb2XmlDetailed(decodeFb2Bytes(xmlBytes))
+                return Fb2OfflineDocument(parsed.bookTitle ?: title, parsed.pages, parsed.toc, parsed.headings)
             } finally {
                 try { tmp.delete() } catch (_: Exception) {}
             }

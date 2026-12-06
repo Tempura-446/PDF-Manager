@@ -75,6 +75,8 @@ const ICONS = {
   "to-html": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="m10 11-2 2.5 2 2.5M14 11l2 2.5-2 2.5"/>',
   "to-md": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M8 16v-5l2 2.5L12 11v5M15 11v5m0 0-1.5-1.5M15 16l1.5-1.5"/>',
   "pdf-to-cbz": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M3 11h6M13 9h5M13 13h4"/>',
+  "pdf-to-epub": '<path d="M2 5h6a4 4 0 0 1 4 4v11a3 3 0 0 0-3-3H2z"/><path d="M22 5h-6a4 4 0 0 0-4 4v11a3 3 0 0 1 3-3h7z"/>',
+  "ebook-to-pdf": '<path d="M2 5h6a4 4 0 0 1 4 4v11a3 3 0 0 0-3-3H2z"/><path d="M22 5h-6a4 4 0 0 0-4 4v11a3 3 0 0 1 3-3h7z"/>',
   translate: '<path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1"/><path d="M22 22l-5-10-5 10M14 18h6"/>',
   "manga-batch": '<rect x="3" y="4" width="14" height="16" rx="2"/><path d="M7 8h6M7 12h4M17 7h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9"/>',
   redline: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6M7 17h8"/>',
@@ -1305,18 +1307,19 @@ async function select(id) {
   if (!keep) foldForm(null);
   const folder = current.files === null;
   $("files-card").hidden = folder;
-  $("pw-box").hidden = folder || current.files === "images" || current.files === "office" || current.files === "web" || current.files === "drawing";
+  $("pw-box").hidden = folder || current.files === "images" || current.files === "office" || current.files === "web" || current.files === "drawing" || current.files === "ebook";
   const previews = folder && current.preview !== false;
   $("preview").hidden = !previews;
   $("run-label").textContent = current.action || (folder ? "Apply" : "Run");
   $("run").classList.toggle("secondary", previews);
   $("preview").classList.toggle("secondary", !previews);
-  $("file-input").accept = { images: "image/*", office: OFFICE_ACCEPT, web: WEB_ACCEPT, drawing: DRAWING_ACCEPT, manga: MANGA_ACCEPT }[current.files] || ".pdf,application/pdf";
+  $("file-input").accept = { images: "image/*", office: OFFICE_ACCEPT, web: WEB_ACCEPT, drawing: DRAWING_ACCEPT, manga: MANGA_ACCEPT, ebook: EBOOK_ACCEPT }[current.files] || ".pdf,application/pdf";
   $("drop-hint").textContent = {
     images: "JPG, PNG, TIFF… one page per image, in this order",
     office: "Word, Excel, PowerPoint, OpenDocument, RTF, text or web page files",
     web: "Saved web pages (.html, .mht) — or type an address under Options",
     drawing: "CAD drawings (.dxf, .dwg)",
+    ebook: "EPUB, FB2 (.fb2 / .fb2.zip), or DRM-free MOBI / AZW / AZW3",
     pdf2: current.id === "compare" ? "Two PDFs: the original first, then the changed version" : "Two PDFs: front sides first, then back sides",
   }[current.files] || (current.id === "merge" ? "Add PDFs in the order to combine them" : "One or more PDFs");
   if (keep) { syncDropFirst(); return; }
@@ -1406,6 +1409,7 @@ function dropText(op) {
   if (op.files === "images") return "Drop photos or scans to turn into a PDF";
   if (op.files === "office") return "Drop Office documents to turn into PDFs";
   if (op.files === "drawing") return "Drop DXF or DWG drawings to turn into PDFs";
+  if (op.files === "ebook") return "Drop EPUB, FB2, or MOBI/AZW3 e-books to typeset as PDF";
   if (op.files === "web") return "Drop saved web pages to turn into PDFs";
   return `Drop ${NUMBER_WORDS[op.min] || op.min} or more PDFs to ${(op.action || op.label).toLowerCase()}`;
 }
@@ -1425,10 +1429,12 @@ const WEB_ACCEPT = ".html,.htm,.xhtml,.mht,.mhtml";
 const OFFICE_ACCEPT = ".html,.htm,.xhtml,.mht,.mhtml,.doc,.docx,.docm,.dot,.dotx,.rtf,.odt,.wpd,.txt,.xls,.xlsx,.xlsm,.xlsb,.ods,.csv,.ppt,.pptx,.pptm,.pps,.ppsx,.odp";
 const DRAWING_ACCEPT = ".dxf,.dwg";
 const MANGA_ACCEPT = ".cbz,.cbr,.pdf";
+const EBOOK_ACCEPT = ".epub,.fb2,.fb2.zip,.mobi,.prc,.azw,.azw3";
 function isOffice(f) { const ext = (f.name.match(/\.[^.]+$/) || [""])[0].toLowerCase(); return ext && OFFICE_ACCEPT.split(",").includes(ext); }
 function isDrawing(f) { const ext = (f.name.match(/\.[^.]+$/) || [""])[0].toLowerCase(); return ext && DRAWING_ACCEPT.split(",").includes(ext); }
 function isWeb(f) { const ext = (f.name.match(/\.[^.]+$/) || [""])[0].toLowerCase(); return ext && WEB_ACCEPT.split(",").includes(ext); }
 function isManga(f) { const ext = (f.name.match(/\.[^.]+$/) || [""])[0].toLowerCase(); return ext && MANGA_ACCEPT.split(",").includes(ext); }
-function accepts(kind) { return kind === "images" ? isImage : kind === "office" ? isOffice : kind === "drawing" ? isDrawing : kind === "web" ? isWeb : kind === "manga" ? isManga : isPdf; }
+function isEbook(f) { return /(\.fb2\.zip|\.(epub|fb2|mobi|prc|azw3?))$/i.test(f.name || ""); }
+function accepts(kind) { return kind === "images" ? isImage : kind === "office" ? isOffice : kind === "drawing" ? isDrawing : kind === "web" ? isWeb : kind === "manga" ? isManga : kind === "ebook" ? isEbook : isPdf; }
 function isImage(f) { return f.type.startsWith("image/"); }
 
