@@ -4,6 +4,16 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.1.0
+
+E-Book Studio, Reflowable Reading View, Bookshelf 3.0 & Measurement / Vector / CAD Polish:
+
+- **Unified Offline E-Book Engine**: Consolidated EPUB, FB2 / `.fb2.zip`, and DRM-free MOBI / AZW3 support across `ebooks.py`, `epub.py`, and `universal.py`, with page-size presets in `ebook_to_pdf` and bidirectional PDF -> EPUB 3.3 export (`pdf-to-epub`).
+- **Reflowable Reading View (`Aa`) & Bookshelf 3.0**: Added a reflowable reader mode with typography controls alongside Bookshelf 3.0 metadata/spine handling and OPF spine-order FTS5 full-text indexing.
+- **Read-Aloud TTS & Sleep Timer**: Fixed TTS voice selection, added a Sleep Timer, and enabled direct text extraction from e-book formats without intermediate conversion overhead.
+- **Tools, CLI & Android E-Book Support**: Added `pdf-to-epub`, `epub-to-pdf`, and `ebook-info` CLI/UI tools, plus an upgraded Android EPUB reader and XXE-hardened FB2 reader.
+- **Measurement, Vector, Markup & CAD Polish**: Refined dense CAD intersection snapping and snap filters (`snap.js`), circular Bézier center/quadrant snaps and tessellation suppression (`measure.js`, `measuring.js`), concave `labelPoint`/slope/circle/multi-viewport scale handling, dashed/dotted strokes and `fill_opacity` markup roundtrip (`markup.py`), circle/count/volume/cost takeoff exports (`quantities.py`), and Arch/ANSI papers plus architectural/engineering scales in DXF export (`dxf.py`).
+
 ## 3.0.0
 
 Major Architecture, UI/UX, Performance & Quality Milestone Across Desktop, Android, CLI & CI:
