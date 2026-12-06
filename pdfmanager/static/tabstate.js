@@ -22,6 +22,7 @@
 
 let tabSeq = 0;
 const UNDO_KEPT = 30;  // page and text changes Undo can take back
+const UNDO_MAX_BYTES = 192 * 1024 * 1024;  // byte cap for both #undo and #redo stacks
 
 export class TabState {
   // Which file, and the bytes.
@@ -226,7 +227,6 @@ export class TabState {
   pageEdited(before, after, { redacted = false } = {}) {
     this.#redo = [];
     this.#undo.push({ bytes: before, redacted: this.#redacted, saved: !this.#dirty });
-    const UNDO_MAX_BYTES = 192 * 1024 * 1024;
     let totalBytes = this.#undo.reduce((sum, e) => sum + (e.bytes?.byteLength || 0), 0);
     while (this.#undo.length > 1 && (this.#undo.length > UNDO_KEPT || totalBytes > UNDO_MAX_BYTES)) {
       const dropped = this.#undo.shift();
@@ -252,6 +252,11 @@ export class TabState {
     const last = this.#undo.pop();
     if (!last) return null;
     this.#redo.push({ bytes: this.#bytes, redacted: this.#redacted, saved: !this.#dirty });
+    let redoBytes = this.#redo.reduce((sum, e) => sum + (e.bytes?.byteLength || 0), 0);
+    while (this.#redo.length > 1 && (this.#redo.length > UNDO_KEPT || redoBytes > UNDO_MAX_BYTES)) {
+      const dropped = this.#redo.shift();
+      redoBytes -= dropped?.bytes?.byteLength || 0;
+    }
     this.#bytes = this.#afterEdit = last.bytes;
     this.#edited = last.bytes !== this.#original;
     // Back to how it was when it was unchanged (as opened or last saved: the
@@ -273,6 +278,11 @@ export class TabState {
     const next = this.#redo.pop();
     if (!next) return null;
     this.#undo.push({ bytes: this.#bytes, redacted: this.#redacted, saved: !this.#dirty });
+    let undoBytes = this.#undo.reduce((sum, e) => sum + (e.bytes?.byteLength || 0), 0);
+    while (this.#undo.length > 1 && (this.#undo.length > UNDO_KEPT || undoBytes > UNDO_MAX_BYTES)) {
+      const dropped = this.#undo.shift();
+      undoBytes -= dropped?.bytes?.byteLength || 0;
+    }
     this.#bytes = this.#afterEdit = next.bytes;
     this.#edited = next.bytes !== this.#original;
     this.#dirty = !next.saved;
@@ -344,6 +354,16 @@ export class TabState {
     this.#closed = true;
     this.#listener = null;
     this.#reading = null;
+    this.#original = null;
+    this.#bytes = null;
+    this.#afterEdit = null;
+    this.#clean = null;
+    this.#undo = [];
+    this.#redo = [];
+    this.#savedOver = null;
+    this.#head = null;
+    this.#headCopy = null;
+    this.#source = null;
   }
 }
 

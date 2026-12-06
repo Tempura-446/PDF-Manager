@@ -40,6 +40,8 @@ def _connect():
     p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(p), timeout=15)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
     _ensure_schema(conn)
     return conn
 
@@ -71,7 +73,13 @@ def _ensure_schema(conn):
         except sqlite3.OperationalError as exc:
             _LOG.debug("library_index: FTS5 unavailable, using plain table fallback: %s", exc)
             _FTS5_AVAILABLE = False
-    if not _FTS5_AVAILABLE:
+    if _FTS5_AVAILABLE:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS pages_map ("
+            "path TEXT NOT NULL, page INTEGER NOT NULL, fts_rowid INTEGER NOT NULL)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_pages_map_path ON pages_map(path)")
+    else:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS pages_plain ("
             "path TEXT NOT NULL, page INTEGER NOT NULL, content TEXT NOT NULL)"
@@ -80,7 +88,55 @@ def _ensure_schema(conn):
     conn.commit()
 
 
+def _delete_book_pages(conn, table, path):
+    if table == "pages_fts":
+        rowids = [r[0] for r in conn.execute("SELECT fts_rowid FROM pages_map WHERE path = ?", (path,))]
+        if rowids:
+            for start in range(0, len(rowids), 500):
+                chunk = rowids[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(f"DELETE FROM pages_fts WHERE rowid IN ({placeholders})", chunk)
+            conn.execute("DELETE FROM pages_map WHERE path = ?", (path,))
+        else:
+            conn.execute("DELETE FROM pages_fts WHERE path = ?", (path,))
+    else:
+        conn.execute("DELETE FROM pages_plain WHERE path = ?", (path,))
+
+
 def _extract_pdf_pages(path):
+    out = []
+    try:
+        import pypdfium2 as pdfium
+
+        with core.PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(str(path))
+            try:
+                total = len(doc)
+            except Exception:
+                doc.close()
+                raise
+        try:
+            batch_size = 16
+            for start in range(0, total, batch_size):
+                stop = min(total, start + batch_size)
+                with core.PDFIUM_LOCK:
+                    for idx in range(start, stop):
+                        page = doc[idx]
+                        tp = page.get_textpage()
+                        try:
+                            txt = " ".join((tp.get_text_range() or "").split())
+                        finally:
+                            tp.close()
+                            page.close()
+                        if txt:
+                            out.append((idx + 1, txt))
+        finally:
+            with core.PDFIUM_LOCK:
+                doc.close()
+        return out
+    except Exception as exc:  # noqa: BLE001 - fall back to pypdf for encrypted/edge PDFs
+        _LOG.debug("library_index._extract_pdf_pages pdfium fallback %s: %s", path, exc)
+
     from pypdf import PdfReader
 
     out = []
@@ -148,6 +204,11 @@ def sync_index(items):
         ext = str(it.get("ext") or "").lower()
         if ext not in ("pdf", "epub"):
             continue
+        mtime_ns = it.get("mtime_ns")
+        size_bytes = it.get("size_bytes")
+        if isinstance(mtime_ns, int) and isinstance(size_bytes, int):
+            candidates[it["path"]] = (it, mtime_ns, size_bytes)
+            continue
         p = Path(it["path"])
         try:
             st = p.stat()
@@ -155,9 +216,6 @@ def sync_index(items):
             continue
         candidates[it["path"]] = (it, int(st.st_mtime_ns), int(st.st_size))
 
-    indexed = 0
-    skipped = 0
-    removed = 0
     with _DB_LOCK:
         conn = _connect()
         try:
@@ -165,30 +223,45 @@ def sync_index(items):
                 row["path"]: (int(row["mtime_ns"]), int(row["size_bytes"]))
                 for row in conn.execute("SELECT path, mtime_ns, size_bytes FROM books")
             }
-            table = "pages_fts" if _FTS5_AVAILABLE else "pages_plain"
+            use_fts = bool(_FTS5_AVAILABLE)
+        finally:
+            conn.close()
 
-            stale = [path for path in existing if path not in candidates]
+    stale = [path for path in existing if path not in candidates]
+    to_index = [
+        (path, it, mtime_ns, size_bytes)
+        for path, (it, mtime_ns, size_bytes) in candidates.items()
+        if existing.get(path) != (mtime_ns, size_bytes)
+    ]
+    skipped = len(candidates) - len(to_index)
+
+    extracted = []
+    for path, it, mtime_ns, size_bytes in to_index:
+        ext = str(it.get("ext") or "").lower()
+        if ext == "pdf":
+            pages = _extract_pdf_pages(path)
+        elif ext == "epub":
+            pages = _extract_epub_pages(path)
+        else:
+            from pdfmanager import universal
+
+            pages = universal.extract_text_pages(path)
+        extracted.append((path, it, mtime_ns, size_bytes, pages))
+
+    indexed = 0
+    removed = 0
+    table = "pages_fts" if use_fts else "pages_plain"
+    with _DB_LOCK:
+        conn = _connect()
+        try:
             for path in stale:
                 conn.execute("DELETE FROM books WHERE path = ?", (path,))
-                conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
+                _delete_book_pages(conn, table, path)
                 removed += 1
 
-            for path, (it, mtime_ns, size_bytes) in candidates.items():
-                prev = existing.get(path)
-                if prev == (mtime_ns, size_bytes):
-                    skipped += 1
-                    continue
-                ext = str(it.get("ext") or "").lower()
-                if ext == "pdf":
-                    pages = _extract_pdf_pages(path)
-                elif ext == "epub":
-                    pages = _extract_epub_pages(path)
-                else:
-                    from pdfmanager import universal
-
-                    pages = universal.extract_text_pages(path)
+            for path, it, mtime_ns, size_bytes, pages in extracted:
                 conn.execute("DELETE FROM books WHERE path = ?", (path,))
-                conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
+                _delete_book_pages(conn, table, path)
                 conn.execute(
                     "INSERT INTO books(path, book_id, name, stem, ext, folder, mtime_ns, size_bytes, page_count) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -196,10 +269,23 @@ def sync_index(items):
                      mtime_ns, size_bytes, len(pages)),
                 )
                 if pages:
-                    conn.executemany(
-                        f"INSERT INTO {table}(path, page, content) VALUES (?, ?, ?)",
-                        [(path, pg, txt) for pg, txt in pages],
-                    )
+                    if table == "pages_fts":
+                        map_rows = []
+                        for pg, txt in pages:
+                            cur = conn.execute(
+                                "INSERT INTO pages_fts(path, page, content) VALUES (?, ?, ?)",
+                                (path, pg, txt),
+                            )
+                            map_rows.append((path, pg, cur.lastrowid))
+                        conn.executemany(
+                            "INSERT INTO pages_map(path, page, fts_rowid) VALUES (?, ?, ?)",
+                            map_rows,
+                        )
+                    else:
+                        conn.executemany(
+                            "INSERT INTO pages_plain(path, page, content) VALUES (?, ?, ?)",
+                            [(path, pg, txt) for pg, txt in pages],
+                        )
                 indexed += 1
 
             conn.commit()

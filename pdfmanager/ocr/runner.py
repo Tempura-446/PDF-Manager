@@ -248,7 +248,14 @@ def _recognise_scan_page(image, doc, page_idx, page_w, page_h, scale, rotate, de
         if high_scale > scale * 1.15:
             with core.PDFIUM_LOCK:
                 pdfium_page = core.show_whole_page(doc[page_idx])
-                high_image = pdfium_page.render(scale=high_scale).to_pil()
+                try:
+                    bm = pdfium_page.render(scale=high_scale)
+                    try:
+                        high_image = bm.to_pil()
+                    finally:
+                        bm.close()
+                finally:
+                    pdfium_page.close()
             if turn:
                 high_image = high_image.rotate(turn, expand=True)
             if angle:
@@ -310,7 +317,11 @@ def _recognise_scan_page_worker(task):
         try:
             page_w, page_h = pdfium_page.get_width(), pdfium_page.get_height()
             scale = render_scale(page_w, page_h)
-            image = pdfium_page.render(scale=scale).to_pil()
+            bm = pdfium_page.render(scale=scale)
+            try:
+                image = bm.to_pil()
+            finally:
+                bm.close()
         finally:
             pdfium_page.close()
         lines, turn, angle, img_size = _recognise_scan_page(
@@ -444,30 +455,33 @@ def _run_builtin(source, output, force, deskew, rotate=True, script=None, notes=
     stripped = None
     if not force:
         stale = []
+        suspect = []
         reader = PdfReader(str(source))
-        with core.PDFIUM_LOCK:
-            look = pdfium.PdfDocument(str(source))
+        for i, page in enumerate(reader.pages):
+            if not page_has_text(page):
+                continue
             try:
-                for i, page in enumerate(reader.pages):
-                    if not page_has_text(page):
-                        continue
-                    try:
-                        text = page.extract_text()
-                    except Exception:  # noqa: BLE001 - counted as having text; left alone
-                        continue
-                    if not layer_is_rubbish(text):
-                        continue
-                    pdfium_page = look[i]
-                    textpage = pdfium_page.get_textpage()
-                    try:
-                        seen, hidden = _char_kinds(textpage)
-                    finally:
-                        textpage.close()
-                        pdfium_page.close()
-                    if hidden and not seen:
-                        stale.append(i)
-            finally:
-                look.close()
+                text = page.extract_text()
+            except Exception:  # noqa: BLE001 - counted as having text; left alone
+                continue
+            if layer_is_rubbish(text):
+                suspect.append(i)
+        if suspect:
+            with core.PDFIUM_LOCK:
+                look = pdfium.PdfDocument(str(source))
+                try:
+                    for i in suspect:
+                        pdfium_page = look[i]
+                        textpage = pdfium_page.get_textpage()
+                        try:
+                            seen, hidden = _char_kinds(textpage)
+                        finally:
+                            textpage.close()
+                            pdfium_page.close()
+                        if hidden and not seen:
+                            stale.append(i)
+                finally:
+                    look.close()
         if stale:
             stripped = Path(str(output) + ".layers.tmp.pdf")
             _strip_layers(source, stale, stripped)
@@ -566,9 +580,17 @@ def _read_pages(source, output, force, deskew, rotate, script, note, quality="st
                         size = (max(1, math.ceil(pdfium_page.get_width() * scale)),
                                 max(1, math.ceil(pdfium_page.get_height() * scale)))
                         boxes = _picture_boxes(pdfium_page, textpage, size)
-                        image = pdfium_page.render(scale=scale).to_pil() if boxes else None
+                        if boxes:
+                            bm = pdfium_page.render(scale=scale)
+                            try:
+                                image = bm.to_pil()
+                            finally:
+                                bm.close()
+                        else:
+                            image = None
                     finally:
                         textpage.close()
+                        pdfium_page.close()
                 if not boxes:
                     _record_skip(report, "already had text", i + 1)
                     done_count += 1
@@ -611,6 +633,7 @@ def _read_pages(source, output, force, deskew, rotate, script, note, quality="st
                                     fresh.append(w)
                         finally:
                             textpage.close()
+                            pdfium_page.close()
                     if fresh:
                         base_idx = textlayer._count_ocr_words_in_page(page, writer)
                         textlayer.add_text_layer(writer, page, fresh, image.size, scale * 72)
@@ -635,7 +658,11 @@ def _read_pages(source, output, force, deskew, rotate, script, note, quality="st
                     scale = render_scale(page_w, page_h)
                     # Render a lightweight 72-DPI preview for blank detection & dedup hashing
                     # so large scans never pin gigabytes of full-DPI bitmaps across passes.
-                    preview = pdfium_page.render(scale=min(1.0, scale)).to_pil()
+                    bm = pdfium_page.render(scale=min(1.0, scale))
+                    try:
+                        preview = bm.to_pil()
+                    finally:
+                        bm.close()
                 finally:
                     pdfium_page.close()
             if _is_blank_image(preview):
@@ -698,7 +725,11 @@ def _read_pages(source, output, force, deskew, rotate, script, note, quality="st
                         with core.PDFIUM_LOCK:
                             pdfium_page = core.show_whole_page(doc[page_idx])
                             try:
-                                image = pdfium_page.render(scale=scale).to_pil()
+                                bm = pdfium_page.render(scale=scale)
+                                try:
+                                    image = bm.to_pil()
+                                finally:
+                                    bm.close()
                             finally:
                                 pdfium_page.close()
                         lines, turn, angle, img_size = _recognise_scan_page(
@@ -728,7 +759,11 @@ def _read_pages(source, output, force, deskew, rotate, script, note, quality="st
                 with core.PDFIUM_LOCK:
                     pdfium_page = core.show_whole_page(doc[i])
                     try:
-                        img = pdfium_page.render(scale=scale).to_pil()
+                        bm = pdfium_page.render(scale=scale)
+                        try:
+                            img = bm.to_pil()
+                        finally:
+                            bm.close()
                     finally:
                         pdfium_page.close()
                 if turn:

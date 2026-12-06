@@ -469,6 +469,7 @@ export const ReaderRender = (Base) => class extends Base {
       this.root.classList.add("reading");
       this._applyPanel();
       this._setSidebar(store.get("pdfm-reader-sidebar", false));
+      this._clearThumbCanvases?.();
       this.thumbs = null;  // made when the Pages panel shows them (_showThumbs)
       this.pickedPages = new Set();
       this._renderPageBar();
@@ -706,6 +707,7 @@ export const ReaderRender = (Base) => class extends Base {
     this.annotUndo = this.annotRedo = false;
     this.labels = null;
     for (const stop of this.asking || []) { stop.closed = true; stop.abort(); }
+    this._clearThumbCanvases?.();
     this.thumbs = null;
     this.thumbsList.replaceChildren();
     this.outlineList.replaceChildren();

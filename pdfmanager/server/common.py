@@ -633,6 +633,27 @@ def reveal_in_file_manager(path):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _accepts_gzip(header_val: str) -> bool:
+    """Return True if an Accept-Encoding header permits gzip (respecting q=0 per RFC 9110)."""
+    for raw in str(header_val or "").split(","):
+        part = raw.strip().lower()
+        if not part:
+            continue
+        name, *params = [p.strip() for p in part.split(";")]
+        if name != "gzip":
+            continue
+        q = 1.0
+        for p in params:
+            if p.startswith("q="):
+                try:
+                    q = float(p[2:].strip())
+                except ValueError:
+                    q = 0.0
+        if q > 0.0:
+            return True
+    return False
+
+
 class HandlerBase(BaseHTTPRequestHandler):
     server_version = f"pdfm/{__version__}"
     protocol_version = "HTTP/1.1"  # keep connections open between requests
@@ -657,7 +678,6 @@ class HandlerBase(BaseHTTPRequestHandler):
     # pywebview's JavaScript bridge needs eval(); only allowed in the desktop window.
     allow_eval = False
 
-
     def log_message(self, fmt, *args):  # keep the terminal quiet
         pass
 
@@ -668,8 +688,7 @@ class HandlerBase(BaseHTTPRequestHandler):
             body = body.encode()
         out_headers = dict(headers) if headers else None
         has_ce = bool(out_headers and any(k.lower() == "content-encoding" for k in out_headers))
-        ae = (self.headers.get("Accept-Encoding", "") if hasattr(self, "headers") and self.headers else "").lower()
-        accepts_gzip = "gzip" in ae and "gzip;q=0" not in ae.replace(" ", "")
+        accepts_gzip = _accepts_gzip(self.headers.get("Accept-Encoding", "") if hasattr(self, "headers") and self.headers else "")
         if (
             len(body) >= 4096
             and (ctype.startswith("application/json") or ctype.startswith("text/"))
@@ -802,7 +821,7 @@ class HandlerBase(BaseHTTPRequestHandler):
         if ext == ".html":
             extra["Content-Security-Policy"] = _page_csp(False)
             extra["X-Frame-Options"] = "DENY"
-        if gz is not None and "gzip" in self.headers.get("Accept-Encoding", "").lower():
+        if gz is not None and _accepts_gzip(self.headers.get("Accept-Encoding", "")):
             extra["Content-Encoding"] = "gzip"
             extra["Vary"] = "Accept-Encoding"
             return self._send(HTTPStatus.OK, gz, ctype, extra, cache=True)

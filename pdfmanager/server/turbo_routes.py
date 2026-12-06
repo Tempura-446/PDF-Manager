@@ -1,8 +1,12 @@
 # Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
 """Turbo Native Render (PDFium C++) and Read Aloud / TTS HTTP route mixin."""
 
+import atexit
+import collections
 import json
+import shutil
 import tempfile
+import threading
 from http import HTTPStatus
 from pathlib import Path
 
@@ -10,6 +14,20 @@ from pdfmanager import universal as _universal
 from pdfmanager.server.common import UserError, _parse_multipart
 
 _BOOK_OPEN_EXTS = _universal.CONVERTIBLE_EXTS
+_TURBO_BOOK_CACHE = collections.OrderedDict()  # (resolved_str, mtime_ns) -> (tmp_dir, pdf_path)
+_TURBO_BOOK_LOCK = threading.Lock()
+_TURBO_BOOK_MAX = 4
+
+
+def _cleanup_turbo_book_cache():
+    with _TURBO_BOOK_LOCK:
+        entries = list(_TURBO_BOOK_CACHE.values())
+        _TURBO_BOOK_CACHE.clear()
+    for tmp_dir, _ in entries:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+atexit.register(_cleanup_turbo_book_cache)
 
 
 def _resolve_opened_pdf(opened_path, tmp_dir):
@@ -22,6 +40,50 @@ def _resolve_opened_pdf(opened_path, tmp_dir):
         raise UserError(f"could not open {p.name}: {pdf_bytes}") from None
     out = Path(tmp_dir) / "book.pdf"
     out.write_bytes(pdf_bytes)
+    return out
+
+
+def _get_cached_turbo_pdf(opened_path):
+    """Return a persistent cached PDF Path for a convertible book so Turbo Render can pool handles & prefetch."""
+    p = Path(opened_path)
+    if p.suffix.lower() not in _BOOK_OPEN_EXTS:
+        return p
+    resolved = str(p.resolve())
+    mtime_ns = p.stat().st_mtime_ns
+    key = (resolved, mtime_ns)
+    with _TURBO_BOOK_LOCK:
+        hit = _TURBO_BOOK_CACHE.get(key)
+        if hit is not None and hit[1].is_file():
+            _TURBO_BOOK_CACHE.move_to_end(key)
+            return hit[1]
+        if hit is not None:
+            old_dir, _ = _TURBO_BOOK_CACHE.pop(key)
+            shutil.rmtree(old_dir, ignore_errors=True)
+
+    pdf_bytes = _universal.to_pdf_bytes_cached(p)
+    if isinstance(pdf_bytes, Exception):
+        raise UserError(f"could not open {p.name}: {pdf_bytes}") from None
+    tmp_dir = tempfile.mkdtemp(prefix="pdfm-turbo-book-")
+    out = Path(tmp_dir) / "book.pdf"
+    try:
+        out.write_bytes(pdf_bytes)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+    evicted = []
+    with _TURBO_BOOK_LOCK:
+        old_hit = _TURBO_BOOK_CACHE.get(key)
+        if old_hit is not None and old_hit[1].is_file():
+            _TURBO_BOOK_CACHE.move_to_end(key)
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return old_hit[1]
+        _TURBO_BOOK_CACHE[key] = (tmp_dir, out)
+        while len(_TURBO_BOOK_CACHE) > _TURBO_BOOK_MAX:
+            _, (ev_dir, _) = _TURBO_BOOK_CACHE.popitem(last=False)
+            evicted.append(ev_dir)
+    for ev_dir in evicted:
+        shutil.rmtree(ev_dir, ignore_errors=True)
     return out
 
 
@@ -69,27 +131,20 @@ class TurboRoutesMixin:
         if rot_val not in (0, 90, 180, 270):
             rot_val = 0
 
-        is_book = opened_path.suffix.lower() in _BOOK_OPEN_EXTS
         try:
-            if is_book:
-                with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
-                    src = _resolve_opened_pdf(opened_path, tmp)
-                    info = turborender.render_page_info(
-                        src, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, pool=False, clip=clip_tuple,
-                    )
-            else:
-                info = turborender.render_page_info(
-                    opened_path, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, clip=clip_tuple,
+            src_path = _get_cached_turbo_pdf(opened_path)
+            info = turborender.render_page_info(
+                src_path, page_num, dpi=dpi_val, fmt=fmt, rotation=rot_val, clip=clip_tuple,
+            )
+            if clip_tuple is None and str(prefetch or "1").strip() not in ("0", "false", "no"):
+                turborender.prefetch_neighbors(
+                    src_path,
+                    page_num,
+                    total_pages=info["total_pages"],
+                    dpi=dpi_val,
+                    fmt=fmt,
+                    rotation=rot_val,
                 )
-                if clip_tuple is None and str(prefetch or "1").strip() not in ("0", "false", "no"):
-                    turborender.prefetch_neighbors(
-                        opened_path,
-                        page_num,
-                        total_pages=info["total_pages"],
-                        dpi=dpi_val,
-                        fmt=fmt,
-                        rotation=rot_val,
-                    )
         except (ValueError, RuntimeError) as exc:
             raise UserError(str(exc)) from None
         except Exception as exc:
@@ -137,22 +192,13 @@ class TurboRoutesMixin:
             rot_val = 0
         query = str(q or "").strip()
 
-        is_book = opened_path.suffix.lower() in _BOOK_OPEN_EXTS
         try:
-            if is_book:
-                with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
-                    src = _resolve_opened_pdf(opened_path, tmp)
-                    payload = (
-                        turborender.search_page_text(src, page_num, query, rotation=rot_val, pool=False)
-                        if query
-                        else turborender.extract_page_text(src, page_num, pool=False)
-                    )
-            else:
-                payload = (
-                    turborender.search_page_text(opened_path, page_num, query, rotation=rot_val)
-                    if query
-                    else turborender.extract_page_text(opened_path, page_num)
-                )
+            src_path = _get_cached_turbo_pdf(opened_path)
+            payload = (
+                turborender.search_page_text(src_path, page_num, query, rotation=rot_val)
+                if query
+                else turborender.extract_page_text(src_path, page_num)
+            )
         except (ValueError, RuntimeError) as exc:
             raise UserError(str(exc)) from None
         except Exception as exc:
@@ -183,14 +229,9 @@ class TurboRoutesMixin:
             dir_val = 1
         query = str(q or "").strip()
 
-        is_book = opened_path.suffix.lower() in _BOOK_OPEN_EXTS
         try:
-            if is_book:
-                with tempfile.TemporaryDirectory(prefix="pdfm-turbo-") as tmp:
-                    src = _resolve_opened_pdf(opened_path, tmp)
-                    payload = turborender.find_next_page(src, page_num, query, direction=dir_val, pool=False)
-            else:
-                payload = turborender.find_next_page(opened_path, page_num, query, direction=dir_val)
+            src_path = _get_cached_turbo_pdf(opened_path)
+            payload = turborender.find_next_page(src_path, page_num, query, direction=dir_val)
         except (ValueError, RuntimeError) as exc:
             raise UserError(str(exc)) from None
         except Exception as exc:

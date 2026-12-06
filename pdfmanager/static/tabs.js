@@ -8,8 +8,18 @@ import { el, svg } from "./readerkit.js";
 import { TabState, deriveUi, closePrompt } from "./tabstate.js";
 
 function sameBytes(a, b) {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  const len = a.length;
+  let i = 0;
+  if ((a.byteOffset & 3) === 0 && (b.byteOffset & 3) === 0) {
+    const n32 = len >>> 2;
+    const ua = new Uint32Array(a.buffer, a.byteOffset, n32);
+    const ub = new Uint32Array(b.buffer, b.byteOffset, n32);
+    for (let j = 0; j < n32; j++) if (ua[j] !== ub[j]) return false;
+    i = n32 << 2;
+  }
+  for (; i < len; i++) if (a[i] !== b[i]) return false;
   return true;
 }
 /** Reader's tabs, as a class it extends (see Measuring in

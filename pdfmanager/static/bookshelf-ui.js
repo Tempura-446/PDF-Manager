@@ -3,6 +3,37 @@
 
 /* global api, jsonApi, el, plural, showError, appToast */
 
+const MAX_THUMB_CACHE = 120;
+const MAX_CONCURRENT_THUMBS = 4;
+const _shelfThumbCache = new Map();  // id -> objectUrl
+
+function _thumbCacheGet(id) {
+  const url = _shelfThumbCache.get(id);
+  if (!url) return null;
+  _shelfThumbCache.delete(id);
+  _shelfThumbCache.set(id, url);
+  return url;
+}
+
+function _thumbCachePut(id, url) {
+  if (_shelfThumbCache.has(id)) {
+    const prev = _shelfThumbCache.get(id);
+    _shelfThumbCache.delete(id);
+    if (prev && prev !== url) {
+      try { URL.revokeObjectURL(prev); } catch {}
+    }
+  }
+  _shelfThumbCache.set(id, url);
+  while (_shelfThumbCache.size > MAX_THUMB_CACHE) {
+    const oldKey = _shelfThumbCache.keys().next().value;
+    const oldUrl = _shelfThumbCache.get(oldKey);
+    _shelfThumbCache.delete(oldKey);
+    if (oldUrl) {
+      try { URL.revokeObjectURL(oldUrl); } catch {}
+    }
+  }
+}
+
 function buildBookshelfSection({ inHome, openInReaderById } = {}) {
   const continueGrid = el("div", { class: "continue-grid" });
   const shelfGrid = el("div", { class: "shelf-grid" });
@@ -10,12 +41,72 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
   const addFolderBtn = el("button", { type: "button", class: "btn secondary pb-small" }, "+ Add folder");
   const shelfFoldersBar = el("div", { class: "shelf-folders" });
   let shelfSeq = 0;
-  let shelfBlobUrls = [];
-  const revokeShelfBlobs = () => {
-    for (const u of shelfBlobUrls) {
-      try { URL.revokeObjectURL(u); } catch {}
+  let _thumbObserver = null;
+  let _thumbQueue = [];
+  let _thumbActive = 0;
+  const _pumpThumbQueue = () => {
+    while (_thumbActive < MAX_CONCURRENT_THUMBS && _thumbQueue.length) {
+      const task = _thumbQueue.shift();
+      if (!task || task.seq !== shelfSeq) continue;
+      const hit = _thumbCacheGet(task.id);
+      if (hit) {
+        task.img.src = hit;
+        continue;
+      }
+      _thumbActive += 1;
+      api(`/api/library/thumb/${encodeURIComponent(task.id)}`)
+        .then((r) => (r.ok ? r.blob() : null))
+        .then((blob) => {
+          if (!blob) return;
+          const objUrl = URL.createObjectURL(blob);
+          _thumbCachePut(task.id, objUrl);
+          if (task.seq === shelfSeq) task.img.src = objUrl;
+        })
+        .catch(() => {})
+        .finally(() => {
+          _thumbActive = Math.max(0, _thumbActive - 1);
+          _pumpThumbQueue();
+        });
     }
-    shelfBlobUrls = [];
+  };
+  const _scheduleThumb = (img, item, seq) => {
+    const cached = _thumbCacheGet(item.id);
+    if (cached) {
+      img.src = cached;
+      return;
+    }
+    const enqueue = () => {
+      if (seq !== shelfSeq) return;
+      _thumbQueue.push({ id: item.id, img, seq });
+      _pumpThumbQueue();
+    };
+    if (typeof IntersectionObserver === "function") {
+      if (!_thumbObserver) {
+        _thumbObserver = new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const target = entry.target;
+            _thumbObserver?.unobserve(target);
+            if (typeof target._loadThumb === "function") {
+              const fn = target._loadThumb;
+              target._loadThumb = null;
+              fn();
+            }
+          }
+        }, { rootMargin: "240px" });
+      }
+      img._loadThumb = enqueue;
+      _thumbObserver.observe(img);
+    } else {
+      enqueue();
+    }
+  };
+  const _resetThumbLoader = () => {
+    if (_thumbObserver) {
+      try { _thumbObserver.disconnect(); } catch {}
+      _thumbObserver = null;
+    }
+    _thumbQueue = [];
   };
   let reindexing = false;
   const shelfIndexBadge = el("button", {
@@ -73,15 +164,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
       alt: item.stem,
       loading: "lazy",
     });
-    api(`/api/library/thumb/${encodeURIComponent(item.id)}`)
-      .then((r) => (r.ok ? r.blob() : null))
-      .then((blob) => {
-        if (!blob || seq !== shelfSeq) return;
-        const objUrl = URL.createObjectURL(blob);
-        shelfBlobUrls.push(objUrl);
-        img.src = objUrl;
-      })
-      .catch(() => {});
+    _scheduleThumb(img, item, seq);
     const prog = item.progress || null;
     const pct = prog && prog.total > 0 ? Math.min(100, Math.max(0, Number(prog.percent) || 0)) : 0;
     const progBar = prog && prog.total > 0
@@ -215,7 +298,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
       const queryStr = qs.toString();
       const data = await (await api(`/api/library${queryStr ? `?${queryStr}` : ""}`)).json();
       if (seq !== shelfSeq || !inHome()) return;
-      revokeShelfBlobs();
+      _resetThumbLoader();
       const recent = data.recent || [];
       if (recent.length && !q && !activeTag && !favOnly) {
         continueSec.hidden = false;
