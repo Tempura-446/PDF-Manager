@@ -20,7 +20,7 @@ class DocumentEngineAndToolsTest {
 
     @Test
     fun buildSnippetHighlightsAndCounts() {
-        val txt = "ZPDF makes reading PDFs effortless. A second PDF mention here."
+        val txt = "Reader makes reading PDFs effortless. A second PDF mention here."
         val hit = buildSnippet(txt, "pdf")
         assertNotNull(hit)
         assertEquals(2, hit!!.second)
