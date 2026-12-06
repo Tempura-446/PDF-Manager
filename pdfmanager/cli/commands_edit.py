@@ -575,6 +575,81 @@ def cmd_pdf_to_cbz(a):
     return 0
 
 
+def cmd_pdf_to_epub(a):
+    from pdfmanager import epub
+
+    src = Path(a.input)
+    out = Path(a.output) if a.output else src.with_suffix(".epub")
+    res = epub.pdf_to_epub(
+        src,
+        out,
+        password=a.password,
+        title=a.title or None,
+        author=a.author or None,
+        language=a.language or "en",
+        include_cover=not a.no_cover,
+        extract_images=not a.no_images,
+        split_chapters=not a.no_split_chapters,
+    )
+    if a.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(f"Exported {res['chapters']} chapter(s), {res['images']} image(s) -> {res['output']}")
+    return 0
+
+
+def cmd_epub_to_pdf(a):
+    from pdfmanager import ebooks
+
+    src = Path(a.input)
+    stem = ebooks.book_stem(src.name) or src.stem
+    out = Path(a.output) if a.output else src.with_name(f"{stem}.pdf")
+    res = ebooks.ebook_to_pdf(
+        src,
+        out,
+        preset=a.preset,
+        font_family=a.font,
+        font_size=a.font_size,
+        justify=not a.no_justify,
+        running_headers=not a.no_headers,
+        page_numbers=not a.no_page_numbers,
+        include_cover=not a.no_cover,
+    )
+    if a.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(f"Typeset {res['pages']} page(s) ({res['chapters']} chapters, {a.preset}) -> {res['output']}")
+    return 0
+
+
+def cmd_ebook_info(a):
+    from pdfmanager import ebooks
+
+    src = Path(a.input)
+    doc = ebooks.parse_ebook(src, load_assets=False, parse_chapters=True)
+    meta = dict(doc.get("metadata") or {})
+    chapters = [
+        {"index": c["index"] + 1, "title": c["title"], "word_count": c.get("word_count", 0)}
+        for c in (doc.get("chapters") or ())
+    ]
+    payload = {"file": str(src), "metadata": meta, "chapters": chapters, "toc": doc.get("toc") or []}
+    if a.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"Title:    {meta.get('title') or src.name}")
+        if meta.get("author"):
+            print(f"Author:   {meta['author']}")
+        if meta.get("series"):
+            idx = f" #{meta['series_index']}" if meta.get("series_index") else ""
+            print(f"Series:   {meta['series']}{idx}")
+        print(f"Format:   {str(meta.get('format') or '').upper()}")
+        print(f"Words:    {meta.get('word_count', 0):,} (~{meta.get('est_read_min', 0)} min read)")
+        print(f"Chapters: {len(chapters)}")
+        for ch in chapters[:20]:
+            print(f"  {ch['index']:>2}. {ch['title']} ({ch['word_count']:,} w)")
+    return 0
+
+
 def cmd_spine(a):
     res = core.spine_width_mm(
         a.pages,

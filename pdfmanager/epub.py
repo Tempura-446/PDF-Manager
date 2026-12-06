@@ -1,44 +1,36 @@
 # Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
-"""Pure-Python EPUB e-book to PDF converter for direct ZPDF Reader opening.
+"""EPUB 2/3 converter & bidirectional PDF <-> EPUB 3.3 generator for ZPDF.
 
-Parses EPUB 2/3 container.xml + OPF spine + XHTML chapters + embedded images
-using only Python stdlib (zipfile, xml.etree.ElementTree, html.parser) + Pillow
-+ ReportLab + pypdf, with clickable chapter outline bookmarks and RTL detection.
+Maintains backward-compatible ``_ChapterParser`` and ``epub_to_pdf()`` entry
+points while delegating parsing/typesetting to :mod:`pdfmanager.ebooks` and
+adding full offline ``pdf_to_epub()`` EPUB 3.3 export with cover rendering,
+extracted figures, stylesheet, EPUB 3 ``nav.xhtml``, and EPUB 2 ``toc.ncx``.
 """
+from __future__ import annotations
 
+import datetime
+import html as html_mod
 import io
 import logging
-import posixpath
 import re
-import xml.etree.ElementTree as ET
+import uuid
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
-from pdfmanager import core, fonts, progress
+from pdfmanager import core, ebooks, progress
 
-MAX_EPUB_ENTRIES = 4000
-MAX_EPUB_UNCOMPRESSED_BYTES = 500_000_000  # 500 MB safety cap
+_LOG = logging.getLogger("zpdf")
 
-
-def _safe_zip_name(name):
-    norm = str(name or "").replace("\\", "/")
-    if norm.startswith("/") or norm.startswith("~") or re.match(r"^[A-Za-z]:", norm):
-        raise core.PdfManagerError(f"EPUB archive contains unsafe path: {name!r}")
-    if any(part == ".." for part in norm.split("/")):
-        raise core.PdfManagerError(f"EPUB archive contains unsafe path: {name!r}")
-    return norm
-
-
-def _local_tag(tag):
-    return tag.rsplit("}", 1)[-1].lower() if isinstance(tag, str) else ""
+MAX_EPUB_ENTRIES = ebooks.MAX_EBOOK_ENTRIES
+MAX_EPUB_UNCOMPRESSED_BYTES = 500_000_000
 
 
 class _ChapterParser(HTMLParser):
-    """Extract ordered blocks (headings, paragraphs, list items, images) from XHTML."""
+    """Extract ordered ``(tag, text)`` blocks from EPUB XHTML for lightweight indexing."""
 
-    BLOCK_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "pre", "div"}
+    BLOCK_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "pre", "div", "td", "th", "figcaption"}
     SKIP_TAGS = {"script", "style", "head", "nav"}
 
     def __init__(self):
@@ -62,7 +54,7 @@ class _ChapterParser(HTMLParser):
         self._cur_tag = None
 
     def handle_starttag(self, tag, attrs):
-        t = tag.lower()
+        t = tag.lower().rsplit(":", 1)[-1]
         if t == "title":
             self._in_title = True
             return
@@ -91,7 +83,7 @@ class _ChapterParser(HTMLParser):
             self._cur_tag = t
 
     def handle_endtag(self, tag):
-        t = tag.lower()
+        t = tag.lower().rsplit(":", 1)[-1]
         if t == "title":
             self._in_title = False
             return
@@ -112,240 +104,294 @@ class _ChapterParser(HTMLParser):
         self._buf.append(data)
 
 
-def _find_opf_path(zf):
-    """Locate the OPF package file via META-INF/container.xml or fallback scan."""
-    names = {info.filename for info in zf.infolist() if not info.is_dir()}
-    for cand in ("META-INF/container.xml", "meta-inf/container.xml"):
-        if cand in names:
-            try:
-                root = ET.fromstring(zf.read(cand))
-                for elem in root.iter():
-                    if _local_tag(elem.tag) == "rootfile":
-                        full_path = elem.attrib.get("full-path") or ""
-                        if full_path and full_path in names:
-                            return full_path
-            except Exception as exc:
-                logging.getLogger("zpdf").debug("epub.container.xml: %s", exc)
-    for name in sorted(names):
-        if name.lower().endswith(".opf"):
-            return name
-    return None
+def epub_to_pdf(
+    epub_path,
+    output_pdf,
+    *,
+    preset="letter",
+    font_family="serif",
+    font_size=11.0,
+    line_height=1.42,
+    margin_pt=None,
+    justify=False,
+    running_headers=False,
+    page_numbers=False,
+    include_cover=True,
+):
+    """Convert an ``.epub`` e-book into a cleanly typeset PDF with nested chapter bookmarks."""
+    book = ebooks.parse_epub(epub_path)
+    return ebooks.render_book_to_pdf(
+        book,
+        output_pdf,
+        preset=preset,
+        font_family=font_family,
+        font_size=font_size,
+        line_height=line_height,
+        margin_pt=margin_pt,
+        justify=justify,
+        running_headers=running_headers,
+        page_numbers=page_numbers,
+        include_cover=include_cover,
+    )
 
 
-def epub_to_pdf(epub_path, output_pdf):
-    """Convert an ``.epub`` e-book into a cleanly typeset PDF with chapter bookmarks."""
-    from PIL import Image as PilImage
-    from pypdf import PdfReader, PdfWriter
-    from pypdf.generic import DictionaryObject, NameObject
-    from reportlab.lib.pagesizes import LETTER
-    from reportlab.lib.styles import ParagraphStyle
-    from reportlab.platypus import Image as RlImage, PageBreak, Paragraph, SimpleDocTemplate, Spacer
+_EPUB_CSS = """\
+@charset "utf-8";
+body {
+  font-family: Georgia, "Liberation Serif", serif;
+  line-height: 1.55;
+  margin: 1.2em auto;
+  max-width: 40em;
+  padding: 0 0.8em;
+  color: #1a1a1a;
+}
+h1, h2, h3, h4 {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.25;
+  margin: 1.4em 0 0.6em;
+  page-break-after: avoid;
+}
+p { margin: 0 0 0.85em; }
+figure { margin: 1.2em 0; text-align: center; }
+figure img { max-width: 100%; height: auto; }
+table { border-collapse: collapse; width: 100%; margin: 1em 0; font-size: 0.9em; }
+th, td { border: 1px solid #cbd5e1; padding: 0.35em 0.55em; text-align: left; }
+th { background: #f1f5f9; font-weight: bold; }
+pre, code { font-family: monospace; font-size: 0.9em; background: #f3f4f6; }
+blockquote { border-left: 3px solid #94a3b8; margin: 1em 0; padding-left: 1em; color: #334155; }
+"""
 
-    src = Path(epub_path)
-    dst = Path(output_pdf)
-    if not src.is_file():
-        raise core.PdfManagerError(f"EPUB file not found: {src}")
 
+def _render_cover_jpeg(pdf_path: Path, password: str | None) -> bytes | None:
     try:
-        zf = zipfile.ZipFile(src, "r")
-    except (zipfile.BadZipFile, OSError) as exc:
-        raise core.PdfManagerError(f"could not open EPUB archive: {exc}") from None
+        import pypdfium2 as pdfium
 
-    with zf:
-        infos = zf.infolist()
-        if len(infos) > MAX_EPUB_ENTRIES:
-            raise core.PdfManagerError(f"EPUB archive has too many entries ({len(infos)} > {MAX_EPUB_ENTRIES})")
-        total_bytes = 0
-        for info in infos:
-            _safe_zip_name(info.filename)
-            total_bytes += int(info.file_size or 0)
-            if total_bytes > MAX_EPUB_UNCOMPRESSED_BYTES:
-                raise core.PdfManagerError("EPUB archive exceeds safe uncompressed size limit")
-
-        opf_path = _find_opf_path(zf)
-        book_title = src.stem
-        rtl = False
-        spine_paths = []
-        name_set = {info.filename for info in infos if not info.is_dir()}
-
-        if opf_path:
-            opf_dir = posixpath.dirname(opf_path)
+        with core.PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(str(pdf_path), password=password)
             try:
-                opf_root = ET.fromstring(zf.read(opf_path))
-                import urllib.parse
-
-                manifest = {}
-                for elem in opf_root.iter():
-                    lt = _local_tag(elem.tag)
-                    if lt == "title" and (elem.text or "").strip() and book_title == src.stem:
-                        book_title = elem.text.strip()
-                    elif lt == "language" and (elem.text or "").strip():
-                        lang_code = elem.text.strip().lower().split("-")[0]
-                        if lang_code in ("ar", "he", "iw", "fa", "ur"):
-                            rtl = True
-                    elif lt == "item":
-                        iid = elem.attrib.get("id")
-                        href = elem.attrib.get("href")
-                        if iid and href:
-                            clean_href = urllib.parse.unquote(href.split("#", 1)[0].split("?", 1)[0])
-                            joined = posixpath.normpath(posixpath.join(opf_dir, clean_href)) if opf_dir else posixpath.normpath(clean_href)
-                            if joined.startswith("./"):
-                                joined = joined[2:]
-                            manifest[iid] = joined
-                    elif lt == "spine":
-                        if (elem.attrib.get("page-progression-direction") or "").lower() == "rtl":
-                            rtl = True
-                        for child in elem:
-                            if _local_tag(child.tag) == "itemref":
-                                idref = child.attrib.get("idref")
-                                if idref and idref in manifest and manifest[idref] in name_set:
-                                    spine_paths.append(manifest[idref])
-            except Exception as exc:
-                logging.getLogger("zpdf").debug("epub.opf: %s", exc)
-
-        if not spine_paths:
-            spine_paths = sorted(
-                n for n in name_set
-                if n.lower().endswith((".xhtml", ".html", ".htm")) and "__MACOSX" not in n.split("/")
-            )
-        if not spine_paths:
-            raise core.PdfManagerError("EPUB contains no readable chapters")
-
-        page_w, page_h = LETTER
-        margin = 54.0
-        max_img_w = page_w - 2 * margin
-        max_img_h = page_h - 2 * margin - 40.0
-
-        story = []
-        chapter_bookmarks = []  # (key, title)
-        page_marks = {}
-
-        class _BookmarkDoc(SimpleDocTemplate):
-            def afterFlowable(self, flowable):
-                key = getattr(flowable, "_epub_chapter", None)
-                if key is not None:
-                    page_marks.setdefault(key, self.page)
-
+                if len(doc) <= 0:
+                    return None
+                page = doc[0]
+                try:
+                    pw, _ = page.get_size()
+                    scale = max(1.0, min(2.2, 840.0 / max(pw, 1.0)))
+                    bm = page.render(scale=scale)
+                    try:
+                        pil = bm.to_pil().convert("RGB")
+                    finally:
+                        bm.close()
+                finally:
+                    page.close()
+            finally:
+                doc.close()
         buf = io.BytesIO()
-        doc = _BookmarkDoc(
-            buf,
-            pagesize=LETTER,
-            leftMargin=margin,
-            rightMargin=margin,
-            topMargin=margin,
-            bottomMargin=margin,
-            title=book_title,
+        pil.save(buf, format="JPEG", quality=86, optimize=True)
+        return buf.getvalue()
+    except Exception as exc:
+        _LOG.debug("epub.pdf_to_epub.cover %s: %s", pdf_path, exc)
+        return None
+
+
+def _rewrite_chapter_html_for_epub(raw_html: str) -> str:
+    """Convert Reading-View asset placeholders into standard relative EPUB XHTML paths."""
+    # Replace placeholder data-asset-src="__ASSET__/images/fig.jpg" + dummy data src -> real src="images/fig.jpg"
+    cleaned = re.sub(
+        r'<img\b([^>]*?)data-asset-src="__ASSET__/([^"]+)"([^>]*?)>',
+        lambda m: (
+            "<img "
+            + re.sub(r'\s*src="data:image/gif;base64,[^"]*"', "", m.group(1) + m.group(3)).strip()
+            + f' src="{html_mod.unescape(m.group(2))}"/>'
+        ),
+        raw_html,
+        flags=re.I,
+    )
+    # Close void HTML tags cleanly for XML/XHTML parsers
+    cleaned = re.sub(r"<(br|hr)\s*>", r"<\1/>", cleaned, flags=re.I)
+    return cleaned
+
+
+def pdf_to_epub(
+    pdf_path,
+    output_epub,
+    *,
+    password=None,
+    title=None,
+    author=None,
+    language="en",
+    extract_images=True,
+    include_cover=True,
+    split_chapters=True,
+    pages=None,
+):
+    """Convert a PDF document into a standards-compliant EPUB 3.3 + EPUB 2 NCX e-book."""
+    src = Path(pdf_path)
+    dst = Path(output_epub)
+    if not src.is_file():
+        raise core.PdfManagerError(f"PDF file not found: {src}")
+
+    reader = core.open_pdf(src, password)
+    total_pages = len(reader.pages)
+    if total_pages <= 0:
+        raise core.PdfManagerError(f"{src.name} has no pages")
+
+    progress.report(0, 4, "extracting flowing PDF structure")
+    book = ebooks.pdf_to_book_document(src, password=password, pages=pages, max_pages=400)
+    meta = book["metadata"]
+
+    book_title = (str(title or "").strip() or meta.get("title") or src.stem)[:200]
+    book_author = (str(author or "").strip() or meta.get("author") or "ZPDF User")[:200]
+    lang = re.sub(r"[^A-Za-z-]", "", str(language or meta.get("language") or "en")) or "en"
+
+    chapters = list(book.get("chapters") or [])
+    if not split_chapters and len(chapters) > 1:
+        merged_html = "\n".join(ch["html"] for ch in chapters if ch.get("html"))
+        merged_words = sum(ch.get("word_count", 0) for ch in chapters)
+        chapters = [{
+            "index": 0,
+            "id": "pdf_0",
+            "title": book_title,
+            "href": "chapter_001.xhtml",
+            "html": merged_html,
+            "word_count": merged_words,
+        }]
+
+    assets = dict(book.get("assets") or {}) if extract_images else {}
+    cover_bytes = _render_cover_jpeg(src, password) if include_cover else None
+
+    book_uuid = f"urn:uuid:{uuid.uuid4()}"
+    modified_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    manifest_entries = [
+        '<item id="css" href="style.css" media-type="text/css"/>',
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+        '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>',
+    ]
+    spine_entries = []
+    nav_lis = []
+    ncx_points = []
+    chap_files: list[tuple[str, str]] = []
+
+    if cover_bytes:
+        manifest_entries.append('<item id="cover-image" href="images/cover.jpg" media-type="image/jpeg" properties="cover-image"/>')
+
+    img_count = 0
+    for idx_a, (akey, (abuf, amime)) in enumerate(assets.items(), 1):
+        img_count += 1
+        manifest_entries.append(
+            f'<item id="img_{idx_a}" href="{_xml_escape(akey)}" media-type="{_xml_escape(amime)}"/>'
         )
 
-        import urllib.parse
+    for idx, ch in enumerate(chapters, 1):
+        fname = f"chapter_{idx:03d}.xhtml"
+        cid = f"ch_{idx}"
+        ctitle = (ch.get("title") or f"Chapter {idx}").strip()[:120]
+        body_html = _rewrite_chapter_html_for_epub(ch.get("html") or "")
+        if not extract_images:
+            body_html = re.sub(r"<figure\b[^>]*>.*?</figure>", "", body_html, flags=re.I | re.S)
+            body_html = re.sub(r"<img\b[^>]*>", "", body_html, flags=re.I)
 
-        _XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-        total = len(spine_paths)
-        for idx, ch_path in enumerate(spine_paths):
-            progress.check()
-            progress.report(idx, total, "converting EPUB chapter")
-            try:
-                raw_html = zf.read(ch_path).decode("utf-8", errors="replace")
-            except Exception:
-                continue
-            parser = _ChapterParser()
-            parser.feed(raw_html)
-            parser._flush()
-            if not parser.blocks:
-                continue
-            if idx > 0 and story:
-                story.append(PageBreak())
-
-            ch_dir = posixpath.dirname(ch_path)
-            ch_title = (parser.title or "").strip() or f"Chapter {idx + 1}"
-            marked_chapter = False
-
-            for tag, content in parser.blocks:
-                if tag == "img":
-                    clean_src = urllib.parse.unquote(content.split("#", 1)[0].split("?", 1)[0])
-                    img_rel = posixpath.normpath(posixpath.join(ch_dir, clean_src)) if ch_dir else posixpath.normpath(clean_src)
-                    if img_rel.startswith("./"):
-                        img_rel = img_rel[2:]
-                    if img_rel not in name_set:
-                        continue
-                    try:
-                        img_raw = zf.read(img_rel)
-                        with PilImage.open(io.BytesIO(img_raw)) as pil:
-                            iw, ih = pil.size
-                            out_buf = io.BytesIO()
-                            if pil.mode in ("RGBA", "LA", "PA"):
-                                rgba = pil.convert("RGBA")
-                                bg = PilImage.new("RGB", rgba.size, (255, 255, 255))
-                                bg.paste(rgba, mask=rgba.split()[3])
-                                bg.save(out_buf, format="JPEG", quality=88)
-                            else:
-                                pil.convert("RGB").save(out_buf, format="JPEG", quality=88)
-                            out_buf.seek(0)
-                        scale = min(1.0, max_img_w / max(1.0, float(iw)), max_img_h / max(1.0, float(ih)))
-                        rl_img = RlImage(out_buf, width=iw * scale, height=ih * scale)
-                        if not marked_chapter:
-                            rl_img._epub_chapter = idx
-                            chapter_bookmarks.append((idx, ch_title))
-                            marked_chapter = True
-                        story.append(rl_img)
-                        story.append(Spacer(1, 8))
-                    except Exception as exc:
-                        logging.getLogger("zpdf").debug("epub.img %s: %s", img_rel, exc)
-                    continue
-
-                is_heading = tag in ("h1", "h2", "h3", "h4")
-                if is_heading and not marked_chapter:
-                    ch_title = content[:90]
-                size = 18 if tag == "h1" else (15 if tag == "h2" else (13 if tag in ("h3", "h4") else 11))
-                fn = fonts.font_for(content, family="serif" if not is_heading else "sans", bold=is_heading)
-                from reportlab.lib.enums import TA_LEFT, TA_RIGHT
-
-                style = ParagraphStyle(
-                    f"epub_{tag}_{idx}",
-                    fontName=fn,
-                    fontSize=size,
-                    leading=size * 1.42,
-                    alignment=TA_RIGHT if rtl else TA_LEFT,
-                    spaceBefore=12 if is_heading else 2,
-                    spaceAfter=8 if is_heading else 6,
-                    leftIndent=0 if rtl else (18 if tag in ("blockquote", "li") else 0),
-                    rightIndent=(18 if tag in ("blockquote", "li") else 0) if rtl else 0,
-                )
-                prefix = "• " if tag == "li" else ""
-                safe_text = _XML_CTRL_RE.sub("", content)
-                if rtl:
-                    try:
-                        from pdfmanager.translate import layout as tr_layout
-
-                        safe_text = tr_layout._shape_rtl(safe_text, "ar")
-                    except Exception as _exc:
-                        logging.getLogger("zpdf").debug("epub.rtl_shape: %s", _exc)
-                para = Paragraph(prefix + _xml_escape(safe_text), style)
-                if not marked_chapter:
-                    para._epub_chapter = idx
-                    chapter_bookmarks.append((idx, ch_title))
-                    marked_chapter = True
-                story.append(para)
-
-        if not story:
-            raise core.PdfManagerError("EPUB contains no extractable text or images")
-
-        doc.build(story)
-        buf.seek(0)
-
-    reader = PdfReader(buf)
-    writer = PdfWriter()
-    for page in reader.pages:
-        writer.add_page(page)
-    for key, title in chapter_bookmarks:
-        pno = page_marks.get(key)
-        if pno and 1 <= pno <= len(writer.pages):
-            writer.add_outline_item(title=title, page_number=pno - 1)
-    if rtl:
-        writer._root_object[NameObject("/ViewerPreferences")] = DictionaryObject(
-            {NameObject("/Direction"): NameObject("/R2L")}
+        xhtml = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<!DOCTYPE html>\n'
+            f'<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{_xml_escape(lang)}" lang="{_xml_escape(lang)}">\n'
+            f'<head><meta charset="utf-8"/><title>{_xml_escape(ctitle)}</title>'
+            '<link rel="stylesheet" type="text/css" href="style.css"/></head>\n'
+            f'<body>\n{body_html}\n</body>\n</html>\n'
         )
+        chap_files.append((f"OEBPS/{fname}", xhtml))
+        manifest_entries.append(f'<item id="{cid}" href="{fname}" media-type="application/xhtml+xml"/>')
+        spine_entries.append(f'<itemref idref="{cid}"/>')
+        nav_lis.append(f'      <li><a href="{fname}">{_xml_escape(ctitle)}</a></li>')
+        ncx_points.append(
+            f'    <navPoint id="np-{idx}" playOrder="{idx}">\n'
+            f'      <navLabel><text>{_xml_escape(ctitle)}</text></navLabel>\n'
+            f'      <content src="{fname}"/>\n'
+            '    </navPoint>'
+        )
+
+    nav_xhtml = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<!DOCTYPE html>\n'
+        f'<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{_xml_escape(lang)}">\n'
+        f'<head><meta charset="utf-8"/><title>Table of Contents</title>'
+        '<link rel="stylesheet" type="text/css" href="style.css"/></head>\n'
+        '<body>\n'
+        '  <nav epub:type="toc" id="toc">\n'
+        '    <h1>Table of Contents</h1>\n'
+        '    <ol>\n'
+        + "\n".join(nav_lis)
+        + '\n    </ol>\n'
+        '  </nav>\n'
+        '</body>\n</html>\n'
+    )
+
+    toc_ncx = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">\n'
+        '  <head>\n'
+        f'    <meta name="dtb:uid" content="{_xml_escape(book_uuid)}"/>\n'
+        '    <meta name="dtb:depth" content="1"/>\n'
+        '    <meta name="dtb:totalPageCount" content="0"/>\n'
+        '    <meta name="dtb:maxPageNumber" content="0"/>\n'
+        '  </head>\n'
+        f'  <docTitle><text>{_xml_escape(book_title)}</text></docTitle>\n'
+        '  <navMap>\n'
+        + "\n".join(ncx_points)
+        + '\n  </navMap>\n'
+        '</ncx>\n'
+    )
+
+    cover_meta = '<meta name="cover" content="cover-image"/>\n    ' if cover_bytes else ""
+    content_opf = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">\n'
+        '  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n'
+        f'    <dc:identifier id="pub-id">{_xml_escape(book_uuid)}</dc:identifier>\n'
+        f'    <dc:title>{_xml_escape(book_title)}</dc:title>\n'
+        f'    <dc:creator>{_xml_escape(book_author)}</dc:creator>\n'
+        f'    <dc:language>{_xml_escape(lang)}</dc:language>\n'
+        f'    {cover_meta}<meta property="dcterms:modified">{modified_iso}</meta>\n'
+        '  </metadata>\n'
+        '  <manifest>\n    '
+        + "\n    ".join(manifest_entries)
+        + '\n  </manifest>\n'
+        '  <spine toc="ncx">\n    '
+        + "\n    ".join(spine_entries)
+        + '\n  </spine>\n'
+        '</package>\n'
+    )
+
+    container_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n'
+        '  <rootfiles>\n'
+        '    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>\n'
+        '  </rootfiles>\n'
+        '</container>\n'
+    )
+
+    progress.report(3, 4, "writing EPUB 3.3 archive")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with open(dst, "wb") as fh:
-        writer.write(fh)
-    return {"pages": len(writer.pages), "chapters": len(chapter_bookmarks), "rtl": rtl, "title": book_title, "output": str(dst)}
+    with zipfile.ZipFile(dst, "w") as zf:
+        # OCF specification requires `mimetype` as first uncompressed entry without extra fields
+        zf.writestr("mimetype", b"application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        zf.writestr("META-INF/container.xml", container_xml.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("OEBPS/content.opf", content_opf.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("OEBPS/nav.xhtml", nav_xhtml.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("OEBPS/toc.ncx", toc_ncx.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("OEBPS/style.css", _EPUB_CSS.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
+        if cover_bytes:
+            zf.writestr("OEBPS/images/cover.jpg", cover_bytes, compress_type=zipfile.ZIP_DEFLATED)
+        for akey, (abuf, _) in assets.items():
+            zf.writestr(f"OEBPS/{akey}", abuf, compress_type=zipfile.ZIP_DEFLATED)
+        for arc_name, xhtml_str in chap_files:
+            zf.writestr(arc_name, xhtml_str.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
+
+    return {
+        "output": str(dst),
+        "chapters": len(chapters),
+        "pages": total_pages,
+        "images": img_count,
+        "title": book_title,
+        "author": book_author,
+    }

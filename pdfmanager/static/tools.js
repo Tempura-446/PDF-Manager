@@ -200,7 +200,7 @@ document.addEventListener("drop", (e) => {
   e.preventDefault();
   if (inReader()) {  // dropped outside the reader pane (e.g. on the rail)
     const dropped = [...e.dataTransfer.files];
-    const doc = dropped.find((f) => isPdf(f) || /\.(cbz|cbr|epub)$/i.test(f.name));
+    const doc = dropped.find((f) => isPdf(f) || _isReadableDoc(f));
     if (doc) reader.openFile(doc);
     else {
       const imgs = dropped.filter((f) => /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(f.name));
@@ -233,6 +233,8 @@ const TAGLINES = {
   tag: "Tag for screen readers, like Acrobat's Autotag", "access-check": "See what keeps screen readers out, and how to fix it",  // -- accessibility --
   scan: "Scanner or phone photos to a searchable PDF", "from-images": "Turn photos and scans into a PDF", "to-images": "Save pages as PNG or JPG", text: "Get the text out",
   media: "Extract pictures and attached files", "to-word": "Convert to an editable Word file", "from-office": "Turn Office documents into PDFs",
+  "pdf-to-epub": "Turn a PDF into a clean reflowable EPUB 3.3 e-book",
+  "ebook-to-pdf": "Typeset EPUB, FB2 or MOBI e-books into publication PDFs",
   "to-excel": "Put tables into a spreadsheet",
   "quantities": "Total up what was measured on a drawing",
   /* -- pptx and html -- */
@@ -253,7 +255,7 @@ function rememberTool(id) {
   try { localStorage.setItem("pdfm-recent-tools", JSON.stringify([id, ...recentTools().filter((t) => t !== id)].slice(0, 6))); } catch (e) {}
 }
 const _READABLE_EXTS = [
-  ".cbz", ".cbr", ".epub", ".fb2",
+  ".cbz", ".cbr", ".epub", ".fb2", ".fb2.zip", ".mobi", ".prc", ".azw", ".azw3",
   ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".odp", ".rtf",
   ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".log",
   ".html", ".htm", ".eml", ".tif", ".tiff", ".dxf", ".dwg",
@@ -264,7 +266,7 @@ async function openFilesInReader(list) {
   const all = [...list];
   const docs = all.filter(_isReadableDoc);
   const imgs = all.filter(_isReadableImg);
-  if (!docs.length && !imgs.length) { showError("Drop PDF, EPUB, CBZ/CBR, or image files to read them."); return; }
+  if (!docs.length && !imgs.length) { showError("Drop PDF, EPUB/FB2/MOBI, CBZ/CBR, or image files to read them."); return; }
   await select("reader");
   for (const doc of docs) await reader.openFile(doc);
   if (imgs.length && reader.openImageFiles) await reader.openImageFiles(imgs);
@@ -298,7 +300,7 @@ function factsLine(facts) {
 const MULTI_TOOLS = [["merge", "Several PDFs into one"], ["compare", "What changed between two versions"], ["search", "Find words or ask a question across its PDFs", "Search a folder"]];
 async function renderHome() {
   const host = $("home-host");
-  const input = el("input", { type: "file", accept: ".pdf,application/pdf,.epub,.cbz,.cbr,.png,.jpg,.jpeg,.webp", multiple: true, hidden: true });
+  const input = el("input", { type: "file", accept: ".pdf,application/pdf,.epub,.fb2,.fb2.zip,.mobi,.prc,.azw,.azw3,.cbz,.cbr,.png,.jpg,.jpeg,.webp", multiple: true, hidden: true });
   input.addEventListener("change", () => { if (input.files.length) openFilesInReader(input.files); input.value = ""; });
   const drop = el("div", { class: "start-drop" },
     icon("upload"),

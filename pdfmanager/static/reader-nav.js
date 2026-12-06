@@ -484,7 +484,7 @@ export const ReaderNav = (Base) => class extends Base {
 
   /** Show page ``page`` and search for ``find`` from there; ``scale`` and
    *  ``top``/``left`` (scroll position) bring back an earlier view. */
-  _goto({ page, find, scale, top, left, rtl, spread } = {}) {
+  _goto({ page, find, scale, top, left, rtl, spread, openEbookView = false, ebookPos = null } = {}) {
     if (typeof spread === "boolean" && (this.pdfViewer.spreadMode > 0) !== spread && typeof this.toggleSpread === "function") {
       this.toggleSpread();
     }
@@ -494,6 +494,10 @@ export const ReaderNav = (Base) => class extends Base {
     if (scale) this.pdfViewer.currentScaleValue = scale;
     if (page && page <= this.pdfViewer.pagesCount) this.pdfViewer.currentPageNumber = page;
     if (top != null) { this.container.scrollTop = top; this.container.scrollLeft = left || 0; }
+    if (openEbookView && typeof this.openEbookView === "function") {
+      setTimeout(() => this.openEbookView({ ebookPos, find }), 30);
+      return;
+    }
     if (find) {
       this.openFind();
       this.findInput.value = find;

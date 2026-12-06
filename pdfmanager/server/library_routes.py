@@ -13,10 +13,40 @@ from pdfmanager.server.turbo_routes import _resolve_opened_pdf
 class LibraryRoutesMixin:
     """Bookshelf, FTS5 search, RAG ask, progress, neighbor, and fast-search endpoints."""
 
-    def _library_list(self, query="", tag="", favorite_only=False):
+    def _library_list(self, query="", tag="", favorite_only=False, fmt="", status="", sort="natural"):
         from pdfmanager import bookshelf
 
-        return self._send(HTTPStatus.OK, bookshelf.scan_library(query=query, tag=tag, favorite_only=favorite_only))
+        return self._send(
+            HTTPStatus.OK,
+            bookshelf.scan_library(
+                query=query,
+                tag=tag,
+                favorite_only=favorite_only,
+                fmt=fmt,
+                status=status,
+                sort=sort,
+            ),
+        )
+
+    def _library_book_details(self, book_id):
+        from pdfmanager import bookshelf
+
+        details = bookshelf.get_book_details(str(book_id or "").strip())
+        if details is None:
+            return self._error(HTTPStatus.NOT_FOUND, "book not found")
+        return self._send(HTTPStatus.OK, details)
+
+    def _library_status(self, body):
+        from pdfmanager import bookshelf
+
+        data = json.loads(body or b"{}")
+        book_id = str(data.get("id") or "").strip()
+        if not book_id:
+            raise UserError("no book id")
+        res = bookshelf.set_status(book_id, data.get("status") or "unread")
+        if res is None:
+            raise UserError("book not found")
+        return self._send(HTTPStatus.OK, {"ok": True, "progress": res})
 
     def _library_favorite(self, body):
         from pdfmanager import bookshelf
@@ -83,7 +113,7 @@ class LibraryRoutesMixin:
         return self._send(HTTPStatus.OK, raw, "image/jpeg", {"Cache-Control": "private, max-age=300"})
 
     def _library_open(self, body):
-        from pdfmanager import bookshelf
+        from pdfmanager import bookshelf, ebooks
 
         data = json.loads(body or b"{}")
         book_id = str(data.get("id") or "").strip()
@@ -97,6 +127,7 @@ class LibraryRoutesMixin:
             "id": key,
             "name": p.name,
             "path": str(p),
+            "is_ebook": ebooks.is_ebook(p),
             "progress": bookshelf.get_progress(p),
         })
 
@@ -123,6 +154,10 @@ class LibraryRoutesMixin:
             zoom=data.get("zoom", ""),
             rtl=bool(data.get("rtl", False)),
             spread=bool(data.get("spread", False)),
+            chapter=data.get("chapter"),
+            ebook_pos=data.get("ebook_pos"),
+            status=data.get("status"),
+            reading_seconds=float(data.get("reading_seconds") or 0),
         )
         return self._send(HTTPStatus.OK, {"ok": True, "progress": entry})
 

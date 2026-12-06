@@ -15,104 +15,197 @@ export const ReaderTts = (Base) => class extends Base {
     return this._ttsStatus || { preferred: "native", kokoro: false, voices: [] };
   }
 
+  _ensureTtsBar() {
+    if (this._ttsBar) return;
+    this._ttsState = {
+      playing: false,
+      ebookMode: false,
+      sentences: [],
+      idx: 0,
+      page: 1,
+      speed: Number(store.get("pdfm-tts-speed", 1.0)) || 1.0,
+      voice: String(store.get("pdfm-tts-voice", "af_heart") || "af_heart"),
+      autoTurn: store.get("pdfm-tts-autoturn", true) !== false,
+      useKokoro: false,
+      sleepMode: 0,
+      sleepEndsAt: 0,
+      sleepTimer: null,
+      audio: null,
+      audioUrl: null,
+    };
+    const playBtn = el("button", { type: "button", class: "rd-btn", onclick: () => {
+      if (this._ttsState.playing) this._stopReadAloud();
+      else if (this._ttsState.ebookMode && this.ebookStage && !this.ebookStage.hidden && this._ttsState.sentences.length) {
+        this._ttsState.playing = true;
+        playBtn.textContent = "Pause";
+        this._speakCurrent();
+      } else this._startReadAloud();
+    } }, "Play");
+    const prevBtn = el("button", { type: "button", class: "rd-btn", title: "Previous sentence", onclick: () => {
+      if (!this._ttsState.sentences.length) return;
+      this._ttsState.idx = Math.max(0, this._ttsState.idx - 1);
+      if (this._ttsState.playing) { this._stopSpeechOnly(); this._speakCurrent(); }
+      else this._syncTtsLabel();
+    } }, "‹");
+    const nextBtn = el("button", { type: "button", class: "rd-btn", title: "Next sentence", onclick: () => {
+      if (!this._ttsState.sentences.length) return;
+      this._ttsState.idx = Math.min(this._ttsState.sentences.length - 1, this._ttsState.idx + 1);
+      if (this._ttsState.playing) { this._stopSpeechOnly(); this._speakCurrent(); }
+      else this._syncTtsLabel();
+    } }, "›");
+    const speedSel = el("select", { class: "rd-tts-speed", "aria-label": "Reading speed" },
+      ...[0.75, 1.0, 1.25, 1.5, 1.75, 2.0].map((v) => el("option", { value: String(v) }, `${v}×`)),
+    );
+    speedSel.value = String(this._ttsState.speed);
+    speedSel.addEventListener("change", () => {
+      this._ttsState.speed = Number(speedSel.value) || 1.0;
+      store.set("pdfm-tts-speed", this._ttsState.speed);
+      if (this._ttsState.playing) { this._stopSpeechOnly(); this._speakCurrent(); }
+    });
+    const voiceSel = el("select", { class: "rd-tts-voice", "aria-label": "Neural voice", hidden: true });
+    voiceSel.addEventListener("change", () => {
+      this._ttsState.voice = voiceSel.value || "af_heart";
+      store.set("pdfm-tts-voice", this._ttsState.voice);
+      if (this._ttsState.playing) { this._stopSpeechOnly(); this._speakCurrent(); }
+    });
+    const sleepSel = el("select", { class: "rd-tts-sleep", "aria-label": "Sleep timer" },
+      el("option", { value: "0" }, "Sleep: Off"),
+      el("option", { value: "15" }, "Sleep: 15 min"),
+      el("option", { value: "30" }, "Sleep: 30 min"),
+      el("option", { value: "45" }, "Sleep: 45 min"),
+      el("option", { value: "-1" }, "Sleep: End of section"),
+    );
+    const sleepLeftEl = el("span", { class: "rd-tts-sleepleft", "aria-live": "off" }, "");
+    sleepSel.addEventListener("change", () => this._applyTtsSleep(Number(sleepSel.value) || 0));
+
+    const autoCb = el("input", { type: "checkbox", checked: this._ttsState.autoTurn });
+    autoCb.addEventListener("change", () => {
+      this._ttsState.autoTurn = !!autoCb.checked;
+      store.set("pdfm-tts-autoturn", this._ttsState.autoTurn);
+    });
+    const autoLbl = el("label", { class: "rd-tts-auto", title: "Automatically turn to the next page when finished" },
+      autoCb, "Auto-turn",
+    );
+    const statusEl = el("span", { class: "rd-tts-status" }, "Ready");
+    const captionEl = el("div", { class: "rd-tts-caption", "aria-live": "polite" });
+    const closeBtn = el("button", { type: "button", class: "rd-btn", onclick: () => {
+      this._clearTtsSleep();
+      this._stopReadAloud();
+      this._ttsBar.hidden = true;
+    } }, "×");
+    this._ttsUi = { playBtn, statusEl, voiceSel, sleepSel, sleepLeftEl, captionEl };
+    this._ttsBar = el("div", { class: "rd-tts-bar", role: "region", "aria-label": "Read aloud player" },
+      playBtn, prevBtn, nextBtn, speedSel, voiceSel, sleepSel, sleepLeftEl, autoLbl, statusEl, closeBtn, captionEl,
+    );
+    this._ttsBar.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        this._clearTtsSleep();
+        this._stopReadAloud();
+        this._ttsBar.hidden = true;
+      }
+    });
+    this.root.append(this._ttsBar);
+  }
+
+  _clearTtsSleep() {
+    if (!this._ttsState) return;
+    if (this._ttsState.sleepTimer) {
+      clearInterval(this._ttsState.sleepTimer);
+      this._ttsState.sleepTimer = null;
+    }
+    this._ttsState.sleepMode = 0;
+    this._ttsState.sleepEndsAt = 0;
+    if (this._ttsUi?.sleepSel) this._ttsUi.sleepSel.value = "0";
+    if (this._ttsUi?.sleepLeftEl) this._ttsUi.sleepLeftEl.textContent = "";
+  }
+
+  _applyTtsSleep(mode) {
+    if (!this._ttsState) return;
+    this._clearTtsSleep();
+    if (!mode) return;
+    this._ttsState.sleepMode = mode;
+    if (this._ttsUi?.sleepSel) this._ttsUi.sleepSel.value = String(mode);
+    if (mode === -1) {
+      if (this._ttsUi?.sleepLeftEl) this._ttsUi.sleepLeftEl.textContent = "1 sec.";
+      return;
+    }
+    this._ttsState.sleepEndsAt = Date.now() + mode * 60000;
+    const tick = () => {
+      if (!this._ttsState || !this._ttsState.sleepEndsAt) return;
+      const remSec = Math.max(0, Math.ceil((this._ttsState.sleepEndsAt - Date.now()) / 1000));
+      const mm = String(Math.floor(remSec / 60)).padStart(2, "0");
+      const ss = String(remSec % 60).padStart(2, "0");
+      if (this._ttsUi?.sleepLeftEl) this._ttsUi.sleepLeftEl.textContent = `${mm}:${ss}`;
+      if (remSec <= 0) {
+        this._clearTtsSleep();
+        this._stopReadAloud();
+        this.toast?.("Sleep timer paused playback.");
+      }
+    };
+    tick();
+    this._ttsState.sleepTimer = setInterval(tick, 1000);
+  }
+
+  _applyTtsStatus(st) {
+    if (!this._ttsState || !this._ttsUi) return;
+    this._ttsState.useKokoro = st.preferred === "kokoro";
+    this._ttsState.hasServerTts = Boolean(st.kokoro || st.os_native);
+    const rawVoices = Array.isArray(st.voices) ? st.voices : [];
+    const normVoices = rawVoices
+      .map((v) => (typeof v === "string"
+        ? { id: v, label: v }
+        : { id: String(v?.id || ""), label: String(v?.label || v?.id || "") }))
+      .filter((v) => v.id);
+    if (normVoices.length) {
+      this._ttsUi.voiceSel.replaceChildren(
+        ...normVoices.map((v) => el("option", { value: v.id }, v.label)),
+      );
+      if (normVoices.some((v) => v.id === this._ttsState.voice)) {
+        this._ttsUi.voiceSel.value = this._ttsState.voice;
+      } else {
+        this._ttsState.voice = normVoices[0].id;
+        this._ttsUi.voiceSel.value = normVoices[0].id;
+      }
+    }
+    this._ttsUi.voiceSel.hidden = !(this._ttsState.useKokoro && normVoices.length);
+  }
+
   toggleReadAloud() {
     if (!this.doc) return;
     if (this._ttsBar && !this._ttsBar.hidden) {
+      this._clearTtsSleep();
       this._stopReadAloud();
       this._ttsBar.hidden = true;
       return;
     }
-    if (!this._ttsBar) {
-      this._ttsState = {
-        playing: false,
-        sentences: [],
-        idx: 0,
-        page: 1,
-        speed: Number(store.get("pdfm-tts-speed", 1.0)) || 1.0,
-        voice: String(store.get("pdfm-tts-voice", "af_heart") || "af_heart"),
-        autoTurn: store.get("pdfm-tts-autoturn", true) !== false,
-        useKokoro: false,
-        audio: null,
-        audioUrl: null,
-      };
-      const playBtn = el("button", { type: "button", class: "rd-btn", onclick: () => {
-        if (this._ttsState.playing) this._stopReadAloud();
-        else this._startReadAloud();
-      } }, "Play");
-      const prevBtn = el("button", { type: "button", class: "rd-btn", title: "Previous sentence", onclick: () => {
-        if (!this._ttsState.sentences.length) return;
-        this._ttsState.idx = Math.max(0, this._ttsState.idx - 1);
-        if (this._ttsState.playing) { this._stopSpeechOnly(); this._speakCurrent(); }
-        else this._syncTtsLabel();
-      } }, "‹");
-      const nextBtn = el("button", { type: "button", class: "rd-btn", title: "Next sentence", onclick: () => {
-        if (!this._ttsState.sentences.length) return;
-        this._ttsState.idx = Math.min(this._ttsState.sentences.length - 1, this._ttsState.idx + 1);
-        if (this._ttsState.playing) { this._stopSpeechOnly(); this._speakCurrent(); }
-        else this._syncTtsLabel();
-      } }, "›");
-      const speedSel = el("select", { class: "rd-tts-speed", "aria-label": "Reading speed" },
-        ...[0.75, 1.0, 1.25, 1.5, 1.75, 2.0].map((v) => el("option", { value: String(v) }, `${v}×`)),
-      );
-      speedSel.value = String(this._ttsState.speed);
-      speedSel.addEventListener("change", () => {
-        this._ttsState.speed = Number(speedSel.value) || 1.0;
-        store.set("pdfm-tts-speed", this._ttsState.speed);
-        if (this._ttsState.playing) { this._stopSpeechOnly(); this._speakCurrent(); }
-      });
-      const voiceSel = el("select", { class: "rd-tts-voice", "aria-label": "Neural voice", hidden: true });
-      voiceSel.addEventListener("change", () => {
-        this._ttsState.voice = voiceSel.value || "af_heart";
-        store.set("pdfm-tts-voice", this._ttsState.voice);
-        if (this._ttsState.playing) { this._stopSpeechOnly(); this._speakCurrent(); }
-      });
-      const autoCb = el("input", { type: "checkbox", checked: this._ttsState.autoTurn });
-      autoCb.addEventListener("change", () => {
-        this._ttsState.autoTurn = !!autoCb.checked;
-        store.set("pdfm-tts-autoturn", this._ttsState.autoTurn);
-      });
-      const autoLbl = el("label", { class: "rd-tts-auto", title: "Automatically turn to the next page when finished" },
-        autoCb, "Auto-turn",
-      );
-      const statusEl = el("span", { class: "rd-tts-status" }, "Ready");
-      const captionEl = el("div", { class: "rd-tts-caption", "aria-live": "polite" });
-      const closeBtn = el("button", { type: "button", class: "rd-btn", onclick: () => {
-        this._stopReadAloud();
-        this._ttsBar.hidden = true;
-      } }, "×");
-      this._ttsUi = { playBtn, statusEl, voiceSel, captionEl };
-      this._ttsBar = el("div", { class: "rd-tts-bar", role: "region", "aria-label": "Read aloud player" },
-        playBtn, prevBtn, nextBtn, speedSel, voiceSel, autoLbl, statusEl, closeBtn, captionEl,
-      );
-      this._ttsBar.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          this._stopReadAloud();
-          this._ttsBar.hidden = true;
-        }
-      });
-      this.root.append(this._ttsBar);
-    }
+    this._ensureTtsBar();
+    this._ttsState.ebookMode = !!(this.ebookStage && !this.ebookStage.hidden && this._ebState?.active);
     this._ttsBar.hidden = false;
     this._loadTtsStatus().then((st) => {
-      if (!this._ttsState || !this._ttsUi) return;
-      this._ttsState.useKokoro = st.preferred === "kokoro";
-      const voices = Array.isArray(st.voices) ? st.voices : [];
-      if (this._ttsState.useKokoro && voices.length) {
-        this._ttsUi.voiceSel.replaceChildren(
-          ...voices.map((v) => el("option", { value: v }, v)),
-        );
-        if (voices.includes(this._ttsState.voice)) this._ttsUi.voiceSel.value = this._ttsState.voice;
-        else {
-          this._ttsState.voice = voices[0];
-          this._ttsUi.voiceSel.value = voices[0];
-        }
-        this._ttsUi.voiceSel.hidden = false;
-      } else {
-        this._ttsUi.voiceSel.hidden = true;
-      }
+      this._applyTtsStatus(st);
     }).finally(() => {
-      if (this._ttsBar && !this._ttsBar.hidden) this._startReadAloud();
+      if (this._ttsBar && !this._ttsBar.hidden) {
+        if (this._ttsState.ebookMode && typeof this._ebReadAloudFrom === "function") this._ebReadAloudFrom(0);
+        else this._startReadAloud();
+      }
+    });
+  }
+
+  speakEbookText(sentences, startIdx = 0) {
+    const clean = (sentences || []).map((s) => String(s || "").trim()).filter(Boolean);
+    if (!clean.length) return;
+    this._ensureTtsBar();
+    this._stopReadAloud();
+    this._ttsBar.hidden = false;
+    this._ttsState.ebookMode = true;
+    this._ttsState.sentences = clean;
+    this._ttsState.idx = Math.max(0, Math.min(clean.length - 1, Number(startIdx) || 0));
+    this._ttsState.page = (this._ebState?.chapterIdx || 0) + 1;
+    this._ttsState.playing = true;
+    if (this._ttsUi) this._ttsUi.playBtn.textContent = "Pause";
+    this._loadTtsStatus().then((st) => this._applyTtsStatus(st)).finally(() => {
+      if (this._ttsState?.playing) this._speakCurrent();
     });
   }
 
@@ -144,9 +237,10 @@ export const ReaderTts = (Base) => class extends Base {
     if (!this._ttsUi || !this._ttsState) return;
     const n = this._ttsState.sentences.length;
     const tag = this._ttsState.useKokoro ? "Neural · " : "";
+    const unit = this._ttsState.ebookMode ? "Ch." : "Page";
     this._ttsUi.statusEl.textContent = n
-      ? `${tag}Page ${this._ttsState.page} · ${this._ttsState.idx + 1}/${n}`
-      : `Page ${this._ttsState.page} · No text`;
+      ? `${tag}${unit} ${this._ttsState.page} · ${this._ttsState.idx + 1}/${n}`
+      : `${unit} ${this._ttsState.page} · No text`;
     if (this._ttsUi.captionEl) {
       const cur = n ? String(this._ttsState.sentences[this._ttsState.idx] || "").trim() : "";
       this._ttsUi.captionEl.textContent = cur;
@@ -157,6 +251,7 @@ export const ReaderTts = (Base) => class extends Base {
   async _startReadAloud() {
     if (!this.doc || !this._ttsState) return;
     const pageNum = this.currentPage || 1;
+    this._ttsState.ebookMode = false;
     this._ttsState.playing = true;
     this._ttsState.page = pageNum;
     if (this._ttsUi) {
@@ -205,6 +300,25 @@ export const ReaderTts = (Base) => class extends Base {
     if (!this._ttsState?.playing) return;
     const sents = this._ttsState.sentences;
     if (this._ttsState.idx >= sents.length) {
+      if (this._ttsState.sleepMode === -1) {
+        this._clearTtsSleep();
+        this._stopReadAloud();
+        this.toast?.("Sleep timer paused at end of section.");
+        return;
+      }
+      if (this._ttsState.ebookMode && this._ebState?.active) {
+        const totalCh = this._ebState.book?.chapters?.length || 1;
+        if (this._ttsState.autoTurn && this._ebState.chapterIdx + 1 < totalCh && typeof this._ebGoChapter === "function") {
+          Promise.resolve(this._ebGoChapter(this._ebState.chapterIdx + 1)).then(() => {
+            if (this._ttsState?.playing && typeof this._ebReadAloudFrom === "function") {
+              setTimeout(() => this._ebReadAloudFrom(0), 120);
+            }
+          });
+          return;
+        }
+        this._stopReadAloud();
+        return;
+      }
       const total = this.pdfViewer?.pagesCount || this.doc?.numPages || 1;
       if (this._ttsState.autoTurn && this._ttsState.page < total) {
         this.goToPage(this._ttsState.page + 1);
@@ -242,9 +356,11 @@ export const ReaderTts = (Base) => class extends Base {
         audio.play().catch(() => this._stopReadAloud());
       });
 
-    if (this._ttsState.useKokoro || !window.speechSynthesis) {
+    const canServer = this._ttsState.useKokoro || this._ttsState.hasServerTts;
+    const hasWebSpeech = typeof window.speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined";
+    if (this._ttsState.useKokoro || (!hasWebSpeech && canServer)) {
       speakViaServer().catch(() => {
-        if (window.speechSynthesis && this._ttsState?.playing) {
+        if (hasWebSpeech && this._ttsState?.playing) {
           this._ttsState.useKokoro = false;
           const utt = new SpeechSynthesisUtterance(text);
           utt.rate = this._ttsState.speed || 1.0;
@@ -255,12 +371,16 @@ export const ReaderTts = (Base) => class extends Base {
           this._stopReadAloud();
         }
       });
-    } else {
+    } else if (hasWebSpeech) {
       const utt = new SpeechSynthesisUtterance(text);
       utt.rate = this._ttsState.speed || 1.0;
       utt.onend = advance;
       utt.onerror = () => this._stopReadAloud();
       window.speechSynthesis.speak(utt);
+    } else {
+      this._stopReadAloud();
+      if (this._ttsUi?.statusEl) this._ttsUi.statusEl.textContent = "Speech engine unavailable";
+      this.toast?.("No offline speech engine installed on this system.");
     }
   }
 };

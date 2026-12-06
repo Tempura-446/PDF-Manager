@@ -28,7 +28,7 @@ from pathlib import Path
 _LOG = logging.getLogger("zpdf")
 
 NATIVE_PDF_EXTS = frozenset({".pdf"})
-EBOOK_COMIC_EXTS = frozenset({".cbz", ".cbr", ".epub", ".fb2"})
+EBOOK_COMIC_EXTS = frozenset({".cbz", ".cbr", ".epub", ".fb2", ".fb2.zip", ".mobi", ".prc", ".azw", ".azw3"})
 OFFICE_EXTS = frozenset({
     ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt",
     ".odt", ".ods", ".odp", ".rtf",
@@ -78,12 +78,20 @@ def cache_stats() -> dict:
         }
 
 
+def file_ext(path) -> str:
+    """Return normalized extension handling compound ``.fb2.zip`` archives."""
+    name = Path(path).name.lower()
+    if name.endswith(".fb2.zip"):
+        return ".fb2.zip"
+    return Path(name).suffix.lower()
+
+
 def is_convertible(path) -> bool:
-    return Path(path).suffix.lower() in CONVERTIBLE_EXTS
+    return file_ext(path) in CONVERTIBLE_EXTS
 
 
 def is_supported(path) -> bool:
-    return Path(path).suffix.lower() in ALL_OPEN_EXTS
+    return file_ext(path) in ALL_OPEN_EXTS
 
 
 # ---- Pure-Python lightweight PDF renderers (zero LibreOffice/Chromium required) ----
@@ -178,35 +186,10 @@ def _safe_xml_root(data: bytes) -> ET.Element:
 
 
 def fb2_to_pdf(src: Path, output_pdf: Path) -> None:
-    """Convert a FictionBook (.fb2) XML e-book into a searchable PDF."""
-    root = _safe_xml_root(Path(src).read_bytes())
+    """Convert a FictionBook (.fb2 / .fb2.zip) XML e-book into a searchable PDF."""
+    from pdfmanager import ebooks
 
-    def _local(tag: str) -> str:
-        return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
-
-    title = Path(src).stem
-    blocks: list[tuple[str, str]] = []
-    for elem in root.iter():
-        t = _local(elem.tag)
-        if t == "book-title" and elem.text and elem.text.strip():
-            title = elem.text.strip()
-            break
-
-    for body in root.iter():
-        if _local(body.tag) != "body":
-            continue
-        for elem in body.iter():
-            t = _local(elem.tag)
-            if t in ("title", "subtitle"):
-                txt = " ".join("".join(elem.itertext()).split())
-                if txt:
-                    blocks.append(("h2", txt))
-            elif t == "p":
-                txt = " ".join("".join(elem.itertext()).split())
-                if txt:
-                    blocks.append(("body", txt))
-
-    _render_paragraphs_pdf(output_pdf, title, blocks)
+    ebooks.fb2_to_pdf(src, output_pdf)
 
 
 def eml_to_pdf(src: Path, output_pdf: Path) -> None:
@@ -420,7 +403,7 @@ def to_pdf(src_path, output_pdf) -> Path:
     """Convert any supported non-PDF file into ``output_pdf``."""
     src = Path(src_path)
     out = Path(output_pdf)
-    ext = src.suffix.lower()
+    ext = file_ext(src)
 
     if ext == ".pdf":
         out.write_bytes(src.read_bytes())
@@ -440,8 +423,13 @@ def to_pdf(src_path, output_pdf) -> Path:
 
         cbz.cbr_to_pdf(src, out)
         return out
-    if ext == ".fb2":
+    if ext in (".fb2", ".fb2.zip"):
         fb2_to_pdf(src, out)
+        return out
+    if ext in (".mobi", ".prc", ".azw", ".azw3"):
+        from pdfmanager import ebooks
+
+        ebooks.mobi_to_pdf(src, out)
         return out
     if ext == ".eml":
         eml_to_pdf(src, out)
@@ -518,8 +506,22 @@ def to_pdf_bytes_cached(path) -> bytes | Exception:
 
 def extract_text_pages(path) -> list[tuple[int, str]]:
     """Extract ``[(page_num, text), ...]`` for Bookshelf FTS5 search & RAG indexing."""
+    from pdfmanager import ebooks
+
     p = Path(path)
-    ext = p.suffix.lower()
+    ext = file_ext(p)
+    if ext in ebooks.EBOOK_EXTS:
+        try:
+            book = ebooks.parse_ebook(p, load_assets=False, parse_chapters=True)
+            pages_out: list[tuple[int, str]] = []
+            for idx, ch in enumerate(book.get("chapters") or (), 1):
+                txt = " ".join(b.get("text") or "" for b in (ch.get("blocks") or ()) if b.get("text")).strip()
+                if txt:
+                    pages_out.append((idx, txt))
+            return pages_out
+        except Exception as exc:  # noqa: BLE001
+            _LOG.debug("universal.extract_text_pages ebook %s: %s", p, exc)
+            return []
     if ext in TEXT_DATA_EXTS:
         raw = p.read_text(encoding="utf-8", errors="replace")
         # Split long text files into ~3500-char virtual pages for clean FTS5 snippets
@@ -539,7 +541,7 @@ def extract_text_pages(path) -> list[tuple[int, str]]:
             parts.append(str(msg.get_content() or ""))
         txt = "\n".join(x for x in parts if x).strip()
         return [(1, txt)] if txt else []
-    # For Office, FB2, CAD, etc., convert & read via PDFium
+    # For Office, CAD, etc., convert & read via PDFium
     pdf_bytes = to_pdf_bytes_cached(p)
     if isinstance(pdf_bytes, Exception):
         return []

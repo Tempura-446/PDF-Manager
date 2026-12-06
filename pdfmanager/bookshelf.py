@@ -16,7 +16,7 @@ import threading
 import zipfile
 from pathlib import Path
 
-from pdfmanager import appdata, cbz, core, universal
+from pdfmanager import appdata, cbz, core, ebooks, universal
 
 BOOK_EXTS = universal.BOOKSHELF_EXTS
 _LOG = logging.getLogger("zpdf")
@@ -24,6 +24,9 @@ _CACHE_LOCK = threading.Lock()
 _SCAN_KEY = None
 _SCAN_ITEMS = []
 _ID_INDEX = {}
+_MAX_SCAN_DEPTH = 4
+_EBOOK_FORMATS = frozenset({"EPUB", "FB2", "FB2.ZIP", "MOBI", "PRC", "AZW", "AZW3"})
+_COMIC_FORMATS = frozenset({"CBZ", "CBR"})
 
 
 def _invalidate_cache():
@@ -42,6 +45,10 @@ def _config_path():
     return appdata.data_dir() / "bookshelf.json"
 
 
+def _bookmeta_cache_path():
+    return appdata.data_dir() / "bookshelf-bookmeta.json"
+
+
 def _thumbs_dir():
     d = appdata.data_dir() / "thumbs"
     d.mkdir(parents=True, exist_ok=True)
@@ -53,6 +60,7 @@ def _book_id(path):
 
 
 _FOLDERS_LOCK = threading.Lock()
+_BOOKMETA_LOCK = threading.Lock()
 
 
 def _atomic_write_json(path, data):
@@ -60,7 +68,7 @@ def _atomic_write_json(path, data):
     import tempfile
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(data, indent=2)
+    payload = json.dumps(data, indent=2, ensure_ascii=False)
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -139,11 +147,79 @@ def remove_folder(folder_path):
 def _folders_fingerprint(folders):
     stamps = []
     for folder in folders:
+        root = Path(folder)
+        if not root.is_dir():
+            stamps.append((folder, 0))
+            continue
         try:
-            stamps.append((folder, Path(folder).stat().st_mtime_ns))
+            root_resolved = root.resolve()
+            visited = set()
+            stack = [(root, 0)]
+            while stack:
+                cur, depth = stack.pop()
+                try:
+                    st = cur.stat()
+                except OSError:
+                    continue
+                ident = (getattr(st, "st_dev", 0), getattr(st, "st_ino", 0))
+                if ident in visited:
+                    continue
+                visited.add(ident)
+                stamps.append((str(cur), st.st_mtime_ns))
+                if depth < _MAX_SCAN_DEPTH:
+                    try:
+                        with os.scandir(cur) as it:
+                            for e in it:
+                                if e.name.startswith(".") or not e.is_dir(follow_symlinks=True):
+                                    continue
+                                if Path(e.path).resolve().is_relative_to(root_resolved):
+                                    stack.append((Path(e.path), depth + 1))
+                    except OSError:
+                        pass
         except OSError:
             stamps.append((folder, 0))
-    return (str(_config_path()), tuple(stamps))
+    return (str(_config_path()), tuple(sorted(stamps)))
+
+
+def _load_bookmeta_cache():
+    p = _bookmeta_cache_path()
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_bookmeta_cache(data):
+    try:
+        if len(data) > 2500:
+            data = dict(list(data.items())[-2500:])
+        _atomic_write_json(_bookmeta_cache_path(), data)
+    except OSError as exc:
+        _LOG.debug("bookshelf._save_bookmeta_cache: %s", exc)
+
+
+def _cached_book_metadata(resolved_path: Path, ext_lower: str, mtime_ns: int, size_bytes: int, cache: dict) -> tuple[dict, bool]:
+    key = str(resolved_path)
+    hit = cache.get(key)
+    if isinstance(hit, dict) and hit.get("mtime_ns") == mtime_ns and hit.get("size_bytes") == size_bytes:
+        m = hit.get("meta")
+        if isinstance(m, dict):
+            return m, False
+
+    meta = {}
+    if ext_lower in ebooks.EBOOK_EXTS or ext_lower in (".cbz", ".pdf"):
+        try:
+            meta = ebooks.read_metadata(resolved_path)
+        except Exception as exc:
+            _LOG.debug("bookshelf._cached_book_metadata %s: %s", resolved_path, exc)
+            meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    cache[key] = {"mtime_ns": mtime_ns, "size_bytes": size_bytes, "meta": meta}
+    return meta, True
 
 
 def _all_items_cached(folders):
@@ -156,55 +232,109 @@ def _all_items_cached(folders):
     items = []
     seen = set()
     id_map = {}
-    for folder in folders:
-        root = Path(folder)
-        if not root.is_dir():
-            continue
-        try:
-            root_resolved = root.resolve()
-            with os.scandir(root) as it:
-                entries = [
-                    e for e in it
-                    if not e.name.startswith(".") and os.path.splitext(e.name)[1].lower() in BOOK_EXTS
-                ]
-        except OSError:
-            continue
-        entries.sort(key=lambda e: _natural_key(e.name))
-        for entry in entries:
+
+    with _BOOKMETA_LOCK:
+        bookmeta_cache = _load_bookmeta_cache()
+        cache_dirty = False
+
+        for folder in folders:
+            root = Path(folder)
+            if not root.is_dir():
+                continue
             try:
-                if not entry.is_file(follow_symlinks=True):
+                root_resolved = root.resolve()
+            except OSError:
+                continue
+
+            visited_dirs = set()
+            dir_stack = [(root, 0)]
+            candidates = []  # (rel_posix, resolved_path, size_bytes, mtime, mtime_ns, ext_lower)
+            while dir_stack:
+                cur_dir, depth = dir_stack.pop()
+                try:
+                    st_dir = cur_dir.stat()
+                except OSError:
                     continue
-                resolved_path = Path(entry.path).resolve()
-            except OSError:
-                continue
-            if not resolved_path.is_relative_to(root_resolved):
-                continue
-            resolved = str(resolved_path)
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            try:
-                st = entry.stat(follow_symlinks=True)
-                size_bytes = int(st.st_size)
-                mtime_ns = int(st.st_mtime_ns)
-                mtime = int(st.st_mtime)
-            except OSError:
-                continue
-            name = entry.name
-            stem, ext = os.path.splitext(name)
-            bid = _book_id(resolved)
-            id_map[bid] = resolved_path
-            items.append({
-                "id": bid,
-                "path": resolved,
-                "name": name,
-                "stem": stem,
-                "ext": ext.lstrip(".").upper(),
-                "folder": root.name or str(root),
-                "size_bytes": size_bytes,
-                "mtime": mtime,
-                "mtime_ns": mtime_ns,
-            })
+                ident = (getattr(st_dir, "st_dev", 0), getattr(st_dir, "st_ino", 0))
+                if ident in visited_dirs:
+                    continue
+                visited_dirs.add(ident)
+                try:
+                    with os.scandir(cur_dir) as it:
+                        for entry in it:
+                            if entry.name.startswith("."):
+                                continue
+                            try:
+                                if entry.is_dir(follow_symlinks=True):
+                                    if depth < _MAX_SCAN_DEPTH and Path(entry.path).resolve().is_relative_to(root_resolved):
+                                        dir_stack.append((Path(entry.path), depth + 1))
+                                    continue
+                                if not entry.is_file(follow_symlinks=True):
+                                    continue
+                                ext_lower = universal.file_ext(entry.name)
+                                if ext_lower not in BOOK_EXTS:
+                                    continue
+                                resolved_path = Path(entry.path).resolve()
+                            except OSError:
+                                continue
+                            if not resolved_path.is_relative_to(root_resolved):
+                                continue
+                            resolved = str(resolved_path)
+                            if resolved in seen:
+                                continue
+                            seen.add(resolved)
+                            try:
+                                st = entry.stat(follow_symlinks=True)
+                                size_bytes = int(st.st_size)
+                                mtime_ns = int(st.st_mtime_ns)
+                                mtime = int(st.st_mtime)
+                            except OSError:
+                                continue
+                            rel_path = resolved_path.relative_to(root_resolved).as_posix()
+                            candidates.append((rel_path, resolved_path, size_bytes, mtime, mtime_ns, ext_lower))
+                except OSError:
+                    continue
+
+            candidates.sort(key=lambda c: _natural_key(c[0]))
+            for rel_path, resolved_path, size_bytes, mtime, mtime_ns, ext_lower in candidates:
+                resolved = str(resolved_path)
+                name = resolved_path.name
+                stem = ebooks.book_stem(name)
+                bid = _book_id(resolved)
+                id_map[bid] = resolved_path
+                subfolder = str(resolved_path.parent.relative_to(root_resolved).as_posix())
+                if subfolder == ".":
+                    subfolder = ""
+
+                bmeta, dirty = _cached_book_metadata(resolved_path, ext_lower, mtime_ns, size_bytes, bookmeta_cache)
+                if dirty:
+                    cache_dirty = True
+
+                items.append({
+                    "id": bid,
+                    "path": resolved,
+                    "name": name,
+                    "stem": stem,
+                    "ext": ext_lower.lstrip(".").upper(),
+                    "folder": root.name or str(root),
+                    "subfolder": subfolder,
+                    "size_bytes": size_bytes,
+                    "mtime": mtime,
+                    "mtime_ns": mtime_ns,
+                    "title": bmeta.get("title") or stem,
+                    "author": bmeta.get("author") or "",
+                    "authors": list(bmeta.get("authors") or ()),
+                    "series": bmeta.get("series") or "",
+                    "series_index": bmeta.get("series_index") or "",
+                    "description": bmeta.get("description") or "",
+                    "language": bmeta.get("language") or "",
+                    "subjects": list(bmeta.get("subjects") or ()),
+                    "word_count": int(bmeta.get("word_count") or 0),
+                    "est_read_min": int(bmeta.get("est_read_min") or 0),
+                })
+
+        if cache_dirty:
+            _save_bookmeta_cache(bookmeta_cache)
 
     with _CACHE_LOCK:
         _SCAN_KEY = fp
@@ -213,9 +343,36 @@ def _all_items_cached(folders):
     return items
 
 
-def scan_library(query="", *, tag="", favorite_only=False, max_items=400):
-    """Scan all configured Bookshelf folders and return natural-sorted book items
-    enriched with per-book reading progress, favorites, tags, and a Continue Reading list."""
+def _book_status(prog: dict | None) -> str:
+    if not prog:
+        return "unread"
+    explicit = str(prog.get("status") or "").lower()
+    if explicit in ("unread", "reading", "finished"):
+        return explicit
+    pct = int(prog.get("percent") or 0)
+    if pct >= 98:
+        return "finished"
+    if pct > 0 or int(prog.get("page") or 0) > 1 or int(prog.get("chapter") or 0) > 0:
+        return "reading"
+    return "unread"
+
+
+def _matches_fmt(ext_upper: str, fmt_filter: str) -> bool:
+    f = str(fmt_filter or "").strip().lower()
+    if not f or f == "all":
+        return True
+    if f in ("ebook", "ebooks"):
+        return ext_upper in _EBOOK_FORMATS
+    if f in ("comic", "comics", "manga"):
+        return ext_upper in _COMIC_FORMATS
+    if f == "pdf":
+        return ext_upper == "PDF"
+    return ext_upper.lower() == f.lstrip(".")
+
+
+def scan_library(query="", *, tag="", favorite_only=False, fmt="", status="", sort="natural", max_items=400):
+    """Scan all configured Bookshelf folders and return sorted book items
+    enriched with rich metadata, reading progress, favorites, tags, and filters."""
     folders = list_folders()
     all_items = _all_items_cached(folders)
     prog_map = _load_progress()
@@ -224,7 +381,15 @@ def scan_library(query="", *, tag="", favorite_only=False, max_items=400):
 
     tag_counts = {}
     favorites_count = 0
+    format_counts = {"all": len(all_items), "ebook": 0, "comic": 0, "pdf": 0}
     for it in all_items:
+        ext_u = it["ext"]
+        if ext_u in _EBOOK_FORMATS:
+            format_counts["ebook"] += 1
+        elif ext_u in _COMIC_FORMATS:
+            format_counts["comic"] += 1
+        elif ext_u == "PDF":
+            format_counts["pdf"] += 1
         m = meta_map.get(it["path"]) or {}
         if m.get("favorite"):
             favorites_count += 1
@@ -233,27 +398,54 @@ def scan_library(query="", *, tag="", favorite_only=False, max_items=400):
 
     q = str(query or "").strip().lower()
     want_tag = str(tag or "").strip().lower()
+    want_status = str(status or "").strip().lower()
     filtered = []
-    for it in all_items:
+    for idx_orig, it in enumerate(all_items):
         m = meta_map.get(it["path"]) or {}
         fav = bool(m.get("favorite"))
         tags = list(m.get("tags") or ())
+        p = prog_map.get(it["path"])
+        st_val = _book_status(p)
         if favorite_only and not fav:
             continue
         if want_tag and not any(t.lower() == want_tag for t in tags):
             continue
+        if fmt and not _matches_fmt(it["ext"], fmt):
+            continue
+        if want_status and want_status != "all" and st_val != want_status:
+            continue
         if q:
-            in_tags = any(q in t.lower() for t in tags)
-            if q not in it["name"].lower() and q not in it["folder"].lower() and not in_tags:
+            hay = (
+                it["name"].lower(),
+                it.get("title", "").lower(),
+                it.get("author", "").lower(),
+                it.get("series", "").lower(),
+                it["folder"].lower(),
+                it.get("subfolder", "").lower(),
+                *(t.lower() for t in tags),
+            )
+            if not any(q in h for h in hay):
                 continue
-        filtered.append((it, fav, tags))
+        filtered.append((idx_orig, it, fav, tags, p, st_val))
+
+    sort_key = str(sort or "natural").strip().lower()
+    if sort_key == "title":
+        filtered.sort(key=lambda row: _natural_key(row[1].get("title") or row[1]["stem"]))
+    elif sort_key == "author":
+        filtered.sort(key=lambda row: (0 if row[1].get("author") else 1, _natural_key(row[1].get("author") or row[1].get("title") or row[1]["stem"])))
+    elif sort_key == "recent":
+        filtered.sort(key=lambda row: (float((row[4] or {}).get("updated_at") or 0), row[1]["mtime"]), reverse=True)
+    elif sort_key == "progress":
+        filtered.sort(key=lambda row: (int((row[4] or {}).get("percent") or 0), float((row[4] or {}).get("updated_at") or 0)), reverse=True)
+    elif sort_key == "size":
+        filtered.sort(key=lambda row: row[1]["size_bytes"], reverse=True)
 
     enriched = []
-    for it, fav, tags in filtered[:max_items]:
+    for _, it, fav, tags, p, st_val in filtered[:max_items]:
         copy = dict(it)
         copy["favorite"] = fav
         copy["tags"] = tags
-        p = prog_map.get(it["path"])
+        copy["status"] = st_val
         if p:
             copy["progress"] = dict(p)
         enriched.append(copy)
@@ -266,6 +458,7 @@ def scan_library(query="", *, tag="", favorite_only=False, max_items=400):
         "folders": folders,
         "items": enriched,
         "total_items": len(filtered),
+        "format_counts": format_counts,
         "recent": list_recent_progress(limit=8, _prog_map=prog_map),
         "all_tags": all_tags,
         "favorites_count": favorites_count,
@@ -293,10 +486,10 @@ def find_by_id(book_id):
 
 
 def _render_cover_pil(path, max_w=240):
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     p = Path(path)
-    ext = p.suffix.lower()
+    ext = universal.file_ext(p)
     if ext == ".pdf":
         import pypdfium2 as pdfium
 
@@ -317,8 +510,6 @@ def _render_cover_pil(path, max_w=240):
             finally:
                 doc.close()
     elif ext in (".cbz", ".cbr") and zipfile.is_zipfile(p):
-        from PIL import ImageOps
-
         with zipfile.ZipFile(p, "r") as zf:
             imgs = [
                 inf for inf in zf.infolist()
@@ -333,24 +524,13 @@ def _render_cover_pil(path, max_w=240):
             imgs.sort(key=lambda inf: _natural_key(inf.filename))
             with Image.open(io.BytesIO(zf.read(imgs[0]))) as im:
                 pil = ImageOps.exif_transpose(im).convert("RGB")
-    elif ext == ".epub" and zipfile.is_zipfile(p):
-        from PIL import ImageOps
-
-        with zipfile.ZipFile(p, "r") as zf:
-            imgs = [
-                inf for inf in zf.infolist()
-                if not inf.is_dir()
-                and inf.file_size <= 32 * 1024 * 1024
-                and not Path(inf.filename).name.startswith(".")
-                and "__MACOSX" not in inf.filename.split("/")
-                and Path(inf.filename).suffix.lower() in cbz.IMAGE_EXTS
-            ]
-            if not imgs:
-                return None
-            # Prefer a file with "cover" in its name, otherwise first image
-            imgs.sort(key=lambda inf: (0 if "cover" in inf.filename.lower() else 1, _natural_key(inf.filename)))
-            with Image.open(io.BytesIO(zf.read(imgs[0]))) as im:
+    elif ext in ebooks.EBOOK_EXTS:
+        cov = ebooks.extract_cover_bytes(p)
+        if cov:
+            with Image.open(io.BytesIO(cov[0])) as im:
                 pil = ImageOps.exif_transpose(im).convert("RGB")
+        else:
+            return None
     elif ext in universal.CONVERTIBLE_EXTS:
         pdf_bytes = universal.to_pdf_bytes_cached(p)
         if isinstance(pdf_bytes, Exception):
@@ -386,7 +566,7 @@ def _render_cover_pil(path, max_w=240):
 
 
 def cover_thumbnail(path, max_w=240):
-    """Return cached JPEG bytes for a book's cover thumbnail, or a clean placeholder JPEG."""
+    """Return cached JPEG bytes for a book's cover thumbnail, or a rich typographic cover JPEG."""
     import os
     from PIL import Image, ImageDraw
 
@@ -412,11 +592,41 @@ def cover_thumbnail(path, max_w=240):
         _LOG.debug("bookshelf.cover_thumbnail %s: %s", p, exc)
 
     if pil is None:
-        pil = Image.new("RGB", (max_w, int(max_w * 1.38)), (34, 38, 48))
+        h = int(max_w * 1.38)
+        pil = Image.new("RGB", (max_w, h), (30, 39, 54))
         draw = ImageDraw.Draw(pil)
-        draw.rectangle((14, 14, max_w - 14, int(max_w * 1.38) - 14), outline=(90, 105, 130), width=2)
-        draw.text((24, 36), p.suffix.lstrip(".").upper() or "BOOK", fill=(210, 220, 235))
-        draw.text((24, 64), p.stem[:22], fill=(160, 175, 195))
+        draw.rectangle((12, 12, max_w - 12, h - 12), outline=(92, 114, 148), width=2)
+        draw.rectangle((12, 12, 24, h - 12), fill=(52, 68, 94))
+        ext_lbl = universal.file_ext(p).lstrip(".").upper() or "BOOK"
+        draw.text((34, 34), ext_lbl, fill=(147, 197, 253))
+        btitle = ebooks.book_stem(p)
+        bauthor = ""
+        try:
+            bmeta = ebooks.read_metadata(p)
+            btitle = bmeta.get("title") or btitle
+            bauthor = bmeta.get("author") or ""
+        except Exception as exc:  # noqa: BLE001
+            _LOG.debug("bookshelf.cover_thumbnail metadata %s: %s", p, exc)
+        # Wrap title neatly across lines inside cover
+        words = btitle.split()
+        lines, cur_ln = [], ""
+        for w_tok in words:
+            cand = (cur_ln + " " + w_tok).strip()
+            if len(cand) > 18 and cur_ln:
+                lines.append(cur_ln)
+                cur_ln = w_tok
+            else:
+                cur_ln = cand
+            if len(lines) >= 4:
+                break
+        if cur_ln and len(lines) < 5:
+            lines.append(cur_ln)
+        y_pos = 78
+        for ln in lines:
+            draw.text((34, y_pos), ln[:22], fill=(241, 245, 249))
+            y_pos += 20
+        if bauthor:
+            draw.text((34, h - 46), bauthor[:22], fill=(176, 190, 210))
 
     buf = io.BytesIO()
     pil.save(buf, format="JPEG", quality=82, optimize=True)
@@ -439,7 +649,7 @@ def sibling_chapters(path):
     siblings = sorted(
         (
             e for e in parent.iterdir()
-            if e.is_file() and not e.name.startswith(".") and e.suffix.lower() in BOOK_EXTS
+            if e.is_file() and not e.name.startswith(".") and universal.file_ext(e.name) in BOOK_EXTS
         ),
         key=lambda e: _natural_key(e.name),
     )
@@ -489,8 +699,9 @@ def _write_progress(data):
     os.replace(part, p)
 
 
-def save_progress(path, *, page=1, total=0, zoom="", rtl=False, spread=False):
-    """Persist per-book reading position and view preferences."""
+def save_progress(path, *, page=1, total=0, zoom="", rtl=False, spread=False,
+                  chapter=None, ebook_pos=None, status=None, reading_seconds=0):
+    """Persist per-book reading position, view preferences, and reading status."""
     import time
 
     resolved = str(Path(path).resolve())
@@ -501,17 +712,37 @@ def save_progress(path, *, page=1, total=0, zoom="", rtl=False, spread=False):
         percent = min(100, max(0, round((page_n / total_n) * 100)))
     else:
         percent = 0
-    entry = {
-        "page": page_n,
-        "total": total_n,
-        "percent": percent,
-        "zoom": str(zoom or "")[:32],
-        "rtl": bool(rtl),
-        "spread": bool(spread),
-        "updated_at": round(time.time(), 2),
-    }
     with _PROGRESS_LOCK:
         data = _load_progress()
+        prev = data.get(resolved) if isinstance(data.get(resolved), dict) else {}
+        prev_secs = float(prev.get("reading_seconds") or 0)
+        new_secs = round(prev_secs + max(0.0, float(reading_seconds or 0)), 1)
+        resolved_status = str(status or "").strip().lower()
+        if resolved_status not in ("unread", "reading", "finished"):
+            resolved_status = "finished" if percent >= 98 else ("reading" if (percent > 0 or page_n > 1 or chapter) else "unread")
+        entry = {
+            "page": page_n,
+            "total": total_n,
+            "percent": percent,
+            "zoom": str(zoom or "")[:32],
+            "rtl": bool(rtl),
+            "spread": bool(spread),
+            "status": resolved_status,
+            "reading_seconds": new_secs,
+            "updated_at": round(time.time(), 2),
+        }
+        if chapter is not None:
+            entry["chapter"] = max(0, int(chapter))
+        elif "chapter" in prev:
+            entry["chapter"] = prev["chapter"]
+        if isinstance(ebook_pos, dict):
+            entry["ebook_pos"] = {
+                "chapter": max(0, int(ebook_pos.get("chapter") or 0)),
+                "ratio": max(0.0, min(1.0, float(ebook_pos.get("ratio") or 0.0))),
+            }
+        elif "ebook_pos" in prev:
+            entry["ebook_pos"] = prev["ebook_pos"]
+
         data[resolved] = entry
         if len(data) > _MAX_PROGRESS_ENTRIES:
             ordered = sorted(
@@ -527,6 +758,46 @@ def save_progress(path, *, page=1, total=0, zoom="", rtl=False, spread=False):
     return entry
 
 
+def set_status(book_id_or_path, status):
+    """Explicitly mark a book as unread, reading, or finished."""
+    import time
+
+    st_val = str(status or "").strip().lower()
+    if st_val not in ("unread", "reading", "finished"):
+        raise core.PdfManagerError("status must be unread, reading, or finished")
+    p = Path(book_id_or_path) if Path(str(book_id_or_path)).exists() else find_by_id(book_id_or_path)
+    if p is None or not p.is_file():
+        return None
+    resolved = str(p.resolve())
+    with _PROGRESS_LOCK:
+        data = _load_progress()
+        prev = dict(data.get(resolved) or {})
+        total_n = max(0, int(prev.get("total") or 0))
+        page_n = max(1, int(prev.get("page") or 1))
+        if st_val == "finished":
+            pct = 100
+            if total_n > 0:
+                page_n = total_n
+        elif st_val == "unread":
+            pct = 0
+            page_n = 1
+        else:
+            pct = max(1, min(97, int(prev.get("percent") or 1)))
+        prev.update({
+            "page": page_n,
+            "total": total_n,
+            "percent": pct,
+            "status": st_val,
+            "updated_at": round(time.time(), 2),
+        })
+        data[resolved] = prev
+        try:
+            _write_progress(data)
+        except OSError as exc:
+            _LOG.debug("bookshelf.set_status: %s", exc)
+    return prev
+
+
 def get_progress(path):
     """Return saved reading progress dict for ``path``, or None."""
     if not path:
@@ -535,6 +806,49 @@ def get_progress(path):
     with _PROGRESS_LOCK:
         entry = _load_progress().get(resolved)
     return dict(entry) if isinstance(entry, dict) else None
+
+
+def get_book_details(book_id):
+    """Return full enriched metadata, TOC preview, reading status, and tags for a book."""
+    p = find_by_id(book_id)
+    if p is None or not p.is_file():
+        return None
+    resolved = str(p.resolve())
+    ext_lower = universal.file_ext(p)
+    st = p.stat()
+
+    meta = ebooks.read_metadata(p)
+    toc_preview = []
+    if ext_lower in ebooks.EBOOK_EXTS:
+        try:
+            doc = ebooks.parse_ebook(p, load_assets=False, parse_chapters=True)
+            meta = doc["metadata"]
+            toc_preview = doc.get("toc") or []
+            with _BOOKMETA_LOCK:
+                cache = _load_bookmeta_cache()
+                cache[resolved] = {"mtime_ns": int(st.st_mtime_ns), "size_bytes": int(st.st_size), "meta": meta}
+                _save_bookmeta_cache(cache)
+        except Exception as exc:
+            _LOG.debug("bookshelf.get_book_details %s: %s", p, exc)
+
+    prog = get_progress(p)
+    with _META_LOCK:
+        umeta = (_load_meta().get(resolved) or {})
+    return {
+        "id": _book_id(resolved),
+        "path": resolved,
+        "name": p.name,
+        "stem": ebooks.book_stem(p.name),
+        "ext": ext_lower.lstrip(".").upper(),
+        "is_ebook": ext_lower in ebooks.EBOOK_EXTS,
+        "size_bytes": int(st.st_size),
+        "metadata": meta,
+        "toc": toc_preview[:40],
+        "favorite": bool(umeta.get("favorite")),
+        "tags": list(umeta.get("tags") or ()),
+        "progress": prog,
+        "status": _book_status(prog),
+    }
 
 
 def clear_progress(book_id_or_path):
@@ -588,14 +902,15 @@ def list_recent_progress(limit=12, *, _prog_map=None):
         if not isinstance(prog, dict):
             continue
         p = Path(raw_path)
-        if not p.is_file() or p.suffix.lower() not in BOOK_EXTS:
+        ext_lower = universal.file_ext(p)
+        if not p.is_file() or ext_lower not in BOOK_EXTS:
             continue
         out.append({
             "id": _book_id(raw_path),
             "path": raw_path,
             "name": p.name,
-            "stem": p.stem,
-            "ext": p.suffix.lstrip(".").upper(),
+            "stem": ebooks.book_stem(p.name),
+            "ext": ext_lower.lstrip(".").upper(),
             "folder": p.parent.name or str(p.parent),
             "progress": dict(prog),
         })
@@ -654,43 +969,22 @@ def _search_pdf(path, query_lower, max_hits=3):
 
 
 def _search_epub(path, query_lower, max_hits=3):
-    from pdfmanager import epub
-
     hits = []
-    if not zipfile.is_zipfile(path):
-        return hits
     try:
-        with zipfile.ZipFile(path, "r") as zf:
-            members = sorted(
-                (
-                    inf for inf in zf.infolist()
-                    if not inf.is_dir()
-                    and inf.file_size <= 8 * 1024 * 1024
-                    and Path(inf.filename).suffix.lower() in (".xhtml", ".html", ".htm")
-                ),
-                key=lambda inf: _natural_sort_key_epub(inf.filename),
-            )
-            for chap_idx, inf in enumerate(members, 1):
-                try:
-                    raw = zf.read(inf).decode("utf-8", errors="ignore")
-                    parser = epub._ChapterParser()
-                    parser.feed(raw)
-                    parser.close()
-                    txt = " ".join(t for tag, t in parser.blocks if tag != "img" and t)
-                except Exception as exc:  # noqa: BLE001
-                    _LOG.debug("bookshelf._search_epub %s %s: %s", path, inf.filename, exc)
-                    continue
-                pos = txt.lower().find(query_lower)
-                if pos >= 0:
-                    before, match, after = _make_snippet(txt, pos, len(query_lower))
-                    hits.append({
-                        "page": chap_idx,
-                        "before": before,
-                        "match": match,
-                        "after": after,
-                    })
-                    if len(hits) >= max_hits:
-                        break
+        book = ebooks.parse_epub(path, load_assets=False, parse_chapters=True)
+        for chap_idx, ch in enumerate(book.get("chapters") or (), 1):
+            txt = " ".join((b.get("text") or "") for b in (ch.get("blocks") or ()) if b.get("text"))
+            pos = txt.lower().find(query_lower)
+            if pos >= 0:
+                before, match, after = _make_snippet(txt, pos, len(query_lower))
+                hits.append({
+                    "page": chap_idx,
+                    "before": before,
+                    "match": match,
+                    "after": after,
+                })
+                if len(hits) >= max_hits:
+                    break
     except Exception as exc:  # noqa: BLE001
         _LOG.debug("bookshelf._search_epub %s: %s", path, exc)
     return hits
@@ -701,7 +995,7 @@ def _natural_sort_key_epub(name):
 
 
 def search_library(query, *, limit=50, max_per_book=3):
-    """Offline full-text search across all PDFs and EPUBs in configured Bookshelf folders
+    """Offline full-text search across all PDFs and E-Books in configured Bookshelf folders
     backed by a persistent incremental SQLite FTS5 index."""
     from pdfmanager import library_index
 
@@ -713,7 +1007,7 @@ def search_library(query, *, limit=50, max_per_book=3):
 
 
 def ask_library(query, *, top_k=6, model=None):
-    """Answer a question across all Bookshelf PDFs & EPUBs with local-LLM citations."""
+    """Answer a question across all Bookshelf PDFs & E-Books with local-LLM citations."""
     from pdfmanager import library_index
 
     all_items = _all_items_cached(list_folders())
@@ -866,16 +1160,37 @@ def set_tags(book_id, tags):
 
 
 def suggest_tags_for_book(path):
-    """Classify a single book offline using extension, filename, and opening page text."""
+    """Classify a single book offline using embedded metadata, subjects/genres, filename, and text."""
     p = Path(path)
-    ext = p.suffix.lower()
+    ext = universal.file_ext(p)
     tags = []
     if ext in (".cbz", ".cbr"):
-        return ["Manga / Comics"]
-    if ext == ".epub":
-        tags.append("E-Books")
+        tags.append("Manga / Comics")
+        if ext == ".cbz":
+            try:
+                bmeta = ebooks.read_metadata(p)
+                tags.extend((bmeta.get("subjects") or ())[:2])
+            except Exception as exc:  # noqa: BLE001
+                _LOG.debug("bookshelf.suggest_tags cbz %s: %s", p, exc)
+        return _clean_tags(tags)[:3]
 
-    haystack_parts = [p.stem.replace("_", " ").replace("-", " "), p.parent.name]
+    if ext in ebooks.EBOOK_EXTS:
+        tags.append("E-Books")
+        try:
+            bmeta = ebooks.read_metadata(p)
+            tags.extend((bmeta.get("subjects") or ())[:3])
+        except Exception:
+            bmeta = {}
+    else:
+        bmeta = {}
+
+    haystack_parts = [
+        ebooks.book_stem(p).replace("_", " ").replace("-", " "),
+        p.parent.name,
+        bmeta.get("title") or "",
+        bmeta.get("description") or "",
+        " ".join(bmeta.get("subjects") or ()),
+    ]
     if ext == ".pdf":
         try:
             reader = core.open_pdf(p)
@@ -895,7 +1210,7 @@ def suggest_tags_for_book(path):
         elif score == 1 and any(kw in p.stem.lower() for kw in keywords):
             tags.append(label)
 
-    return _clean_tags(tags)[:3]
+    return _clean_tags(tags)[:4]
 
 
 def auto_tag_library(*, overwrite=False):

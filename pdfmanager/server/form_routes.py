@@ -50,6 +50,8 @@ class FormRoutesMixin:
                 except ValueError:
                     raise UserError("pages should look like 1-2") from None
             if pages is not None:
+                if opened is not None and path.suffix.lower() != ".pdf":
+                    return self._send(HTTPStatus.OK, {"fields": {}})
                 # The quick look, unasked: a scan isn't offered as a form, with
                 # or without its text recognised (a contents page's dot leaders
                 # look like one, and a scanned form is filled in on paper).

@@ -16,6 +16,7 @@ from pdfmanager.server.common import (
 )
 from pdfmanager.server.ai_study_routes import AiStudyRoutesMixin
 from pdfmanager.server.companion_routes import CompanionRoutesMixin, _COMPANION_SYNC_LOCK
+from pdfmanager.server.ebook_routes import EbookRoutesMixin
 from pdfmanager.server.library_routes import LibraryRoutesMixin
 from pdfmanager.server.turbo_routes import TurboRoutesMixin, _BOOK_OPEN_EXTS, _resolve_opened_pdf
 comments = lazy_module("pdfmanager.comments")
@@ -68,7 +69,7 @@ def _get_cbz_open_cached(cache_key, path):
 
 
 
-class ReaderRoutesMixin(LibraryRoutesMixin, CompanionRoutesMixin, TurboRoutesMixin, AiStudyRoutesMixin):
+class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMixin, TurboRoutesMixin, AiStudyRoutesMixin):
     """Reader, annotation, layer, text-edit, OCR-correction, and markup endpoints."""
 
     def _open_file(self, key):
@@ -82,8 +83,9 @@ class ReaderRoutesMixin(LibraryRoutesMixin, CompanionRoutesMixin, TurboRoutesMix
             return self._error(HTTPStatus.NOT_FOUND, "that file is no longer available")
         # The path is percent-encoded like the name: a folder called
         # "Документы" would otherwise be unsendable.
-        is_book = path.suffix.lower() in _BOOK_OPEN_EXTS
-        display_name = f"{path.stem}.pdf" if is_book else path.name
+        is_book = _universal.is_convertible(path)
+        stem = path.name[:-8] if path.name.lower().endswith(".fb2.zip") else path.stem
+        display_name = f"{stem}.pdf" if is_book else path.name
         headers = {"X-Pdfm-Filename": gui_hook("_download_headers", _download_headers)(display_name)["X-Pdfm-Filename"],
                    "X-Pdfm-Path": urllib.parse.quote(str(path), safe=""),
                    "X-Pdfm-Stamp": _file_stamp(path), "Accept-Ranges": "bytes"}
@@ -429,7 +431,7 @@ class ReaderRoutesMixin(LibraryRoutesMixin, CompanionRoutesMixin, TurboRoutesMix
         except Exception as _exc:
             logging.getLogger("zpdf").debug("reader_routes._open_universal_upload: %s", _exc)
         name = Path(raw_name).name or "document.txt"
-        ext = Path(name).suffix.lower()
+        ext = _universal.file_ext(name)
         safe_in = _universal.SAFE_INPUT_FILENAMES.get(ext)
         if not safe_in:
             raise UserError(f"unsupported file type: {ext or '(none)'}")
@@ -439,8 +441,9 @@ class ReaderRoutesMixin(LibraryRoutesMixin, CompanionRoutesMixin, TurboRoutesMix
             src.write_bytes(body)
             _universal.to_pdf(src, out)
             pdf_bytes = out.read_bytes()
+        stem = name[:-8] if name.lower().endswith(".fb2.zip") else Path(name).stem
         return self._send(HTTPStatus.OK, pdf_bytes, "application/pdf",
-                          {"X-Pdfm-Filename": urllib.parse.quote(f"{Path(name).stem}.pdf")})
+                          {"X-Pdfm-Filename": urllib.parse.quote(f"{stem}.pdf")})
 
     def _cbr_open(self, body):
         """Convert an uploaded .cbr comic archive to a PDF for the reader."""

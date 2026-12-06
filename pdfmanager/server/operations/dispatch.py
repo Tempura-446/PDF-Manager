@@ -23,6 +23,8 @@ SUFFIX["comments"] = "comments"
 SUFFIX["flatten-layers"] = "flat"
 SUFFIX["to-excel"] = "tables"
 SUFFIX["sec-profile"] = "protected"
+SUFFIX["pdf-to-epub"] = "ebook"
+SUFFIX["ebook-to-pdf"] = "typeset"
 SUFFIX.update({"tag": "tagged", "access-check": "accessibility"})  # -- accessibility --
 
 
@@ -499,6 +501,40 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
             },
         )
         notes.append(f"{src.name}: exported {res['pages']} page(s) to CBZ ({res['format']}).")
+    elif op == "pdf-to-epub":
+        from pdfmanager import epub
+
+        out = out_dir / f"{src.stem}.epub"
+        res = epub.pdf_to_epub(
+            src,
+            out,
+            password=password,
+            title=(opts.get("title") or "").strip() or None,
+            author=(opts.get("author") or "").strip() or None,
+            language=(opts.get("language") or "en").strip() or "en",
+            include_cover=_bool(opts.get("include_cover", True)),
+            extract_images=_bool(opts.get("extract_images", True)),
+            split_chapters=_bool(opts.get("split_chapters", True)),
+        )
+        notes.append(f"{src.name}: exported {res['chapters']} chapter(s), {res['images']} image(s) to EPUB 3.3.")
+    elif op == "ebook-to-pdf":
+        from pdfmanager import ebooks
+
+        stem = ebooks.book_stem(src.name) or src.stem
+        preset = str(opts.get("preset") or "trade_6x9").strip().lower()
+        out = out_dir / f"{stem}_{preset}.pdf"
+        res = ebooks.ebook_to_pdf(
+            src,
+            out,
+            preset=preset,
+            font_family=str(opts.get("font_family") or "serif").strip().lower(),
+            font_size=_num(opts.get("font_size"), float, 11.0),
+            justify=_bool(opts.get("justify", True)),
+            running_headers=_bool(opts.get("running_headers", True)),
+            page_numbers=_bool(opts.get("page_numbers", True)),
+            include_cover=_bool(opts.get("include_cover", True)),
+        )
+        notes.append(f"{src.name}: typeset {res['pages']} page(s) across {res['chapters']} chapter(s) ({preset}).")
     elif op == "text":
         out = out.with_suffix(".txt")
         if not core.extract_text(src, out, None, password).strip():

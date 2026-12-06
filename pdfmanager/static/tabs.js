@@ -76,13 +76,14 @@ export const Tabs = (Base) => class extends Base {
           return;
         }
         const pdfBytes = new Uint8Array(await res.arrayBuffer());
-        await this.openBytes(pdfBytes, name.replace(/\.(cbz|cbr|epub)$/i, ".pdf"), password);
+        const fileMeta = ext === "epub" ? { sourceFile: file, sourceName: name, isEbook: true } : null;
+        await this.openBytes(pdfBytes, name.replace(/\.(cbz|cbr|epub)$/i, ".pdf"), password, null, fileMeta);
       } finally {
         if (this.loading) this.loading.hidden = true;
       }
       return;
     }
-    if (/\.(fb2|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|md|markdown|csv|tsv|json|xml|ya?ml|log|html?|eml|tiff?)$/i.test(name)) {
+    if (/(\.fb2\.zip|\.(fb2|mobi|prc|azw3?|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|md|markdown|csv|tsv|json|xml|ya?ml|log|html?|eml|tiff?))$/i.test(name)) {
       if (this.loading) this.loading.hidden = false;
       try {
         const res = await fetch("/api/convert/universal", {
@@ -96,7 +97,10 @@ export const Tabs = (Base) => class extends Base {
           return;
         }
         const pdfBytes = new Uint8Array(await res.arrayBuffer());
-        await this.openBytes(pdfBytes, name.replace(/\.[^.]+$/, ".pdf"), password);
+        const pdfName = name.replace(/\.fb2\.zip$/i, ".pdf").replace(/\.[^.]+$/, ".pdf");
+        const isEbookSrc = /(\.fb2\.zip|\.(fb2|mobi|prc|azw3?))$/i.test(name);
+        const fileMeta = isEbookSrc ? { sourceFile: file, sourceName: name, isEbook: true } : null;
+        await this.openBytes(pdfBytes, pdfName, password, null, fileMeta);
       } finally {
         if (this.loading) this.loading.hidden = true;
       }
@@ -200,6 +204,9 @@ export const Tabs = (Base) => class extends Base {
     const previous = this.activeTab;
     await this.#stash();
     const tab = new TabState({ bytes, name, password, goto, file }, (t, what) => this.#tabChanged(t, what));
+    if (file?.sourceFile) tab.sourceFile = file.sourceFile;
+    if (file?.sourceName) tab.sourceName = file.sourceName;
+    if (file?.isEbook) tab.isEbook = true;
     // (In its place from the start: the tab bar shows it while it opens.)
     const at = beside ? this.tabs.indexOf(beside) : -1;
     if (at >= 0) this.tabs.splice(at + 1, 0, tab);
@@ -342,6 +349,7 @@ export const Tabs = (Base) => class extends Base {
     // window asks from there (it can't ask the page then).
     const unsaved = JSON.stringify(ui.unsaved);
     if (unsaved !== this.unsavedSaid) { this.unsavedSaid = unsaved; this.onUnsaved?.(ui.unsaved); }
+    this._syncEbookOnTabChange?.();
     if (notify) this.onChange?.();
   }
 

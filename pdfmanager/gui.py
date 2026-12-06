@@ -141,6 +141,7 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
     })
     _LAN_GET_PREFIXES = (
         "/static/", "/api/file/", "/api/render/", "/api/facts/", "/api/job/",
+        "/api/ebook/asset/",
     )
     _LAN_POST_EXACT = frozenset({
         "/api/ping", "/api/bye", "/api/unsaved",
@@ -151,6 +152,8 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
         "/api/password/strength", "/api/crop", "/api/reader/compare",
         "/api/comments/summary", "/api/comments/markdown",
         "/api/comments/export", "/api/comments/import",
+        "/api/ebook/structure", "/api/ebook/export-pdf",
+        "/api/ebook/to-epub", "/api/ebook/annotations",
     })
     _LAN_POST_PREFIXES = ("/api/job/", "/api/form/")
 
@@ -298,7 +301,12 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
             q = qs.get("q", [""])[0]
             tag = qs.get("tag", [""])[0]
             fav = qs.get("favorite", [""])[0].lower() in ("1", "true", "yes")
-            return self._library_list(query=q, tag=tag, favorite_only=fav)
+            fmt = qs.get("fmt", [""])[0]
+            status = qs.get("status", [""])[0]
+            sort = qs.get("sort", ["natural"])[0]
+            return self._library_list(query=q, tag=tag, favorite_only=fav, fmt=fmt, status=status, sort=sort)
+        if path.startswith("/api/library/book/"):
+            return self._library_book_details(path.split("/api/library/book/", 1)[1])
         if path == "/api/library/progress":
             fid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("file_id", [""])[0]
             return self._library_progress_get(file_id=fid)
@@ -307,6 +315,11 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
             return self._library_search(query=qs.get("q", [""])[0], limit=qs.get("limit", ["50"])[0])
         if path == "/api/library/index/status":
             return self._library_index_status()
+        if path.startswith("/api/ebook/asset/"):
+            return self._ebook_asset(path[len("/api/ebook/asset/"):])
+        if path == "/api/ebook/annotations":
+            bid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("book_id", [""])[0]
+            return self._ebook_annotations_get(bid)
         if path == "/api/tts/status":
             return self._tts_status()
         if path == "/api/render/page":
@@ -533,12 +546,22 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
                 return self._library_index_rebuild()
             if path == "/api/library/favorite":
                 return self._library_favorite(body)
+            if path == "/api/library/status":
+                return self._library_status(body)
             if path == "/api/library/tags":
                 return self._library_tags(body)
             if path == "/api/library/auto-tag":
                 return self._library_auto_tag(body)
             if path == "/api/library/ask":
                 return self._library_ask(body)
+            if path == "/api/ebook/structure":
+                return self._ebook_structure(body)
+            if path == "/api/ebook/export-pdf":
+                return self._ebook_export_pdf(body)
+            if path == "/api/ebook/to-epub":
+                return self._ebook_to_epub(body)
+            if path == "/api/ebook/annotations":
+                return self._ebook_annotations_save(body)
             if path == "/api/translate/manga-batch":
                 return self._translate_manga_batch(body)
             if path == "/api/companion/drop":
@@ -1182,10 +1205,10 @@ class DesktopApi:
         chosen = self._window.create_file_dialog(
             webview.FileDialog.OPEN, directory=str(Path.home()),
             file_types=(
-                "All Supported Documents (*.pdf;*.docx;*.doc;*.xlsx;*.xls;*.pptx;*.ppt;*.odt;*.ods;*.odp;*.rtf;*.epub;*.fb2;*.cbz;*.cbr;*.md;*.txt;*.csv;*.tsv;*.json;*.html;*.htm;*.eml;*.dxf;*.dwg;*.tif;*.tiff;*.png;*.jpg;*.jpeg;*.webp)",
+                "All Supported Documents (*.pdf;*.docx;*.doc;*.xlsx;*.xls;*.pptx;*.ppt;*.odt;*.ods;*.odp;*.rtf;*.epub;*.fb2;*.fb2.zip;*.mobi;*.prc;*.azw;*.azw3;*.cbz;*.cbr;*.md;*.txt;*.csv;*.tsv;*.json;*.html;*.htm;*.eml;*.dxf;*.dwg;*.tif;*.tiff;*.png;*.jpg;*.jpeg;*.webp)",
                 "PDF files (*.pdf)",
                 "Office & Text (*.docx;*.xlsx;*.pptx;*.odt;*.rtf;*.md;*.txt;*.csv;*.html;*.eml)",
-                "E-Books & Comics (*.epub;*.fb2;*.cbz;*.cbr)",
+                "E-Books & Comics (*.epub;*.fb2;*.fb2.zip;*.mobi;*.prc;*.azw;*.azw3;*.cbz;*.cbr)",
                 "CAD & Images (*.dxf;*.dwg;*.tif;*.tiff;*.png;*.jpg;*.jpeg;*.webp)",
                 "All files (*.*)",
             ))
@@ -1489,6 +1512,7 @@ def _no_autofill(window):
 
 SAVE_TYPES = {".pdf": "PDF files (*.pdf)", ".zip": "ZIP archives (*.zip)", ".docx": "Word documents (*.docx)",
               ".xlsx": "Excel workbooks (*.xlsx)", ".pptx": "PowerPoint presentations (*.pptx)",
+              ".epub": "EPUB E-Books (*.epub)", ".cbz": "Comic archives (*.cbz)",
               ".html": "Web pages (*.html)", ".png": "PNG pictures (*.png)", ".jpg": "JPEG pictures (*.jpg)",
               ".txt": "Text files (*.txt)", ".csv": "CSV files (*.csv)", ".dxf": "DXF drawings (*.dxf)"}
 

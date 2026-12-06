@@ -48,15 +48,48 @@ class DocumentEngineAndToolsTest {
     @Test
     fun epubHtmlStrippingAndPagination() {
         val stripped = EpubOfflineDocument.stripHtml(
-            "<html><script>alert(1)</script><body><h1>Chapter 1</h1><p>Hello &amp; welcome.</p></body></html>"
+            "<html><script>alert(1)</script><body><h1>Chapter 1 &mdash; Dawn</h1>" +
+                "<p>Hello &amp; welcome, &ldquo;reader&rdquo;&#8217;s delight&#x2026;</p></body></html>"
         )
         assertFalse(stripped.contains("alert"))
-        assertTrue(stripped.contains("Chapter 1"))
-        assertTrue(stripped.contains("Hello & welcome."))
+        assertTrue(stripped.contains("Chapter 1 \u2014 Dawn"))
+        assertTrue(stripped.contains("Hello & welcome, \u201Creader\u201D\u2019s delight\u2026"))
 
         val longText = List(50) { "Paragraph $it has enough words to span across pages smoothly." }.joinToString("\n\n")
         val pages = EpubOfflineDocument.paginateText(longText, charsPerPage = 400)
         assertTrue(pages.size >= 4)
+    }
+
+    @Test
+    fun fb2ParsingExtractsTitleSectionsAndPoem() {
+        val sampleFb2 = """<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE FictionBook SYSTEM "file:///etc/passwd">
+<FictionBook>
+  <description><title-info><book-title>Starlight Odyssey</book-title></title-info></description>
+  <body>
+    <section>
+      <title><p>Part I</p></title>
+      <epigraph><p>Look upward.</p></epigraph>
+      <p>The ship left orbit at dawn.</p>
+      <poem><stanza><v>Stars burn bright</v><v>Through endless night</v></stanza></poem>
+      <section>
+        <title><p>Scene One</p></title>
+        <p>Sensors detected a distant beacon.</p>
+      </section>
+    </section>
+  </body>
+</FictionBook>"""
+        val (pages, toc) = Fb2OfflineDocument.parseFb2Xml(sampleFb2)
+        val combined = pages.joinToString("\n")
+        assertTrue(combined.contains("Part I"))
+        assertTrue(combined.contains("Look upward."))
+        assertTrue(combined.contains("Stars burn bright"))
+        assertTrue(combined.contains("Sensors detected a distant beacon."))
+        assertEquals(2, toc.size)
+        assertEquals("Part I", toc[0].title)
+        assertEquals(0, toc[0].level)
+        assertEquals("Scene One", toc[1].title)
+        assertEquals(1, toc[1].level)
     }
 
     @Test
@@ -77,6 +110,8 @@ class DocumentEngineAndToolsRoboTest {
         assertEquals("PDF", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/a.pdf"), "report.pdf"))
         assertEquals("CBZ", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/manga.cbz"), "ch01.cbz"))
         assertEquals("EPUB", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/book.epub"), "book.epub"))
+        assertEquals("FB2", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/novel.fb2"), "novel.fb2"))
+        assertEquals("FB2", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/novel.fb2.zip"), "novel.fb2.zip"))
         assertEquals("DOCX", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/memo.docx"), "memo.docx"))
         assertEquals("TXT", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/notes.md"), "notes.md"))
         assertEquals("IMG", DocumentOpener.detectFormat(ctx, Uri.parse("content://docs/photo.webp"), "photo.webp"))

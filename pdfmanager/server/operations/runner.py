@@ -223,6 +223,7 @@ def _run_files(op, files, opts, password, extra_files, work, notes):
                  ".xml": "application/xml; charset=utf-8",
                  ".wav": "audio/wav",
                  ".cbz": "application/vnd.comicbook+zip",
+                 ".epub": "application/epub+zip",
                  ".zip": "application/zip",
                  # -- pptx and html --
                  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml."
