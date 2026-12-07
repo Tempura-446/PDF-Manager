@@ -57,7 +57,13 @@ def attachments(path, password=None):
         out = []
         for name, spec in pdf.attachments.items():
             try:
-                size = len(spec.get_file().read_bytes())
+                ef = spec.get_file()
+                params = getattr(ef, "obj", None)
+                size = None
+                if params is not None and "/Params" in params and "/Size" in params["/Params"]:
+                    size = int(params["/Params"]["/Size"])
+                if size is None:
+                    size = len(ef.read_bytes())
             except Exception:  # a damaged attachment still has a name
                 size = None
             out.append({"name": name, "size": size, "description": spec.description or ""})
@@ -244,18 +250,27 @@ def repair(path, output, linearize=True, password=None):
     except pikepdf.PdfError as exc:
         raise core.PdfManagerError(f"{path} is too damaged to repair ({exc})") from None
     with pdf:
+        import os
+        import tempfile
+
         warnings = [str(w) for w in pdf.get_warnings()]
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
-        tmp = output.with_name(output.name + ".tmp")
-        # (Saved unprotected: the app and the command line protect the result
-        # again with the password the file had.)
-        core.keep_size(pdf).save(tmp, linearize=linearize,
-                 object_stream_mode=pikepdf.ObjectStreamMode.generate if not linearize
-                 else pikepdf.ObjectStreamMode.preserve,
-                 compress_streams=True, recompress_flate=False)
-        warnings += [str(w) for w in pdf.get_warnings() if str(w) not in warnings]
-    tmp.replace(output)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".part", dir=output.parent)
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            # (Saved unprotected: the app and the command line protect the result
+            # again with the password the file had.)
+            core.keep_size(pdf).save(tmp, linearize=linearize,
+                     object_stream_mode=pikepdf.ObjectStreamMode.generate if not linearize
+                     else pikepdf.ObjectStreamMode.preserve,
+                     compress_streams=True, recompress_flate=False)
+            warnings += [str(w) for w in pdf.get_warnings() if str(w) not in warnings]
+            os.replace(tmp, output)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     return {"warnings": warnings, "linearized": bool(linearize)}
 
 
@@ -279,13 +294,21 @@ def _open(path, password):
 
 
 def _save(pdf, output):
+    import os
+    import tempfile
     import pikepdf
 
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     # (Saved unprotected: the app and the command line protect the result
     # again with the password the file had.)
-    tmp = output.with_name(output.name + ".tmp")
-    pdf.save(tmp, object_stream_mode=pikepdf.ObjectStreamMode.generate)
-    tmp.replace(output)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".part", dir=output.parent)
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        pdf.save(tmp, object_stream_mode=pikepdf.ObjectStreamMode.generate)
+        os.replace(tmp, output)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return output

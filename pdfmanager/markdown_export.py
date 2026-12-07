@@ -6,16 +6,27 @@ removal, heading/list classification, and ``tables.py`` table extraction so
 the Markdown matches ZPDF's flowing HTML structure cleanly.
 """
 
+import os
 import re
+import tempfile
+import urllib.parse
 from pathlib import Path
 
-from pdfmanager import core, layout, webpage
+from pdfmanager import core, layout, progress, webpage
 
 _BULLET_OR_NUM = layout.LIST_ITEM
 
 
 def _yaml_quote(value):
-    text = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+    text = (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("\t", " ")
+    )
+    text = re.sub(r"[\x00-\x1f\x7f]", "", text)
     return f'"{text}"'
 
 
@@ -37,6 +48,8 @@ def _wrap_code(text):
 def _format_run(text, bold, italic, mono, heading=False):
     if not text:
         return ""
+    if not mono:
+        text = re.sub(r"[ \t]+", " ", text)
     lead = len(text) - len(text.lstrip(" "))
     trail = len(text) - len(text.rstrip(" "))
     core_text = text[lead: len(text) - trail if trail else len(text)]
@@ -63,6 +76,16 @@ _MONO_HINTS = ("courier", "mono", "consolas", "menlo", "inconsolata", "code", "f
 def _is_mono(ch):
     fam = (getattr(ch, "family", None) or "").lower()
     return any(hint in fam for hint in _MONO_HINTS)
+
+
+def _format_md_url(uri):
+    """Validate and safely format a URL for Markdown [text](url)."""
+    safe = webpage._safe_uri(uri)
+    if not safe:
+        return None
+    if any(c in safe for c in (" ", "(", ")", "<", ">")):
+        return f"<{safe.replace('<', '%3C').replace('>', '%3E')}>"
+    return safe
 
 
 def _format_segments(segments, links=None, heading=False):
@@ -98,16 +121,15 @@ def _format_segments(segments, links=None, heading=False):
             else:
                 runs.append([text, style])
         rendered = "".join(_format_run(t, *style, heading=heading) for t, style in runs)
-        if uri and rendered.strip():
+        md_url = _format_md_url(uri) if uri else None
+        if md_url and rendered.strip():
             lead = len(rendered) - len(rendered.lstrip(" "))
             trail = len(rendered) - len(rendered.rstrip(" "))
             inner = rendered[lead: len(rendered) - trail if trail else len(rendered)]
-            rendered = (" " * lead) + f"[{inner}]({uri})" + (" " * trail)
+            rendered = (" " * lead) + f"[{inner}]({md_url})" + (" " * trail)
         parts.append(rendered)
 
-    text = "".join(parts)
-    # Collapse accidental double spaces outside code spans.
-    return re.sub(r"[ \t]+", " ", text).strip()
+    return "".join(parts).strip()
 
 
 def _is_code_block(segments):
@@ -194,6 +216,7 @@ def _render_markdown(source_name, pages_items, title, meta=None, output=None,
     fig_num = 0
 
     for page_idx, items in enumerate(pages_items, start=1):
+        progress.check()
         page_blocks = []
         list_buf = []
         list_kind = None
@@ -230,7 +253,10 @@ def _render_markdown(source_name, pages_items, title, meta=None, output=None,
                 if _is_code_block(segs):
                     code = "".join(t for t, _ in segs).strip()
                     if code:
-                        page_blocks.append(f"```\n{code}\n```")
+                        fence = "```"
+                        while fence in code:
+                            fence += "`"
+                        page_blocks.append(f"{fence}\n{code}\n{fence}")
                         stats["blocks"] += 1
                 else:
                     text = _format_segments(segs, item.get("links"))
@@ -248,12 +274,13 @@ def _render_markdown(source_name, pages_items, title, meta=None, output=None,
                 flush_list()
                 img = item.get("image")
                 if img is not None:
+                    progress.check()
                     assets_dir.mkdir(parents=True, exist_ok=True)
                     img_on_page += 1
                     fig_num += 1
                     fname = f"page{page_idx}_img{img_on_page}.png"
                     img.save(assets_dir / fname, format="PNG")
-                    rel = f"{assets_dir.name}/{fname}"
+                    rel = f"{urllib.parse.quote(assets_dir.name)}/{urllib.parse.quote(fname)}"
                     page_blocks.append(f"![Figure {fig_num}]({rel})")
                     stats["images"] += 1
                     stats["blocks"] += 1
@@ -289,13 +316,22 @@ def pdf_to_markdown(path, output, password=None, pages=None, extract_images=Fals
     Markdown image links.
     """
     out = Path(output)
+    if out.is_dir():
+        raise core.PdfManagerError(f"{out} is a folder; give the name of the file to write")
     title, pages_items = webpage.flow(path, password=password, pages=pages)
     meta = _read_metadata(path, password) if front_matter else None
     text, stats = _render_markdown(Path(path).name, pages_items, title, meta=meta,
                                    output=out, extract_images=extract_images,
                                    page_breaks=page_breaks, front_matter=front_matter)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8", newline="\n")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".part", dir=out.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp_name, out)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     stats["output"] = str(out)
     return stats
 
@@ -379,20 +415,39 @@ def export_knowledge_bundle(
                 found = comments.collect(src, password=password)
             except Exception:
                 found = []
+            if found and pages:
+                try:
+                    from pdfmanager.pageranges import parse_page_ranges
+
+                    total_pgs = len(core.open_pdf(src, password).pages)
+                    allowed_pgs = {i + 1 for i in parse_page_ranges(pages, total_pgs)}
+                    found = [it for it in found if (it.get("page") or 1) in allowed_pgs]
+                except (core.PdfManagerError, ValueError):
+                    pass
             if found:
                 notes_md = _format_notes_section(found, style=style)
                 if notes_md.strip():
-                    notes_count = len(found)
+                    notes_count = sum(
+                        1 for it in found
+                        if (it.get("text") or "").strip() or (it.get("quoted") or "").strip()
+                    )
                     with md_path.open("a", encoding="utf-8", newline="\n") as f:
                         f.write(notes_md)
 
-        with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.write(md_path, arcname=md_path.name)
-            assets_dir = tmp_dir / f"{stem}_assets"
-            if assets_dir.is_dir():
-                for asset in sorted(assets_dir.iterdir()):
-                    if asset.is_file():
-                        zf.write(asset, arcname=f"{assets_dir.name}/{asset.name}")
+        fd, tmp_zip = tempfile.mkstemp(prefix=f".{out_zip.name}.", suffix=".part", dir=out_zip.parent)
+        os.close(fd)
+        try:
+            with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(md_path, arcname=md_path.name)
+                assets_dir = tmp_dir / f"{stem}_assets"
+                if assets_dir.is_dir():
+                    for asset in sorted(assets_dir.iterdir()):
+                        if asset.is_file():
+                            zf.write(asset, arcname=f"{assets_dir.name}/{asset.name}")
+            os.replace(tmp_zip, out_zip)
+        except BaseException:
+            Path(tmp_zip).unlink(missing_ok=True)
+            raise
 
     stats["notes"] = notes_count
     stats["style"] = str(style or "obsidian").lower()

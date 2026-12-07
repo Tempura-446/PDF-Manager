@@ -777,16 +777,24 @@ async function fpRun(item) {
   } catch (e) {
     const rawMsg = String(e.message || e);
     if (op.id === "translate" && /language pack|madlad|pack not installed/i.test(rawMsg) && item.box.isConnected) {
-      const needed = [...new Set([opts.source_lang, opts.target_lang].filter((c) => c && c !== "en" && c !== "auto"))];
-      const packs = needed.length ? needed : ["madlad-400-3b"];
+      const smallPacks = new Set([
+        "ar", "az", "bg", "bn", "ca", "cs", "da", "de", "el", "eo", "es", "et", "eu", "fa", "fi",
+        "fr", "ga", "gl", "he", "hi", "hu", "id", "it", "ja", "ko", "lt", "lv", "ms", "nb", "nl",
+        "no", "pl", "pt", "ro", "ru", "sk", "sl", "sq", "sr", "sv", "th", "tl", "tr", "uk", "ur",
+        "vi", "zh", "zh-Hans", "zh-Hant",
+      ]);
+      const explicit = [...new Set([opts.source_lang, opts.target_lang].filter((c) => c && c !== "en" && c !== "auto"))];
+      const useMadlad = !explicit.length || explicit.some((c) => !smallPacks.has(c));
+      const packs = useMadlad ? ["madlad-400-3b"] : explicit;
+      const packLabel = useMadlad ? "MADLAD-400" : packs.join(", ");
       const btn = el("button", { type: "button", class: "btn seal sm", style: "margin-top:6px;" },
-        icon("download"), `Download pack (${packs.join(", ")}) & translate`);
+        icon("download"), `Download pack (${packLabel}) & translate`);
       btn.addEventListener("click", async () => {
         if (item.running) return;
         error.hidden = true;
         item.running = true;
         runBtn.disabled = true; runBtn.classList.add("busy");
-        status.textContent = `Downloading language pack (${packs.join(", ")})…`;
+        status.textContent = `Downloading language pack (${packLabel})…`;
         item.bar.firstChild.style.width = "0";
         item.progress.hidden = false;
         const dlUi = {
@@ -1315,12 +1323,13 @@ async function select(id) {
   $("preview").classList.toggle("secondary", !previews);
   $("file-input").accept = { images: "image/*", office: OFFICE_ACCEPT, web: WEB_ACCEPT, drawing: DRAWING_ACCEPT, manga: MANGA_ACCEPT, ebook: EBOOK_ACCEPT }[current.files] || ".pdf,application/pdf";
   $("drop-hint").textContent = {
-    images: "JPG, PNG, TIFF… one page per image, in this order",
+    images: "JPG, PNG, WebP, TIFF… one page per image, in this order",
     office: "Word, Excel, PowerPoint, OpenDocument, RTF, text or web page files",
     web: "Saved web pages (.html, .mht) — or type an address under Options",
     drawing: "CAD drawings (.dxf, .dwg)",
+    manga: "Manga archives (.cbz, .cbr) or PDFs",
     ebook: "EPUB, FB2 (.fb2 / .fb2.zip), or DRM-free MOBI / AZW / AZW3",
-    pdf2: current.id === "compare" ? "Two PDFs: the original first, then the changed version" : "Two PDFs: front sides first, then back sides",
+    pdf2: current.id === "interleave" ? "Two PDFs: front sides first, then back sides" : "Two PDFs: the original first, then the changed version",
   }[current.files] || (current.id === "merge" ? "Add PDFs in the order to combine them" : "One or more PDFs");
   if (keep) { syncDropFirst(); return; }
   const want = accepts(current.files);
@@ -1405,13 +1414,14 @@ function dropFirst(op) { return !!op && typeof op.files === "string" && !["home"
 const NUMBER_WORDS = ["", "one", "two", "three", "four", "five"];
 /** What the big drop area asks for, in the tool's own words. */
 function dropText(op) {
-  if (op.files === "pdf2") return op.id === "compare" ? "Drop the two versions to compare" : "Drop the two scans to interleave";
+  if (op.files === "pdf2") return op.id === "interleave" ? "Drop the two scans to interleave" : "Drop the two versions to compare";
   if (op.files === "images") return "Drop photos or scans to turn into a PDF";
   if (op.files === "office") return "Drop Office documents to turn into PDFs";
   if (op.files === "drawing") return "Drop DXF or DWG drawings to turn into PDFs";
+  if (op.files === "manga") return "Drop manga archives (.cbz, .cbr) or PDFs to translate";
   if (op.files === "ebook") return "Drop EPUB, FB2, or MOBI/AZW3 e-books to typeset as PDF";
   if (op.files === "web") return "Drop saved web pages to turn into PDFs";
-  return `Drop ${NUMBER_WORDS[op.min] || op.min} or more PDFs to ${(op.action || op.label).toLowerCase()}`;
+  return `Drop ${NUMBER_WORDS[op.min] || op.min || "one"} or more PDFs to ${(op.action || op.label).toLowerCase()}`;
 }
 /** The page's state for the drop-first tools: files or not yet. */
 function syncDropFirst() {
@@ -1436,5 +1446,5 @@ function isWeb(f) { const ext = (f.name.match(/\.[^.]+$/) || [""])[0].toLowerCas
 function isManga(f) { const ext = (f.name.match(/\.[^.]+$/) || [""])[0].toLowerCase(); return ext && MANGA_ACCEPT.split(",").includes(ext); }
 function isEbook(f) { return /(\.fb2\.zip|\.(epub|fb2|mobi|prc|azw3?))$/i.test(f.name || ""); }
 function accepts(kind) { return kind === "images" ? isImage : kind === "office" ? isOffice : kind === "drawing" ? isDrawing : kind === "web" ? isWeb : kind === "manga" ? isManga : kind === "ebook" ? isEbook : isPdf; }
-function isImage(f) { return f.type.startsWith("image/"); }
+function isImage(f) { return (f.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(f.name || ""); }
 

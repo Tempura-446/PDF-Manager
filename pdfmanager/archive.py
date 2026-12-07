@@ -29,13 +29,23 @@ def _appearance(annot):
     ap = annot.get("/AP")
     if ap is None:
         return None
-    normal = ap.get_object().get("/N")
+    ap_obj = ap.get_object()
+    if not isinstance(ap_obj, DictionaryObject):
+        return None
+    normal = ap_obj.get("/N")
     if normal is None:
         return None
     normal = normal.get_object()
+    if not isinstance(normal, DictionaryObject):
+        return None
     if "/BBox" not in normal:  # a dictionary of states, e.g. a check box's /On and /Off
         state = annot.get("/AS")
-        normal = normal.get(state).get_object() if state is not None and state in normal else None
+        if state is None or state not in normal:
+            return None
+        sub = normal.get(state)
+        normal = sub.get_object() if sub is not None else None
+        if not isinstance(normal, DictionaryObject) or "/BBox" not in normal:
+            return None
     return normal
 
 
@@ -117,6 +127,10 @@ def _flatten_page(writer, page, forms, comments, number):
         ops = [b"Q"]  # the page's own drawing is wrapped in q ... Q first
         for k, (form, (a, b, c, d, e, f)) in enumerate(drawn):
             name = f"/PdfmFlat{number}_{k}"
+            suffix = 1
+            while NameObject(name) in xobjects:
+                name = f"/PdfmFlat{number}_{k}_{suffix}"
+                suffix += 1
             xobjects[NameObject(name)] = form.indirect_reference or writer._add_object(form)
             ops.append(f"q {a:.6f} {b:.6f} {c:.6f} {d:.6f} {e:.4f} {f:.4f} cm {name} Do Q".encode())
         before, after = DecodedStreamObject(), DecodedStreamObject()
@@ -140,6 +154,8 @@ def flatten(path, output, forms=True, comments=True, password=None):
     """Make form fields and/or comments (highlights, notes, drawings,
     stamps) part of the page, so they look the same everywhere and can no
     longer be changed. Links keep working."""
+    from pdfmanager import progress
+
     reader = core.open_pdf(path, password)
     writer = core.clone_document(reader)
     if forms and "/AcroForm" in writer._root_object:
@@ -156,7 +172,9 @@ def flatten(path, output, forms=True, comments=True, password=None):
                 writer.update_page_form_field_values(None, values, auto_regenerate=False)
         except Exception as _exc:
             logging.getLogger("zpdf").debug("archive.flatten: %s", _exc)  # keep whatever appearances the file has
+    total = len(writer.pages)
     for number, page in enumerate(writer.pages):
+        progress.report(number, total, "page")
         _flatten_page(writer, page, forms, comments, number)
     if forms:
         for key in ("/AcroForm",):

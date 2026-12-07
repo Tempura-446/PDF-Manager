@@ -7,6 +7,7 @@ Includes zip-slip path-traversal protection and decompression-bomb limits.
 
 import io
 import logging
+import os
 import re
 import tempfile
 import zipfile
@@ -56,14 +57,48 @@ def detect_cbz_rtl(cbz_path):
             for info in zf.infolist():
                 if info.is_dir():
                     continue
-                if Path(info.filename).name.lower() == "comicinfo.xml" and (info.file_size or 0) <= 512_000:
-                    raw = zf.read(info).decode("utf-8", errors="ignore")
+                if Path(info.filename).name.lower() == "comicinfo.xml":
+                    with zf.open(info, "r") as zfh:
+                        data = zfh.read(512_001)
+                    if len(data) > 512_000:
+                        return False
+                    raw = data.decode("utf-8", errors="ignore")
                     m = re.search(r"<Manga>\s*([^<]+?)\s*</Manga>", raw, re.IGNORECASE)
                     if m and m.group(1).strip().lower() in ("yes", "yesandrighttoleft"):
                         return True
                     return False
     except Exception:
         return False
+    return False
+
+
+def _is_arithmetic_jpeg(raw: bytes) -> bool:
+    """Scan JPEG markers to detect arithmetic-coded SOF9..SOF11 frames (unsupported in PDF)."""
+    n = len(raw)
+    if n < 4 or raw[0] != 0xFF or raw[1] != 0xD8:
+        return False
+    i = 2
+    while i + 1 < n:
+        if raw[i] != 0xFF:
+            return False
+        while i < n and raw[i] == 0xFF:
+            i += 1
+        if i >= n:
+            return False
+        marker = raw[i]
+        i += 1
+        if marker in (0xD9, 0xDA):  # EOI or SOS (scan data starts)
+            return False
+        if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+            continue
+        if marker in (0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):  # Arithmetic SOF markers
+            return True
+        if i + 2 > n:
+            return False
+        seg_len = (raw[i] << 8) | raw[i + 1]
+        if seg_len < 2:
+            return False
+        i += seg_len
     return False
 
 
@@ -92,7 +127,7 @@ def _append_image_page(writer, raw):
             and exif_orient in (None, 1)
             and raw.rstrip(b"\x00\xff") != raw[:2]
             and b"\xff\xd9" in raw[-64:]
-            and b"\xff\xc9" not in raw[:512]
+            and not _is_arithmetic_jpeg(raw)
         )
         if fast_jpeg:
             w_px, h_px = im.size
@@ -106,13 +141,27 @@ def _append_image_page(writer, raw):
                 bg = Image.new("RGB", rgba.size, (255, 255, 255))
                 bg.paste(rgba, mask=rgba.split()[3])
                 im2 = bg
+            elif im2.mode in ("I", "I;16", "I;16B", "I;16L", "I;16N"):
+                im2 = im2.convert("I").point(lambda v: v / 256).convert("L")
             is_gray = im2.mode in ("1", "L")
             im_out = im2.convert("L") if is_gray else im2.convert("RGB")
             w_px, h_px = im_out.size
             if is_gray:
                 cs = "/DeviceGray"
-                img_bytes = zlib.compress(im_out.tobytes(), level=6)
-                flt = "/FlateDecode"
+                flate_bytes = zlib.compress(im_out.tobytes(), level=6)
+                if im2.mode == "1" or (w_px * h_px) <= 65536:
+                    img_bytes = flate_bytes
+                    flt = "/FlateDecode"
+                else:
+                    jbuf = io.BytesIO()
+                    im_out.save(jbuf, format="JPEG", quality=92)
+                    jpeg_bytes = jbuf.getvalue()
+                    if len(jpeg_bytes) < len(flate_bytes):
+                        img_bytes = jpeg_bytes
+                        flt = "/DCTDecode"
+                    else:
+                        img_bytes = flate_bytes
+                        flt = "/FlateDecode"
             else:
                 cs = "/DeviceRGB"
                 jbuf = io.BytesIO()
@@ -123,6 +172,10 @@ def _append_image_page(writer, raw):
     scale = 72.0 / 150.0
     w_pt = max(72.0, min(1440.0, w_px * scale))
     h_pt = w_pt * (float(h_px) / max(1.0, float(w_px)))
+    # PDF 1.7 MediaBox maximum dimension is 14,400 pt (200 in)
+    if h_pt > 14400.0:
+        w_pt = max(1.0, w_pt * (14400.0 / h_pt))
+        h_pt = 14400.0
 
     img_obj = StreamObject()
     img_obj._data = img_bytes
@@ -203,13 +256,16 @@ def cbz_to_pdf(cbz_path, output_pdf, *, rtl_viewer="auto"):
 
         image_infos.sort(key=lambda inf: _natural_sort_key(inf.filename))
         total = len(image_infos)
+        actual_bytes_read = 0
 
         for idx, info in enumerate(image_infos):
             progress.check()
             progress.report(idx, total, "converting CBZ page")
             try:
-                remaining = MAX_CBZ_UNCOMPRESSED_BYTES - total_uncompressed + int(info.file_size or 0)
-                limit = max(1, min(64 * 1024 * 1024, remaining))
+                remaining = MAX_CBZ_UNCOMPRESSED_BYTES - actual_bytes_read
+                if remaining <= 0:
+                    raise core.PdfManagerError("CBZ archive exceeds safe uncompressed size limit")
+                limit = min(64 * 1024 * 1024, remaining)
                 chunks = []
                 got = 0
                 with zf.open(info, "r") as zfh:
@@ -221,6 +277,7 @@ def cbz_to_pdf(cbz_path, output_pdf, *, rtl_viewer="auto"):
                         if got > limit:
                             raise core.PdfManagerError("CBZ archive exceeds safe uncompressed size limit")
                         chunks.append(buf)
+                actual_bytes_read += got
                 raw = b"".join(chunks)
                 _append_image_page(writer, raw)
                 used_names.append(info.filename)
@@ -237,8 +294,14 @@ def cbz_to_pdf(cbz_path, output_pdf, *, rtl_viewer="auto"):
         vp = DictionaryObject({NameObject("/Direction"): NameObject("/R2L")})
         writer._root_object[NameObject("/ViewerPreferences")] = vp
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with open(dst, "wb") as fh:
-        writer.write(fh)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".part", dir=dst.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            writer.write(fh)
+        os.replace(tmp_name, dst)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     return {"pages": len(used_names), "entries": used_names, "rtl": is_rtl, "output": str(dst)}
 
 
@@ -271,7 +334,6 @@ def pdf_to_cbz(
 
     import collections
     import concurrent.futures
-    import os
 
     save_kwargs = {"format": pil_fmt}
     if pil_fmt in ("JPEG", "WEBP"):
@@ -288,11 +350,15 @@ def pdf_to_cbz(
         doc = pdfium.PdfDocument(str(src), password=password)
         total = len(doc)
 
+    pad = max(4, len(str(max(1, total))))
     workers = min(4, max(1, os.cpu_count() or 2))
     max_in_flight = workers * 2
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".part", dir=dst.parent)
+    os.close(fd)
     try:
-        with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_STORED) as zf:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_STORED) as zf:
+            pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+            try:
                 pending = collections.deque()
                 for idx in range(total):
                     progress.check()
@@ -307,14 +373,23 @@ def pdf_to_cbz(
                     pending.append((idx, pool.submit(_encode_page, pil_img)))
                     if len(pending) >= max_in_flight:
                         done_idx, fut = pending.popleft()
-                        zf.writestr(f"{done_idx + 1:04d}.{ext}", fut.result())
+                        zf.writestr(f"{done_idx + 1:0{pad}d}.{ext}", fut.result())
                 while pending:
+                    progress.check()
                     done_idx, fut = pending.popleft()
-                    zf.writestr(f"{done_idx + 1:04d}.{ext}", fut.result())
+                    zf.writestr(f"{done_idx + 1:0{pad}d}.{ext}", fut.result())
+                pool.shutdown(wait=True)
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
             if comic_info and isinstance(comic_info, dict):
                 meta = dict(comic_info)
                 meta.setdefault("PageCount", total)
                 zf.writestr("ComicInfo.xml", _build_comic_info_xml(meta))
+        os.replace(tmp_name, dst)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     finally:
         with core.PDFIUM_LOCK:
             doc.close()
@@ -387,12 +462,12 @@ def images_to_pdf(items, output_pdf, *, rtl_viewer=False):
     for item in items:
         if isinstance(item, (str, Path)):
             p = Path(item)
-            if p.is_file() and p.suffix.lower() in IMAGE_EXTS:
-                normalized.append((p.name, p.read_bytes()))
+            if not p.is_symlink() and p.is_file() and p.suffix.lower() in IMAGE_EXTS:
+                normalized.append((p.name, p))
         elif isinstance(item, tuple) and len(item) == 2:
-            name, raw = item
-            if Path(str(name)).suffix.lower() in IMAGE_EXTS and raw:
-                normalized.append((str(name), bytes(raw)))
+            name, payload = item
+            if Path(str(name)).suffix.lower() in IMAGE_EXTS and payload:
+                normalized.append((str(name), payload))
     if not normalized:
         raise core.PdfManagerError("no supported images provided")
 
@@ -400,10 +475,11 @@ def images_to_pdf(items, output_pdf, *, rtl_viewer=False):
     writer = PdfWriter()
     used_names = []
     total = len(normalized)
-    for idx, (name, raw) in enumerate(normalized):
+    for idx, (name, payload) in enumerate(normalized):
         progress.check()
         progress.report(idx, total, "converting image page")
         try:
+            raw = payload.read_bytes() if isinstance(payload, Path) else bytes(payload)
             _append_image_page(writer, raw)
             used_names.append(name)
         except Exception as _exc:
@@ -418,8 +494,14 @@ def images_to_pdf(items, output_pdf, *, rtl_viewer=False):
             {NameObject("/Direction"): NameObject("/R2L")}
         )
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with open(dst, "wb") as fh:
-        writer.write(fh)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".part", dir=dst.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            writer.write(fh)
+        os.replace(tmp_name, dst)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     return {"pages": len(used_names), "entries": used_names, "rtl": bool(rtl_viewer), "output": str(dst)}
 
 
@@ -474,7 +556,7 @@ def cbr_to_pdf(cbr_path, output_pdf, *, rtl_viewer="auto"):
         total_bytes = 0
         is_rtl = False
         for p in sorted(tmp_dir.rglob("*")):
-            if not p.is_file():
+            if p.is_symlink() or not p.is_file():
                 continue
             try:
                 rel = p.resolve().relative_to(root_resolved)
@@ -494,7 +576,7 @@ def cbr_to_pdf(cbr_path, output_pdf, *, rtl_viewer="auto"):
                 if total_bytes > MAX_CBZ_UNCOMPRESSED_BYTES:
                     raise core.PdfManagerError("CBR archive exceeds safe uncompressed size limit")
                 # Preserve relative folder path so multi-chapter CBRs sort in order
-                images.append((rel.as_posix(), p.read_bytes()))
+                images.append((rel.as_posix(), p))
         if rtl_viewer != "auto":
             is_rtl = bool(rtl_viewer)
         return images_to_pdf(images, output_pdf, rtl_viewer=is_rtl)
@@ -579,6 +661,7 @@ def translate_manga_batch(
     failed = 0
     total_files = len(sources)
     is_rtl = default_reading_dir(src_lang) == "rtl"
+    seen_outputs = set()
 
     for idx, src in enumerate(sources):
         progress.check()
@@ -587,7 +670,13 @@ def translate_manga_batch(
             progress_cb(idx, total_files, src.name)
         ext = src.suffix.lower()
         safe_stem = re.sub(r"[^\w.-]+", "_", src.stem).strip("._") or f"chapter_{idx + 1:03d}"
-        out_path_str = os.path.normpath(os.path.join(str(out_root), f"{safe_stem}_{dst_code}.{fmt}"))
+        candidate = f"{safe_stem}_{dst_code}.{fmt}"
+        suffix_n = 2
+        while candidate.lower() in seen_outputs:
+            candidate = f"{safe_stem}_{dst_code}_{suffix_n}.{fmt}"
+            suffix_n += 1
+        seen_outputs.add(candidate.lower())
+        out_path_str = os.path.normpath(os.path.join(str(out_root), candidate))
         if not out_path_str.startswith(out_root_prefix):
             raise core.PdfManagerError("invalid output filename")
         out_path = Path(out_path_str)

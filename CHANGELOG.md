@@ -4,6 +4,15 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.1.1
+
+File Conversion Security Hardening, Fidelity, Performance & Parity Polish:
+
+- **Conversion Security & Atomic Reliability**: Replaced prefix XML scanning with full Expat DTD/ENTITY rejection in `universal.py`, hardened `office.py` HTML-to-PDF SSRF checks (blocking private/reserved/multicast ranges and failing closed on DNS errors) and CSP/`<base>` injection for both Chrome and LibreOffice, blocked `javascript:`/`data:`/`vbscript:` XSS URIs in `webpage.py` and `markdown_export.py`, closed spoofed zip-bomb and symlink bypasses in `cbz.py`, and made conversion outputs write atomically across `webpage.py`, `office.py`, `cbz.py`, `core/convert.py`, `tables.py`, `markdown_export.py`, and `filetools.py`.
+- **Image, Document & Layout Fidelity**: Fixed unitless TIFF `(1, 1)` DPI blowup and clamped unconstrained PDF pages to PDF 1.7's 14,400 pt limit (`core/convert.py`, `cbz.py`), fixed Pillow 13 JPEG passthrough and 16-bit grayscale scaling (`pageimages.py`, `cbz.py`, `imaging.py`), preserved ICC/Cal color spaces and `q`/`Q` graphics-state stacks during color conversion (`imaging.py`), added proper RTF destination decoding, XLSX `inlineStr` + natural sheet ordering, and `.eml` HTML fallback (`universal.py`), stripped invalid XML control characters in PPTX export (`slides.py`), and preserved whitespace in Markdown code spans (`markdown_export.py`).
+- **Performance & Memory**: Reduced layout box-merging ($O(N^3) \to O(N \log N)$) and prefix artefact checks ($O(N^2) \to O(N)$) in `webpage.py`, optimized borderless table column detection to an $O(S \log S)$ sweep-line and subset-OCR'd only requested pages in `tables.py`, parallelized `pdf_to_images()` encoding in `core/convert.py`, added singleflight deduplication and native `.pdf` fast-path to `universal.to_pdf_bytes_cached()`, and kept comic/image batch payloads lazy (`cbz.py`).
+- **Server, CLI & UI Parity**: Fixed `receipts` file mode, single-page image MIME responses, `to-md` asset zipping, and exposed `engine` (`pdfa`), `webp`/`tiff` (`to-images`), `pages` (`text`, `pdf-to-epub`), `quality` (`pdf-to-cbz`), and ANSI/Arch sizes (`from-drawing`); aligned CLI flags and per-file passwords (`cbz-to-pdf`, `pdf-to-cbz`, `pdf-to-epub`, `to-excel`, `translate`); fixed reader translate pack mapping (`madlad-400-3b`), image extension detection, drop hints, and missing tool taglines in `app-core.js` and `tools.js`.
+
 ## 3.1.0
 
 E-Book Studio, Reflowable Reading View, Bookshelf 3.0 & Measurement / Vector / CAD Polish:

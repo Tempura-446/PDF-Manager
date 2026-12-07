@@ -35,10 +35,12 @@ Coordinates in the results are PDF points with the origin at the bottom left
 of the page, before the page's rotation, like the rest of ZPDF.
 """
 
-import logging
 import csv
+import logging
+import os
 import re
 import statistics
+import tempfile
 from decimal import Decimal
 from pathlib import Path
 
@@ -245,13 +247,31 @@ def _columns(run):
     In longer runs a gap may be crossed by a tenth of the lines (headings
     that span two columns)."""
     multi = [line for line in run if len(line["segments"]) >= 2]
-    edges = sorted({round(v, 1) for line in multi for s in line["segments"] for v in (s["x0"], s["x1"])})
+    if not multi:
+        return []
+    # Merge overlapping segments per line so each line contributes at most 1 to any x-point
+    events = {}
+    for line in multi:
+        segs = sorted((round(s["x0"], 1), round(s["x1"], 1)) for s in line["segments"])
+        merged = []
+        for x0, x1 in segs:
+            if merged and x0 <= merged[-1][1]:
+                if x1 > merged[-1][1]:
+                    merged[-1] = (merged[-1][0], x1)
+            else:
+                merged.append((x0, x1))
+        for x0, x1 in merged:
+            if x1 > x0:
+                events[x0] = events.get(x0, 0) + 1
+                events[x1] = events.get(x1, 0) - 1
+    edges = sorted(events)
+    if len(edges) < 2:
+        return []
     allowed = max(1, len(multi) // 10) if len(multi) >= 6 else 0
     columns = []
+    covered = 0
     for a, b in zip(edges, edges[1:]):
-        middle = (a + b) / 2
-        covered = sum(1 for line in multi
-                      if any(s["x0"] <= middle <= s["x1"] for s in line["segments"]))
+        covered += events[a]
         if covered > allowed:
             if columns and columns[-1][1] == a:
                 columns[-1][1] = b
@@ -423,6 +443,7 @@ def _words(page):
     from pdfplumber.utils import extract_words
 
     layers, keep = [], []  # per layer: {line key: [characters]}, [characters]
+    dropped_twins = False
     for run in _runs_of_chars(page.chars):
         inked = [c for c in run if c["text"].strip()]
         k = 0
@@ -443,11 +464,15 @@ def _words(page):
             if not clash:
                 break
             k += 1
+        if twins:
+            dropped_twins = True
         for c in run:
             if id(c) not in twins:
                 layers[k].setdefault(round(c["top"] / 4), []).append(c)
                 keep[k].append(c)
-    if len(keep) <= 1:
+    if not keep:
+        return []
+    if len(keep) == 1 and not dropped_twins:
         return page.extract_words(extra_attrs=["size", "fontname"])
     words = []
     for chars in keep:
@@ -492,7 +517,8 @@ def _scan(path, password, pages):
     """(tables as find_tables returns them, numbers of the pages searched
     that have no text, number of pages searched)."""
     results, textless = [], []
-    with _open(path, password) as pdf:
+    pdf = _open(path, password)
+    try:
         total = len(pdf.pages)
         indices = list(dict.fromkeys(parse_page_ranges(pages, total) if pages else range(total)))
         last = None  # (table, page size, page index, result) of the last table on the page before
@@ -503,10 +529,12 @@ def _scan(path, password, pages):
             if not page.chars:
                 textless.append(index + 1)
                 last = None
+                page.close()
                 continue
             found = _page_tables(page)
+            bboxes = [_pdf_bbox(page, table["bbox"]) for table in found]
             page.close()  # pdfplumber's cached layout of the page
-            for i, table in enumerate(found):
+            for i, (table, pdf_box) in enumerate(zip(found, bboxes)):
                 prev = last if i == 0 and last and last[2] == index - 1 else None
                 if prev and _continues(prev[0], table, prev[1], size):
                     rows = table["rows"]
@@ -517,7 +545,7 @@ def _scan(path, password, pages):
                     target["pages"].append(index + 1)
                     continue
                 results.append({"page": index + 1, "pages": [index + 1],
-                                "bbox": _pdf_bbox(page, table["bbox"]), "rows": table["rows"],
+                                "bbox": pdf_box, "rows": table["rows"],
                                 "kind": table["kind"]})
             if found:
                 # the last table on this page, for joining with the next page
@@ -525,6 +553,8 @@ def _scan(path, password, pages):
                 last = (table, size, index, results[-1])
             else:
                 last = None
+    finally:
+        close(pdf)
     return results, textless, len(indices)
 
 
@@ -541,23 +571,48 @@ def _found_or_explain(path, password, pages, auto_ocr=False):
 
     With ``auto_ocr=True``, if no tables were found because pages are scanned
     (have no extractable text), runs OCR into a temporary PDF and retries
-    table extraction automatically.
+    table extraction automatically. When ``pages`` is specified, only the
+    requested pages are OCR'd.
     """
     tables, textless, searched = _scan(path, password, pages)
     if tables:
         return tables
     if auto_ocr and textless:
-        import tempfile
-
         with tempfile.TemporaryDirectory(prefix="pdfm-table-ocr-") as tmp:
+            ocr_src = Path(path)
+            ocr_pw = password
+            page_map = None
+            if pages:
+                # Extract only the requested pages so a 5-page request on a 500-page scan stays fast
+                try:
+                    reader = core.open_pdf(path, password)
+                    indices = list(dict.fromkeys(parse_page_ranges(pages, len(reader.pages))))
+                    if indices and len(indices) < len(reader.pages):
+                        from pypdf import PdfWriter
+
+                        sub_pdf = Path(tmp) / "subset.pdf"
+                        w = PdfWriter()
+                        for idx in indices:
+                            w.add_page(reader.pages[idx])
+                        with open(sub_pdf, "wb") as fh:
+                            w.write(fh)
+                        ocr_src = sub_pdf
+                        ocr_pw = None
+                        page_map = [idx + 1 for idx in indices]
+                except core.PdfManagerError:
+                    pass
             ocr_pdf = Path(tmp) / "ocr.pdf"
             try:
-                core.ocr(path, ocr_pdf, password=password, engine="auto")
+                core.ocr(ocr_src, ocr_pdf, password=ocr_pw, engine="auto")
             except core.PdfManagerError:
                 pass  # fall through to the clear explanation below
             else:
-                tables_ocr, _, _ = _scan(ocr_pdf, None, pages)
+                tables_ocr, _, _ = _scan(ocr_pdf, None, None if page_map else pages)
                 if tables_ocr:
+                    if page_map:
+                        for tbl in tables_ocr:
+                            tbl["page"] = page_map[tbl["page"] - 1]
+                            tbl["pages"] = [page_map[p - 1] for p in tbl["pages"]]
                     return tables_ocr
     ocr = "scanned pages need OCR first (Make searchable)"
     if textless and len(textless) == searched:
@@ -764,7 +819,14 @@ def to_excel(path, output, password=None, pages=None, mode="sheet-per-table", *,
     summary.freeze_panes = "A4"
     _fit_columns(summary, {1: max(len(s) for s in ["Sheet", *sheets]), 2: 6, 3: 5, 4: 4, 5: 7})
     output.parent.mkdir(parents=True, exist_ok=True)
-    book.save(output)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".part", dir=output.parent)
+    os.close(fd)
+    try:
+        book.save(tmp_name)
+        os.replace(tmp_name, output)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     return {"output": output, "tables": len(tables), "sheets": sheets}
 
 
@@ -785,7 +847,13 @@ def to_csv(path, outdir, password=None, pages=None, *, auto_ocr=False):
     files = []
     for number, table in tables:
         target = outdir / f"{Path(path).stem}_p{_page_text(table)}_table{number}.csv"
-        with open(target, "w", newline="", encoding="utf-8-sig") as f:
-            csv.writer(f).writerows([[_csv_safe(c) for c in row] for row in table["rows"]])
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".part", dir=outdir)
+        try:
+            with os.fdopen(fd, "w", newline="", encoding="utf-8-sig") as f:
+                csv.writer(f).writerows([[_csv_safe(c) for c in row] for row in table["rows"]])
+            os.replace(tmp_name, target)
+        except BaseException:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
         files.append(target)
     return {"files": files, "tables": len(files)}

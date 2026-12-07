@@ -480,10 +480,13 @@ def build_parser():
     sp = other("translate", cmd_translate,
                "translate a PDF offline using an installed language pack (side-by-side, bilingual-pages, bilingual, in-place, manga, or text)")
     sp.add_argument("input", metavar="input.pdf", help="PDF to translate")
-    sp.add_argument("--from", dest="from_lang", default="en", help="source language code (default: en)")
+    sp.add_argument("--from", dest="from_lang", default="auto", help="source language code (default: auto)")
     sp.add_argument("--to", dest="to_lang", required=True, help="target language code (e.g. fr, es, de, zh-Hans)")
     sp.add_argument("--mode", choices=("side-by-side", "bilingual-pages", "bilingual", "in-place", "manga", "text"), default="side-by-side",
                     help="output layout mode (default: side-by-side)")
+    sp.add_argument("-p", "--pages", help=PAGES_HELP)
+    sp.add_argument("--auto-ocr", action="store_true", help="run OCR automatically on scanned pages")
+    sp.add_argument("--manga-ai", action="store_true", help="enable Enhanced Manga AI ONNX models")
     sp.add_argument("-o", "--output", help="output file path")
     sp.add_argument("--password", help=f"password for encrypted input (or set {PASSWORD_ENV})")
     sp.add_argument("--json", action="store_true", help="print JSON")
@@ -726,6 +729,7 @@ def build_parser():
     sp.add_argument("--dpi", type=float, default=150.0, help="render DPI (default: 150)")
     sp.add_argument("--format", choices=("webp", "jpg", "png"), default="webp", help="image format (default: webp)")
     sp.add_argument("--quality", type=int, default=88, help="WebP/JPEG quality 50-100 (default: 88)")
+    sp.add_argument("--rtl", action="store_true", help="tag ComicInfo.xml as Right-to-Left manga")
     sp.add_argument("--password", help=f"password for encrypted input (or set {PASSWORD_ENV})")
     sp.add_argument("--json", action="store_true", help="print JSON")
 
@@ -733,6 +737,7 @@ def build_parser():
                "convert a PDF into a clean reflowable EPUB 3.3 e-book")
     sp.add_argument("input", metavar="input.pdf", help="PDF to convert")
     sp.add_argument("-o", "--output", help="output EPUB path")
+    sp.add_argument("-p", "--pages", help=PAGES_HELP)
     sp.add_argument("--title", help="override book title")
     sp.add_argument("--author", help="override book author")
     sp.add_argument("--language", default="en", help="BCP-47 language tag (default: en)")
@@ -819,6 +824,8 @@ def build_parser():
                   out_help="output .xlsx (default: <input>.xlsx), or with --csv a folder (default: "
                            "<input>_tables); with several inputs, a folder")
     sp.add_argument("-p", "--pages", help=PAGES_HELP)
+    sp.add_argument("--auto-ocr", action="store_true",
+                    help="run OCR automatically on scanned pages before extracting tables")
     g = sp.add_mutually_exclusive_group()
     g.add_argument("--one-sheet", action="store_true",
                    help="put all tables on one sheet, one under the other (default: a sheet "

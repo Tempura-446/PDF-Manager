@@ -26,6 +26,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import urllib.parse
 import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -150,13 +153,14 @@ try {
 } finally { $app.Quit() }
 """,
     "powerpoint": _PS_PREFIX + r"""
+$hadPpt = @(Get-Process -Name POWERPNT -ErrorAction SilentlyContinue).Count -gt 0
 $app = Start-Office 'PowerPoint.Application' 'POWERPNT.EXE'
 $app.AutomationSecurity = 3  # msoAutomationSecurityForceDisable: no macros
 try {
   $show = $app.Presentations.Open($env:PDFM_IN, -1, 0, 0)
   $show.SaveAs($env:PDFM_OUT, 32)
   $show.Close()
-} finally { $app.Quit() }
+} finally { if (-not $hadPpt) { $app.Quit() } }
 """,
 }
 
@@ -166,15 +170,46 @@ class TookTooLong(core.PdfManagerError):
 
 
 def _run(command, env=None, what="the conversion", timeout=None):
+    limit = timeout or TIMEOUT
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout or TIMEOUT,
-                                env={**os.environ, **(env or {})},
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired:
-        raise TookTooLong(f"{what} took too long and was stopped") from None
+        proc = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={**os.environ, **(env or {})},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     except OSError as exc:
         raise core.PdfManagerError(f"{what} could not start: {_start_failure(command, exc)}") from None
-    return result
+    deadline = time.monotonic() + limit
+    try:
+        while True:
+            progress.check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                try:
+                    proc.communicate(timeout=5)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                raise TookTooLong(f"{what} took too long and was stopped") from None
+            try:
+                stdout, stderr = proc.communicate(timeout=min(0.4, remaining))
+                return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+            except subprocess.TimeoutExpired:
+                continue
+    except progress.Cancelled:
+        proc.terminate()
+        try:
+            proc.communicate(timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            proc.kill()
+            try:
+                proc.communicate(timeout=3)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        raise
 
 
 def _start_failure(command, exc):
@@ -252,7 +287,7 @@ def _libreoffice(src, dst, target, import_filter=None):
         command += ["--convert-to", target, "--outdir", str(tmp / "out"), str(Path(src).resolve())]
         result = _run(command, what="LibreOffice")
         produced = list((tmp / "out").glob("*")) if (tmp / "out").exists() else []
-        if not produced:
+        if result.returncode != 0 or not produced or produced[0].stat().st_size == 0:
             detail = " ".join((result.stderr or result.stdout).split())[-300:]
             raise core.PdfManagerError(f"LibreOffice could not convert {Path(src).name}: {detail}")
         Path(dst).parent.mkdir(parents=True, exist_ok=True)
@@ -268,6 +303,7 @@ def _libreoffice(src, dst, target, import_filter=None):
 # does when it's automated. "Best available" then uses ZPDF's own converter
 # for the rest of this run of the app instead of waiting each time.
 _word_stalled = False
+_WORD_STALL_LOCK = threading.Lock()
 
 
 def _word_time_limit(pages):
@@ -298,7 +334,9 @@ def pdf_to_word(path, output, engine="auto", password=None, notes=None):
                     "Microsoft Word isn't installed on this computer: choose the Built-in converter "
                     "(or Best available) instead, or install Word and try again")
             return _powershell(PS_PDF_TO_WORD, src, output, "Microsoft Word"), "word"
-        if engine == "auto" and has_word() and not _word_stalled:
+        with _WORD_STALL_LOCK:
+            stalled = _word_stalled
+        if engine == "auto" and has_word() and not stalled:
             try:
                 pages = len(reader.pages)
             except Exception:  # an unusual file: Word gets the shortest time
@@ -307,7 +345,9 @@ def pdf_to_word(path, output, engine="auto", password=None, notes=None):
                 return _powershell(PS_PDF_TO_WORD, src, output, "Microsoft Word",
                                    timeout=_word_time_limit(pages)), "word"
             except core.PdfManagerError as exc:
-                _word_stalled = _word_stalled or isinstance(exc, TookTooLong)
+                if isinstance(exc, TookTooLong):
+                    with _WORD_STALL_LOCK:
+                        _word_stalled = True
                 output.unlink(missing_ok=True)
                 if notes is not None:
                     notes.append(f"{exc}, so the built-in converter was used instead."[:400])
@@ -413,13 +453,14 @@ def _runs_xml(segments, links, heading, link_id):
             look += '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/>'
         link = links[char.link] if char.link is not None and char.link < len(links) else None
         uri = link.get("uri") if link else None
-        if uri != open_link:
+        rid = link_id(uri) if uri else None
+        if rid != open_link:
             if open_link:
                 out.append("</w:hyperlink>")
-            if uri:
-                out.append(f'<w:hyperlink r:id="{link_id(uri)}">')
-            open_link = uri
-        if uri:
+            if rid:
+                out.append(f'<w:hyperlink r:id="{rid}">')
+            open_link = rid
+        if rid:
             look = '<w:rStyle w:val="Hyperlink"/>' + look
         out.append(f"<w:r>{f'<w:rPr>{look}</w:rPr>' if look else ''}{_text_xml(text)}</w:r>")
     if open_link:
@@ -470,15 +511,20 @@ def _write_docx(pages, output, title=""):
     link_ids = {}
 
     def link_id(uri):
-        if uri not in link_ids:
-            link_ids[uri] = f"rIdLink{len(link_ids) + 1}"
-            target = escape(_XML_BAD.sub("", uri), {chr(34): "&quot;"})
-            rels.append(f'<Relationship Id="{link_ids[uri]}" Type="http://schemas.openxmlformats.org/'
+        clean_uri = _XML_BAD.sub("", str(uri or "")).strip()
+        if not clean_uri:
+            return None
+        if clean_uri not in link_ids:
+            link_ids[clean_uri] = f"rIdLink{len(link_ids) + 1}"
+            encoded = urllib.parse.quote(clean_uri, safe=":/?#[]@!$&'()*+,;=%~")
+            target = escape(encoded, {chr(34): "&quot;"})
+            rels.append(f'<Relationship Id="{link_ids[clean_uri]}" Type="http://schemas.openxmlformats.org/'
                         f'officeDocument/2006/relationships/hyperlink" Target="{target}" '
                         'TargetMode="External"/>')
-        return link_ids[uri]
+        return link_ids[clean_uri]
 
     for number, items in enumerate(pages):
+        progress.check()
         if number:
             body.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
         for item in items:
@@ -504,7 +550,7 @@ def _write_docx(pages, output, title=""):
                 rels.append(f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/'
                             f'officeDocument/2006/relationships/image" Target="media/{name}"/>')
                 width = min(item["width"], max_width_pt)
-                height = width * image.height / image.width
+                height = width * image.height / max(image.width, 1)
                 body.append(_image_xml(rid, picture, int(width * emu_per_pt), int(height * emu_per_pt)))
     document = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -526,15 +572,22 @@ def _write_docx(pages, output, title=""):
         f'<dc:title>{escape(_XML_BAD.sub("", title))}</dc:title><dc:creator>ZPDF</dc:creator></cp:coreProperties>')
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", _CONTENT_TYPES)
-        z.writestr("_rels/.rels", _RELS)
-        z.writestr("docProps/core.xml", core_props)
-        z.writestr("word/document.xml", document)
-        z.writestr("word/styles.xml", _styles())
-        z.writestr("word/_rels/document.xml.rels", doc_rels)
-        for name, data in media:
-            z.writestr(f"word/media/{name}", data)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".part", dir=output.parent)
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp_name, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", _CONTENT_TYPES)
+            z.writestr("_rels/.rels", _RELS)
+            z.writestr("docProps/core.xml", core_props)
+            z.writestr("word/document.xml", document)
+            z.writestr("word/styles.xml", _styles())
+            z.writestr("word/_rels/document.xml.rels", doc_rels)
+            for name, data in media:
+                z.writestr(f"word/media/{name}", data)
+        os.replace(tmp_name, output)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     return output
 
 
@@ -555,7 +608,7 @@ def _wrap(line, font, size, room):
     from reportlab.pdfbase import pdfmetrics
 
     if font.startswith("Courier"):  # every character is 0.6 em wide
-        chars = int(room / (size * 0.6))
+        chars = max(1, int(room / (size * 0.6)))
         return [line[i:i + chars] for i in range(0, max(len(line), 1), chars)]
     pieces, start, width = [], 0, 0.0
     for i, char in enumerate(line):
@@ -848,17 +901,35 @@ _LOCAL_PAGE_POLICY = ("default-src 'none'; img-src data: file:; style-src 'unsaf
 
 
 def _locked_copy(page, copy):
-    """A copy of ``page`` at ``copy`` that starts with the policy above and a
-    <base> pointing at the page's folder, so its own pictures still show."""
+    """A copy of ``page`` at ``copy`` with the CSP policy and a <base>
+    pointing at the page's folder, injected inside <head> (or after
+    <!DOCTYPE> / <html>) so HTML5 stays in Standards Mode and XHTML stays
+    well-formed."""
     data = page.read_bytes()
-    head = (f'<meta http-equiv="Content-Security-Policy" content="{_LOCAL_PAGE_POLICY}">'
-            f'<base href="{page.resolve().parent.as_uri()}/">')
-    for bom, codec in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
-        if data.startswith(bom):
-            copy.write_bytes(bom + head.encode(codec) + data[len(bom):])
-            return copy
-    bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
-    copy.write_bytes(bom + head.encode("ascii") + data[len(bom):])
+    is_xhtml = page.suffix.lower() == ".xhtml"
+    close = " />" if is_xhtml else ">"
+    head = (f'<meta http-equiv="Content-Security-Policy" content="{_LOCAL_PAGE_POLICY}"{close}'
+            f'<base href="{page.resolve().parent.as_uri()}/"{close}')
+    bom, codec = b"", "utf-8"
+    for b_sig, c_name in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"), (b"\xef\xbb\xbf", "utf-8")):
+        if data.startswith(b_sig):
+            bom, codec = b_sig, c_name
+            break
+    text = data[len(bom):].decode(codec, errors="surrogateescape")
+    m = re.search(r"<head\b[^>]*>", text, re.IGNORECASE)
+    if m:
+        injected = text[:m.end()] + head + text[m.end():]
+    else:
+        m_html = re.search(r"<html\b[^>]*>", text, re.IGNORECASE)
+        if m_html:
+            injected = text[:m_html.end()] + f"<head>{head}</head>" + text[m_html.end():]
+        else:
+            m_doc = re.search(r"<!DOCTYPE\b[^>]*>", text, re.IGNORECASE)
+            if m_doc:
+                injected = text[:m_doc.end()] + head + text[m_doc.end():]
+            else:
+                injected = head + text
+    copy.write_bytes(bom + injected.encode(codec, errors="surrogateescape"))
     return copy
 
 
@@ -880,7 +951,6 @@ def html_to_pdf(source, output, timeout=120):
     else:
         import ipaddress
         import socket
-        import urllib.parse
         from pdfmanager import policy
 
         try:
@@ -891,7 +961,7 @@ def html_to_pdf(source, output, timeout=120):
         host = (parsed.hostname or "").strip().lower()
         if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".localhost"):
             raise core.PdfManagerError("addresses on this computer (localhost) can't be printed")
-        # Check literal IP first (handles IPv4, IPv6, IPv6-mapped IPv4, decimal/hex via getaddrinfo).
+        # Check literal IP first (handles IPv4, IPv6, IPv6-mapped IPv4, private/reserved/multicast).
         def _is_blocked_ip(ip_str: str) -> bool:
             try:
                 ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
@@ -899,19 +969,26 @@ def html_to_pdf(source, output, timeout=120):
                 return False
             if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
                 ip = ip.ipv4_mapped
-            return ip.is_loopback or ip.is_link_local or ip.is_unspecified
+            return (
+                ip.is_loopback
+                or ip.is_link_local
+                or ip.is_unspecified
+                or ip.is_private
+                or ip.is_reserved
+                or ip.is_multicast
+            )
 
         if _is_blocked_ip(host):
-            raise core.PdfManagerError("addresses on this computer (localhost) can't be printed")
+            raise core.PdfManagerError("addresses on this computer or private network (localhost) can't be printed")
         try:
             infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
             for info in infos:
                 if _is_blocked_ip(info[4][0]):
-                    raise core.PdfManagerError("addresses on this computer (localhost) can't be printed")
+                    raise core.PdfManagerError("addresses on this computer or private network (localhost) can't be printed")
         except core.PdfManagerError:
             raise
-        except OSError:
-            pass
+        except OSError as exc:
+            raise core.PdfManagerError(f"could not resolve host {host!r}: {exc}") from None
         local = None
     browser = find_browser()
     if browser:
@@ -955,7 +1032,12 @@ def html_to_pdf(source, output, timeout=120):
         return output, ("Microsoft Edge" if "edge" in stem else
                         "Google Chrome" if "google" in str(browser).lower() else "Chromium")
     if address.startswith("file:") and find_libreoffice():
-        _libreoffice(Path(source), output, "pdf:writer_web_pdf_Export")
+        if local is not None and local.suffix.lower() in (".html", ".htm", ".xhtml"):
+            with tempfile.TemporaryDirectory(prefix="pdfm-lo-html-") as tmp:
+                locked = _locked_copy(local, Path(tmp) / f"page{local.suffix.lower()}")
+                _libreoffice(locked, output, "pdf:writer_web_pdf_Export")
+        else:
+            _libreoffice(Path(source), output, "pdf:writer_web_pdf_Export")
         return output, "LibreOffice"
     if address.startswith("file:"):
         raise core.PdfManagerError(
