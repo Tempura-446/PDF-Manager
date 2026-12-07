@@ -407,8 +407,8 @@ def test_core_ocr_lets_the_language_choose_the_engine(tmp_path, monkeypatch):
     used = []
     monkeypatch.setattr(ocr, "_run_tesseract", lambda *a, **k: used.append("tesseract"))
     monkeypatch.setattr(ocr, "_run_builtin", lambda *a, **k: used.append("builtin"))
-    monkeypatch.setattr(ocr.os, "replace", lambda a, b: None)
     scan = ocrpages.scan_pdf(Image.new("L", (100, 100), 255), tmp_path / "s.pdf", dpi=72)
+    monkeypatch.setattr(ocr.os, "replace", lambda a, b: None)
     core.ocr(scan, tmp_path / "o.pdf", language="heb")
     core.ocr(scan, tmp_path / "o2.pdf", language="eng")
     assert used == ["tesseract", "builtin"]
