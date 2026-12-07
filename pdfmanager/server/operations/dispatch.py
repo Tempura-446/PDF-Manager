@@ -332,7 +332,10 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
                       for e in found])
     elif op == "pdfa":
         level = opts.get("level") or "2"
-        archive.to_pdfa(src, out, level=level, password=password, notes=notes)
+        engine = str(opts.get("engine") or "auto").strip().lower()
+        if engine not in ("auto", "builtin", "ghostscript"):
+            raise UserError(f"unknown PDF/A converter {engine!r}")
+        archive.to_pdfa(src, out, level=level, engine=engine, password=password, notes=notes)
         try:
             checked = pdfacheck.check(out, level=f"{level}b", engine="builtin")
             notes.append(f"{src.name}: checked: {pdfacheck.summary(checked)}")
@@ -481,8 +484,13 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
                          f"{'it' if len(can_run) == 1 else 'them'} only if you trust who sent this PDF.")
         return found["images"] + found["attachments"]
     elif op == "to-images":
+        img_fmt = str(opts.get("format") or "png").strip().lower()
+        if img_fmt == "jpeg":
+            img_fmt = "jpg"
+        if img_fmt not in ("png", "jpg", "webp", "tiff", "tif", "bmp"):
+            raise UserError(f"unsupported image format {img_fmt!r}")
         return core.pdf_to_images(src, out_dir / f"{src.stem}_images",
-                                  _num(opts.get("dpi"), int, 150), opts.get("format") or "png",
+                                  _num(opts.get("dpi"), int, 150), img_fmt,
                                   _pages(opts), password)
     elif op == "pdf-to-cbz":
         from pdfmanager import cbz
@@ -495,6 +503,7 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
             password=password,
             dpi=_num(opts.get("dpi"), float, 150.0),
             image_format=opts.get("format") or "webp",
+            quality=max(50, min(100, _num(opts.get("quality"), int, 88))),
             comic_info={
                 "Title": src.stem,
                 "Manga": "YesAndRightToLeft" if manga_rtl else "No",
@@ -509,6 +518,7 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
             src,
             out,
             password=password,
+            pages=_pages(opts),
             title=(opts.get("title") or "").strip() or None,
             author=(opts.get("author") or "").strip() or None,
             language=(opts.get("language") or "en").strip() or "en",
@@ -537,7 +547,7 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
         notes.append(f"{src.name}: typeset {res['pages']} page(s) across {res['chapters']} chapter(s) ({preset}).")
     elif op == "text":
         out = out.with_suffix(".txt")
-        if not core.extract_text(src, out, None, password).strip():
+        if not core.extract_text(src, out, _pages(opts), password).strip():
             # Not an empty text file: said, and (with other files) left out.
             out.unlink()
             notes.append(f"{src.name} has no text to copy: its pages are pictures or drawings. "
@@ -598,6 +608,10 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
         if made["textless"]:
             summary += " (no text found — run OCR first)"
         notes.append(f"{src.name}: {summary}")
+        if made.get("assets_dir") and made.get("images"):
+            assets_dir = Path(made["assets_dir"])
+            if assets_dir.is_dir():
+                return [out, *(p for p in sorted(assets_dir.iterdir()) if p.is_file())]
     elif op == "translate":
         from pdfmanager import translate
 
@@ -670,7 +684,7 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
             src, out,
             pages=str(opts.get("pages") or "").strip() or None,
             voice=str(opts.get("voice") or "af_heart"),
-            speed=float(opts.get("speed") or 1.0),
+            speed=_num(opts.get("speed"), float, 1.0),
             password=password,
         )
         notes.append(
@@ -688,7 +702,7 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
             fmt=fmt,
             pages=str(opts.get("pages") or "").strip() or None,
             password=password,
-            max_cards=max(5, min(200, int(opts.get("max_cards") or 40))),
+            max_cards=max(5, min(200, _num(opts.get("max_cards"), int, 40))),
             use_ai=_bool(opts.get("use_ai", False)),
         )
         notes.append(

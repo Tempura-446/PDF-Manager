@@ -187,6 +187,10 @@ def _app(count):
 # Slides
 # --------------------------------------------------------------------------
 
+def _attr(value):
+    return quoteattr(_BAD.sub("", str(value or "")))
+
+
 class _Slide:
     """One slide's shapes and relationships."""
 
@@ -199,7 +203,7 @@ class _Slide:
         rid = f"rId{len(self.rels) + 1}"
         mode = ' TargetMode="External"' if external else ""
         self.rels.append(f'<Relationship Id="{rid}" Type="{REL}/{kind}" '
-                         f'Target={quoteattr(target)}{mode}/>')
+                         f'Target={_attr(target)}{mode}/>')
         return rid
 
     def shape_id(self):
@@ -223,10 +227,10 @@ class _Slide:
 def _picture(slide, rid, x, y, w, h, name):
     n = slide.shape_id()
     slide.shapes.append(
-        f'<p:pic><p:nvPicPr><p:cNvPr id="{n}" name={quoteattr(name)}/><p:cNvPicPr>'
+        f'<p:pic><p:nvPicPr><p:cNvPr id="{n}" name={_attr(name)}/><p:cNvPicPr>'
         '<a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>'
         f'<p:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
-        f'<p:spPr><a:xfrm><a:off x="{_emu(x)}" y="{_emu(y)}"/><a:ext cx="{_emu(w)}" cy="{_emu(h)}"/>'
+        f'<p:spPr><a:xfrm><a:off x="{_emu(x)}" y="{_emu(y)}"/><a:ext cx="{max(1, _emu(w))}" cy="{max(1, _emu(h))}"/>'
         '</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>')
 
 
@@ -243,7 +247,7 @@ def _run(text, char, scale, link_rids, lang):
     size = max(100, min(400000, int(round(char.size * (1.5 if raised else 1) * scale * 100))))
     alpha = '<a:alpha val="0"/>' if char.hidden else ""
     fill = f'<a:solidFill><a:srgbClr val="{layout.hex_color(char.color)}">{alpha}</a:srgbClr></a:solidFill>'
-    face = quoteattr(char.family)
+    face = _attr(char.family)
     link = link_rids.get(char.link, "")
     attrs = f'{lang}sz="{size}" b="{int(char.bold)}" i="{int(char.italic)}" dirty="0"'
     if raised:
@@ -293,7 +297,7 @@ def _text_box(slide, block, place, scale, link_rids, lang):
     width += extra
     cx, cy = layout.to_page(block.angle, x0 + width / 2, top + height / 2)
     cx, cy = place(cx, cy)
-    w, h = width * scale, height * scale
+    w, h = max(1.0, width * scale), max(1.0, height * scale)
     rot = f' rot="{int(block.angle * 60000)}"' if block.angle else ""
     wrap = "square" if any(len(p) > 1 for p in block.paragraphs) else "none"
     paragraphs = []
@@ -305,11 +309,12 @@ def _text_box(slide, block, place, scale, link_rids, lang):
             found = para[0].marker()
             if found:  # a hanging indent: the marker, a tab, the text
                 marker, rest_x = found[0], found[1] - block.x0
+            rest_x = max(0.0, rest_x)
             if first_x > 0.5 or rest_x > 0.5:
-                indent = f' marL="{_emu(rest_x * scale)}" indent="{_emu((first_x - rest_x) * scale)}"'
+                indent = f' marL="{max(0, _emu(rest_x * scale))}" indent="{_emu((first_x - rest_x) * scale)}"'
         algn = block.align if not (block.align == "just" and len(para) == 1) else "l"
         runs = "".join(_run(t, c, scale, link_rids, lang) for t, c in _paragraph_runs(para, marker))
-        end = max(100, int(round(para[-1].size * scale * 100)))
+        end = max(100, min(400000, int(round(para[-1].size * scale * 100))))
         paragraphs.append(
             f'<a:p><a:pPr algn="{algn}"{indent}><a:lnSpc>{line_spacing}</a:lnSpc>'
             '<a:spcBef><a:spcPts val="0"/></a:spcBef><a:spcAft><a:spcPts val="0"/></a:spcAft>'
@@ -319,7 +324,7 @@ def _text_box(slide, block, place, scale, link_rids, lang):
     slide.shapes.append(
         f'<p:sp><p:nvSpPr><p:cNvPr id="{n}" name="{name}"/><p:cNvSpPr txBox="1"/><p:nvPr/>'
         f'</p:nvSpPr><p:spPr><a:xfrm{rot}><a:off x="{_emu(cx - w / 2)}" y="{_emu(cy - h / 2)}"/>'
-        f'<a:ext cx="{_emu(w)}" cy="{_emu(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/>'
+        f'<a:ext cx="{max(1, _emu(w))}" cy="{max(1, _emu(h))}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/>'
         '</a:prstGeom><a:noFill/></p:spPr><p:txBody>'
         f'<a:bodyPr wrap="{wrap}" lIns="0" tIns="0" rIns="0" bIns="0" rtlCol="0" anchor="t">'
         '<a:noAutofit/></a:bodyPr><a:lstStyle/>' + "".join(paragraphs) + '</p:txBody></p:sp>')
@@ -379,10 +384,13 @@ def pdf_to_pptx(path, output, password=None, pages=None, mode="editable"):
 def _write_slides(z, doc, editable):
     """Write the slides and their pictures into the zip, a page at a time.
     Returns (slides, text boxes, slide size, picture file types)."""
-    sizes = [doc.size(index) for index in doc.indices]
+    sizes = []
+    for index in doc.indices:
+        progress.check()
+        sizes.append(doc.size(index))
     width, height = _slide_size(sizes)
     numbers = {index + 1: k + 1 for k, index in enumerate(doc.indices)}
-    lang = (f"lang={quoteattr(doc.lang)} "
+    lang = (f"lang={_attr(doc.lang)} "
             if re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}", doc.lang) else "")
     boxes, extensions = 0, set()
     for k, index in enumerate(doc.indices):
@@ -390,8 +398,9 @@ def _write_slides(z, doc, editable):
         number = k + 1
         page = doc.page(index)
         slide = _Slide(number)
-        scale = min(width / page.width, height / page.height)
-        dx, dy = (width - page.width * scale) / 2, (height - page.height * scale) / 2
+        pw, ph = max(float(page.width or 0), 1.0), max(float(page.height or 0), 1.0)
+        scale = min(width / pw, height / ph)
+        dx, dy = (width - pw * scale) / 2, (height - ph * scale) / 2
         with_text = editable and doc.has_background(index)
         image = doc.render(index, BACKGROUND_DPI if with_text else PICTURE_DPI,
                            without_text=with_text)
@@ -402,7 +411,7 @@ def _write_slides(z, doc, editable):
         if with_text and abs(dx) < 0.5 and abs(dy) < 0.5:
             slide.background = rid  # the page fills the slide
         else:
-            _picture(slide, rid, dx, dy, page.width * scale, page.height * scale,
+            _picture(slide, rid, dx, dy, pw * scale, ph * scale,
                      f"Page {page.number}")
         if with_text:
             link_rids = {}

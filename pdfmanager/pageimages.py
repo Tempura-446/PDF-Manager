@@ -158,17 +158,31 @@ def _image_stream(data):
         image.load()
     except Exception:
         raise core.PdfManagerError("that file isn't a picture ZPDF can read (use PNG or JPEG)") from None
-    upright = ImageOps.exif_transpose(image) or image
+    exif_orient = None
+    try:
+        exif_orient = image.getexif().get(274)
+    except Exception:
+        exif_orient = None
     stream = StreamObject()
-    if image.format == "JPEG" and image.mode in ("RGB", "L") and upright is image:
+    if (
+        image.format == "JPEG"
+        and image.mode in ("RGB", "L")
+        and exif_orient in (None, 1)
+        and not image.info.get("progressive")
+    ):
         stream._data = data
         stream[NameObject("/Filter")] = NameObject("/DCTDecode")
         space = "/DeviceRGB" if image.mode == "RGB" else "/DeviceGray"
         smask = None
     else:
-        image = upright
+        image = ImageOps.exif_transpose(image) or image
         alpha = image.convert("RGBA").getchannel("A") if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info else None
-        rgb = image.convert("L") if image.mode in ("L", "LA", "1", "I", "I;16") else image.convert("RGB")
+        if image.mode.startswith("I"):
+            rgb = image.convert("I").point(lambda v: v / 256).convert("L")
+        elif image.mode in ("L", "LA", "1"):
+            rgb = image.convert("L")
+        else:
+            rgb = image.convert("RGB")
         stream._data = zlib.compress(rgb.tobytes(), 6)
         stream[NameObject("/Filter")] = NameObject("/FlateDecode")
         space = "/DeviceGray" if rgb.mode == "L" else "/DeviceRGB"
@@ -179,10 +193,12 @@ def _image_stream(data):
             smask.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Image"),
                           NameObject("/Width"): NumberObject(alpha.width), NameObject("/Height"): NumberObject(alpha.height),
                           NameObject("/ColorSpace"): NameObject("/DeviceGray"), NameObject("/BitsPerComponent"): NumberObject(8),
-                          NameObject("/Filter"): NameObject("/FlateDecode")})
+                          NameObject("/Filter"): NameObject("/FlateDecode"),
+                          NameObject("/Length"): NumberObject(len(smask._data))})
     stream.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Image"),
                    NameObject("/Width"): NumberObject(image.width), NameObject("/Height"): NumberObject(image.height),
-                   NameObject("/ColorSpace"): NameObject(space), NameObject("/BitsPerComponent"): NumberObject(8)})
+                   NameObject("/ColorSpace"): NameObject(space), NameObject("/BitsPerComponent"): NumberObject(8),
+                   NameObject("/Length"): NumberObject(len(stream._data))})
     return stream, smask, image.width, image.height
 
 
@@ -255,6 +271,8 @@ def edit_images(path, output, changes, password=None, pictures=None):
                     name = new_name
                     # fitted inside the box without stretching
                     tw, th = target[2] - target[0], target[3] - target[1]
+                    if tw <= 0 or th <= 0:
+                        raise core.PdfManagerError("replacement picture box must have positive width and height")
                     scale = min(tw / pw, th / ph)
                     fw, fh = pw * scale, ph * scale
                     target = [target[0] + (tw - fw) / 2, target[1] + (th - fh) / 2, target[0] + (tw + fw) / 2, target[1] + (th + fh) / 2]
@@ -292,6 +310,6 @@ def edit_images(path, output, changes, password=None, pictures=None):
         content.operations = new_ops
         stream = DecodedStreamObject()
         stream.set_data(content.get_data())
-        page[NameObject("/Contents")] = writer._add_object(stream)
+        page[NameObject("/Contents")] = writer._add_object(stream.flate_encode())
     core._write(writer, output)
     return done

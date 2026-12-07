@@ -58,6 +58,7 @@ SAFE_INPUT_FILENAMES: dict[str, str] = {ext: f"input{ext}" for ext in sorted(ALL
 
 _CACHE_LOCK = threading.Lock()
 _CACHE: collections.OrderedDict[tuple, bytes] = collections.OrderedDict()
+_INFLIGHT: dict[tuple, threading.Event] = {}
 _CACHE_MAX = 12
 _CACHE_MAX_BYTES = 150 * 1024 * 1024  # 150 MB cap
 
@@ -177,11 +178,18 @@ def _render_paragraphs_pdf(
 
 
 def _safe_xml_root(data: bytes) -> ET.Element:
-    """Parse XML bytes safely (rejecting DTD/ENTITY declarations against XXE)."""
-    head = data[:4096].upper()
-    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
-        # Strip DTD/ENTITY preamble (including internal [...] subset) before parsing
-        data = re.sub(rb"<!DOCTYPE[^\[>]*(?:\[[^\]]*\])?\s*>", b"", data, count=1, flags=re.I | re.S)
+    """Parse XML bytes safely, unconditionally rejecting DTD/ENTITY declarations."""
+    from xml.parsers import expat
+
+    def _forbid(*_args, **_kwargs):
+        raise ValueError("XML DTD/ENTITY declarations are not allowed")
+
+    ep = expat.ParserCreate()
+    ep.StartDoctypeDeclHandler = _forbid
+    ep.EntityDeclHandler = _forbid
+    ep.UnparsedEntityDeclHandler = _forbid
+    ep.ExternalEntityRefHandler = _forbid
+    ep.Parse(data, True)
     return ET.fromstring(data)
 
 
@@ -275,15 +283,104 @@ def _text_or_data_to_pdf(src: Path, output_pdf: Path) -> None:
     _render_paragraphs_pdf(output_pdf, src.name, blocks)
 
 
+def _rtf_to_text(raw: str) -> str:
+    """Extract readable text from RTF, skipping header/destination groups and decoding \\'hh escapes."""
+    skip_dests = {"fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header", "footer",
+                  "headerl", "headerr", "headerf", "footerl", "footerr", "footerf", "listtable",
+                  "listoverridetable", "revtbl", "rsidtbl", "generator", "datastore", "themedata"}
+    out: list[str] = []
+    stack: list[bool] = []  # whether current group is skipped
+    skip = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == "{":
+            stack.append(skip)
+            i += 1
+            if i + 1 < n and raw[i:i + 2] == "\\*":
+                skip = True
+                i += 2
+        elif ch == "}":
+            skip = stack.pop() if stack else False
+            i += 1
+        elif ch == "\\":
+            i += 1
+            if i >= n:
+                break
+            nxt = raw[i]
+            if nxt in ("\\", "{", "}"):
+                if not skip:
+                    out.append(nxt)
+                i += 1
+            elif nxt == "'":
+                hex_s = raw[i + 1:i + 3]
+                if len(hex_s) == 2:
+                    try:
+                        b = bytes.fromhex(hex_s)
+                        if not skip:
+                            out.append(b.decode("cp1252", errors="replace"))
+                        i += 3
+                        continue
+                    except ValueError:
+                        pass
+                i += 1
+            elif nxt in ("\r", "\n"):
+                if not skip:
+                    out.append("\n")
+                i += 1
+            elif nxt == "~":
+                if not skip:
+                    out.append(" ")
+                i += 1
+            elif nxt.isalpha():
+                j = i
+                while j < n and raw[j].isalpha():
+                    j += 1
+                word = raw[i:j]
+                k = j
+                if k < n and raw[k] == "-":
+                    k += 1
+                while k < n and raw[k].isdigit():
+                    k += 1
+                if k < n and raw[k] == " ":
+                    k += 1
+                i = k
+                if word in skip_dests:
+                    skip = True
+                elif not skip:
+                    if word in ("par", "line"):
+                        out.append("\n")
+                    elif word == "tab":
+                        out.append("\t")
+                    elif word == "u" and j < k:
+                        num_str = raw[j:k].strip()
+                        try:
+                            cp = int(num_str)
+                            if cp < 0:
+                                cp += 65536
+                            if 0 <= cp <= 0x10FFFF:
+                                out.append(chr(cp))
+                        except ValueError:
+                            pass
+            else:
+                i += 1
+        elif ch in ("\r", "\n"):
+            i += 1
+        else:
+            if not skip:
+                out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _office_pure_python_fallback(src: Path, output_pdf: Path) -> bool:
     """Pure-Python offline fallback for .docx/.xlsx/.pptx/.odt/.rtf when LibreOffice is absent."""
     ext = src.suffix.lower()
     blocks: list[tuple[str, str]] = []
     if ext == ".rtf":
         raw = src.read_text(encoding="latin-1", errors="replace")
-        # Strip RTF control groups and control words cleanly
-        plain = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", raw)
-        plain = plain.replace("{", "").replace("}", "")
+        plain = _rtf_to_text(raw)
         for para in re.split(r"\r?\n+", plain):
             s = " ".join(para.split())
             if s:
@@ -353,7 +450,10 @@ def _office_pure_python_fallback(src: Path, output_pdf: Path) -> bool:
                 for si in sroot.iter():
                     if si.tag.endswith("}si") or si.tag == "si":
                         shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t"))
-            sheets = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+            sheets = sorted(
+                (n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")),
+                key=lambda s: int(re.search(r"(\d+)", Path(s).stem).group(1)) if re.search(r"(\d+)", Path(s).stem) else 0,
+            )
             for idx, sname in enumerate(sheets, 1):
                 root = _safe_xml_root(_read_capped(zf, sname))
                 lines = []
@@ -363,6 +463,15 @@ def _office_pure_python_fallback(src: Path, output_pdf: Path) -> bool:
                     vals = []
                     for c in row:
                         t_attr = c.attrib.get("t", "")
+                        if t_attr == "inlineStr":
+                            is_el = next((ch for ch in c if ch.tag.endswith("}is") or ch.tag == "is"), None)
+                            if is_el is not None:
+                                inline_txt = "".join(
+                                    t.text or "" for t in is_el.iter() if t.tag.endswith("}t") or t.tag == "t"
+                                )
+                                if inline_txt:
+                                    vals.append(inline_txt)
+                            continue
                         v_el = next((ch for ch in c if ch.tag.endswith("}v") or ch.tag == "v"), None)
                         if v_el is None or v_el.text is None:
                             continue
@@ -383,20 +492,11 @@ def _office_pure_python_fallback(src: Path, output_pdf: Path) -> bool:
 
 
 def image_file_to_pdf(src: Path, output_pdf: Path) -> None:
-    """Convert any image (including multi-page TIFFs & multi-frame GIFs) into a PDF."""
-    from PIL import Image, ImageSequence
+    """Convert any image (including multi-page TIFFs & multi-frame GIFs) into a PDF
+    streaming per frame with EXIF orientation, white-composited alpha, and 16-bit scaling."""
+    from pdfmanager import core
 
-    with Image.open(src) as im:
-        frames = []
-        for frame in ImageSequence.Iterator(im):
-            rgb = frame.convert("RGB")
-            frames.append(rgb)
-            if len(frames) >= 500:
-                break
-        if not frames:
-            raise ValueError(f"no image frames in {src.name}")
-        first, rest = frames[0], frames[1:]
-        first.save(str(output_pdf), format="PDF", save_all=bool(rest), append_images=rest, resolution=150.0)
+    core.images_to_pdf([Path(src)], Path(output_pdf))
 
 
 def to_pdf(src_path, output_pdf) -> Path:
@@ -472,36 +572,61 @@ def to_pdf(src_path, output_pdf) -> Path:
 
 
 def to_pdf_bytes_cached(path) -> bytes | Exception:
-    """Convert ``path`` to PDF bytes with a bounded 150 MB thread-safe LRU cache.
+    """Convert ``path`` to PDF bytes with a bounded 150 MB thread-safe LRU cache
+    and singleflight deduplication so concurrent callers share one conversion.
 
     Returns PDF ``bytes`` on success or the caught ``Exception`` on failure
     (preserving compatibility with ``reader_routes._get_cbz_open_cached``).
     """
     p = Path(path)
-    st = p.stat()
-    cache_key = (str(p.resolve()), st.st_mtime_ns, st.st_size)
-    with _CACHE_LOCK:
-        hit = _CACHE.get(cache_key)
-        if hit is not None:
-            _CACHE.move_to_end(cache_key)
-            return hit
+    try:
+        st = p.stat()
+    except OSError as exc:
+        return exc
 
-    with tempfile.TemporaryDirectory(prefix="pdfm-univ-") as tmp:
-        out_path = Path(tmp) / "doc.pdf"
+    if file_ext(p) == ".pdf":
         try:
-            to_pdf(p, out_path)
-        except Exception as exc:  # noqa: BLE001 - report conversion failure cleanly
+            return p.read_bytes()
+        except OSError as exc:
             return exc
-        pdf_bytes = out_path.read_bytes()
 
-    with _CACHE_LOCK:
-        _CACHE[cache_key] = pdf_bytes
-        _CACHE.move_to_end(cache_key)
-        while len(_CACHE) > _CACHE_MAX or (
-            len(_CACHE) > 1 and sum(len(v) for v in _CACHE.values()) > _CACHE_MAX_BYTES
-        ):
-            _CACHE.popitem(last=False)
-    return pdf_bytes
+    cache_key = (str(p.resolve()), st.st_mtime_ns, st.st_size)
+    while True:
+        with _CACHE_LOCK:
+            hit = _CACHE.get(cache_key)
+            if hit is not None:
+                _CACHE.move_to_end(cache_key)
+                return hit
+            waiter = _INFLIGHT.get(cache_key)
+            if waiter is None:
+                my_event = threading.Event()
+                _INFLIGHT[cache_key] = my_event
+                break
+        waiter.wait(timeout=120.0)
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="pdfm-univ-") as tmp:
+            out_path = Path(tmp) / "doc.pdf"
+            try:
+                to_pdf(p, out_path)
+            except Exception as exc:  # noqa: BLE001 - report conversion failure cleanly
+                return exc
+            pdf_bytes = out_path.read_bytes()
+
+        if len(pdf_bytes) <= _CACHE_MAX_BYTES:
+            with _CACHE_LOCK:
+                _CACHE[cache_key] = pdf_bytes
+                _CACHE.move_to_end(cache_key)
+                while len(_CACHE) > _CACHE_MAX or (
+                    len(_CACHE) > 1 and sum(len(v) for v in _CACHE.values()) > _CACHE_MAX_BYTES
+                ):
+                    _CACHE.popitem(last=False)
+        return pdf_bytes
+    finally:
+        with _CACHE_LOCK:
+            ev = _INFLIGHT.pop(cache_key, None)
+        if ev is not None:
+            ev.set()
 
 
 def extract_text_pages(path) -> list[tuple[int, str]]:
@@ -510,6 +635,8 @@ def extract_text_pages(path) -> list[tuple[int, str]]:
 
     p = Path(path)
     ext = file_ext(p)
+    if ext in (".cbz", ".cbr") or ext in IMAGE_EXTS:
+        return []
     if ext in ebooks.EBOOK_EXTS:
         try:
             book = ebooks.parse_ebook(p, load_assets=False, parse_chapters=True)
@@ -533,13 +660,26 @@ def extract_text_pages(path) -> list[tuple[int, str]]:
     if ext == ".eml":
         msg = email.message_from_bytes(p.read_bytes(), policy=email_policy.default)
         parts = [str(msg.get("subject") or ""), str(msg.get("from") or "")]
+        plain_parts: list[str] = []
+        html_parts: list[str] = []
         if msg.is_multipart():
             for part in msg.walk():
-                if part.get_content_type() == "text/plain" and str(part.get_content_disposition() or "") != "attachment":
-                    parts.append(str(part.get_content() or ""))
+                if str(part.get_content_disposition() or "") == "attachment":
+                    continue
+                ctype = part.get_content_type()
+                if ctype == "text/plain":
+                    plain_parts.append(str(part.get_content() or ""))
+                elif ctype == "text/html":
+                    html_parts.append(_strip_html(str(part.get_content() or "")))
         else:
-            parts.append(str(msg.get_content() or ""))
-        txt = "\n".join(x for x in parts if x).strip()
+            ctype = msg.get_content_type()
+            content = str(msg.get_content() or "")
+            if ctype == "text/html":
+                html_parts.append(_strip_html(content))
+            else:
+                plain_parts.append(content)
+        body_parts = plain_parts if any(s.strip() for s in plain_parts) else html_parts
+        txt = "\n".join(x for x in [*parts, *body_parts] if x).strip()
         return [(1, txt)] if txt else []
     # For Office, CAD, etc., convert & read via PDFium
     pdf_bytes = to_pdf_bytes_cached(p)

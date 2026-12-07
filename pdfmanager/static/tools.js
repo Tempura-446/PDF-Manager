@@ -17,7 +17,7 @@ function addFiles(list) {
   renderFiles();
   clearMessages();
   if (twice && !rejected) appToast(twice === 1 ? "That file is already in the list." : `${plural(twice, "file")} were already in the list.`);
-  if (rejected) showError(`${plural(rejected, "file")} skipped — only ${{ images: "images", office: "Word, Excel, PowerPoint, OpenDocument, RTF, text or web page files", web: "saved web pages (.html, .mht)", drawing: "DXF or DWG drawings", manga: "manga archives (.cbz, .cbr) or PDFs" }[current.files] || "PDFs"} can be used here.`);
+  if (rejected) showError(`${plural(rejected, "file")} skipped — only ${{ images: "images", office: "Word, Excel, PowerPoint, OpenDocument, RTF, text or web page files", web: "saved web pages (.html, .mht)", drawing: "DXF or DWG drawings", manga: "manga archives (.cbz, .cbr) or PDFs", ebook: "EPUB, FB2, or MOBI/AZW3 e-books" }[current.files] || "PDFs"} can be used here.`);
 }
 
 async function inspect(it) {
@@ -231,7 +231,14 @@ const TAGLINES = {
   comments: "List comments, or send them as XFDF", web: "Save a web page as a PDF", attach: "Attach files to a PDF, or remove them", labels: "Number pages i, ii, iii then 1, 2, 3", repair: "Mend damaged files; open fast online",
   "sign-cert": "Sign with a certificate (.pfx or .p12), like Acrobat", "verify-sig": "See who signed and if anything changed",
   tag: "Tag for screen readers, like Acrobat's Autotag", "access-check": "See what keeps screen readers out, and how to fix it",  // -- accessibility --
-  scan: "Scanner or phone photos to a searchable PDF", "from-images": "Turn photos and scans into a PDF", "to-images": "Save pages as PNG or JPG", text: "Get the text out",
+  scan: "Scanner or phone photos to a searchable PDF", "from-images": "Turn photos and scans into a PDF", "to-images": "Save pages as PNG, JPG, WebP, or TIFF", text: "Get the text out",
+  "pdf-to-cbz": "Export PDF pages as a CBZ comic or manga archive",
+  "manga-batch": "Translate multiple CBZ, CBR, or PDF manga chapters in one offline batch",
+  audiobook: "Convert a PDF into a spoken offline .wav audiobook",
+  study: "Turn PDF highlights and notes into Anki flashcards or a Study Guide",
+  "kb-bundle": "Export Markdown, figures, and notes as an Obsidian or Notion .zip bundle",
+  receipts: "Extract invoice and receipt fields into an Excel ledger or CSV",
+  redline: "Generate a redline markup comparison between two PDF revisions",
   media: "Extract pictures and attached files", "to-word": "Convert to an editable Word file", "from-office": "Turn Office documents into PDFs",
   "pdf-to-epub": "Turn a PDF into a clean reflowable EPUB 3.3 e-book",
   "ebook-to-pdf": "Typeset EPUB, FB2 or MOBI e-books into publication PDFs",

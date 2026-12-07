@@ -88,12 +88,14 @@ def run_to_word(a, src, out, pw):
 def run_to_excel(a, src, out, pw):
     from pdfmanager import tables
 
+    auto_ocr = bool(getattr(a, "auto_ocr", False))
     if a.csv:
-        made = tables.to_csv(src, out, password=pw, pages=a.pages)
+        made = tables.to_csv(src, out, password=pw, pages=a.pages, auto_ocr=auto_ocr)
         n = made["tables"]
         return f"{out}  ({n} table{'s' if n != 1 else ''}, a CSV file each)"
     made = tables.to_excel(src, out, password=pw, pages=a.pages,
-                           mode="one-sheet" if a.one_sheet else "sheet-per-table")
+                           mode="one-sheet" if a.one_sheet else "sheet-per-table",
+                           auto_ocr=auto_ocr)
     n = made["tables"]
     return f"{made['output']}  ({n} table{'s' if n != 1 else ''})"
 

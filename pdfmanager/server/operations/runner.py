@@ -178,7 +178,7 @@ def _run_files(op, files, opts, password, extra_files, work, notes):
             parts.append("Removed: " + ", ".join(x["sheet"] for x in res["removed"]))
         notes.append("; ".join(parts) if parts else "No differences found between sheet sets.")
         outputs = [res["output"]] if res["output"] else []
-    elif op == "web" and not files:  # a web address
+    elif op == "web" and (opts.get("url") or "").strip():  # a web address (optionally alongside saved HTML files)
         address = opts["url"].strip()
         if office._web_address(address) is None:
             raise UserError("enter a web address starting with http:// or https:// (or upload a saved .html/.mht file)")
@@ -187,6 +187,15 @@ def _run_files(op, files, opts, password, extra_files, work, notes):
         _, program = office.html_to_pdf(address, out)
         notes.append(f"{address}: printed with {program}")
         outputs = [out]
+        if files:
+            extra_outputs = []
+            for index, src in enumerate(files):
+                sub = out_dir / f"file_{index:03d}"
+                sub.mkdir()
+                with progress.section(index, len(files), src.name):
+                    made = _run_file_op(op, src, sub, opts, password, extra_files, notes)
+                extra_outputs.extend((sub, p) for p in made)
+            outputs.extend(_flatten_outputs(extra_outputs, out_dir))
     elif op == "from-images":
         out = out_dir / (files[0].stem + ".pdf" if len(files) == 1 else "images.pdf")
         core.images_to_pdf(files, out, opts.get("size") or None,
@@ -212,7 +221,7 @@ def _run_files(op, files, opts, password, extra_files, work, notes):
     if not outputs:
         raise UserError("nothing was found to save" + (f" ({'; '.join(notes)})" if notes else ""))
     _protect(protect, password, op)
-    if len(outputs) == 1 and op != "media" and (outputs[0].suffix != ".csv" or op in ("comments", "quantities")):  # CSV tables: a ZIP
+    if len(outputs) == 1 and op != "media" and (outputs[0].suffix != ".csv" or op != "to-excel"):  # CSV tables: a ZIP
         path = outputs[0]
         ctype = {".txt": "text/plain; charset=utf-8",
                  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -225,6 +234,13 @@ def _run_files(op, files, opts, password, extra_files, work, notes):
                  ".cbz": "application/vnd.comicbook+zip",
                  ".epub": "application/epub+zip",
                  ".zip": "application/zip",
+                 ".png": "image/png",
+                 ".jpg": "image/jpeg",
+                 ".jpeg": "image/jpeg",
+                 ".webp": "image/webp",
+                 ".tif": "image/tiff",
+                 ".tiff": "image/tiff",
+                 ".bmp": "image/bmp",
                  # -- pptx and html --
                  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml."
                           "presentation",

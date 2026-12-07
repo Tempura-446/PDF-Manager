@@ -530,10 +530,19 @@ def cmd_translate(a):
     src = Path(a.input)
     if not src.is_file():
         raise core.PdfManagerError(f"file not found: {src}")
+    pw = _Passwords(a.password).for_file(src)
     ext = ".txt" if a.mode == "text" else ".pdf"
     out = Path(a.output) if a.output else src.with_name(f"{src.stem}_{a.to_lang}{ext}")
     res = translate.translate_pdf(
-        src, out, a.from_lang, a.to_lang, mode=a.mode, password=a.password,
+        src,
+        out,
+        a.from_lang,
+        a.to_lang,
+        mode=a.mode,
+        pages=getattr(a, "pages", None),
+        auto_ocr=bool(getattr(a, "auto_ocr", False)),
+        manga_ai=bool(getattr(a, "manga_ai", False)),
+        password=pw,
     )
     if a.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
@@ -547,7 +556,7 @@ def cmd_cbz_to_pdf(a):
 
     src = Path(a.input)
     out = Path(a.output) if a.output else src.with_suffix(".pdf")
-    res = cbz.cbz_to_pdf(src, out, rtl_viewer=bool(a.rtl))
+    res = cbz.cbz_to_pdf(src, out, rtl_viewer=True if a.rtl else "auto")
     if a.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
@@ -559,14 +568,19 @@ def cmd_pdf_to_cbz(a):
     from pdfmanager import cbz
 
     src = Path(a.input)
+    pw = _Passwords(a.password).for_file(src)
     out = Path(a.output) if a.output else src.with_suffix(".cbz")
+    comic_info = None
+    if getattr(a, "rtl", False):
+        comic_info = {"Title": src.stem, "Manga": "YesAndRightToLeft"}
     res = cbz.pdf_to_cbz(
         src,
         out,
-        password=a.password,
+        password=pw,
         dpi=a.dpi,
         image_format=a.format,
         quality=a.quality,
+        comic_info=comic_info,
     )
     if a.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
@@ -579,11 +593,13 @@ def cmd_pdf_to_epub(a):
     from pdfmanager import epub
 
     src = Path(a.input)
+    pw = _Passwords(a.password).for_file(src)
     out = Path(a.output) if a.output else src.with_suffix(".epub")
     res = epub.pdf_to_epub(
         src,
         out,
-        password=a.password,
+        password=pw,
+        pages=getattr(a, "pages", None),
         title=a.title or None,
         author=a.author or None,
         language=a.language or "en",

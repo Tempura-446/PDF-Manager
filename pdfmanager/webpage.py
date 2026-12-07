@@ -22,8 +22,11 @@ PDF's title, else its first heading, else the file name.
 
 import base64
 import html
+import os
 import re
 import statistics
+import tempfile
+import urllib.parse
 from pathlib import Path
 
 from pdfmanager import core, layout, progress
@@ -63,12 +66,31 @@ def _font_stack(family):
     return f"'{name}',{generic}" if name else generic
 
 
+_SAFE_URI_SCHEMES = frozenset({"http", "https", "mailto", "tel"})
+
+
+def _safe_uri(uri):
+    """Return a cleaned external URI if its scheme is safe, else None."""
+    if not uri:
+        return None
+    cleaned = str(uri).strip()
+    if not cleaned:
+        return None
+    try:
+        scheme = urllib.parse.urlsplit(cleaned).scheme.lower()
+    except ValueError:
+        return None
+    if scheme not in _SAFE_URI_SCHEMES:
+        return None
+    return cleaned
+
+
 def _href(link, numbers):
     """The href of a link, or None when it points nowhere in this file."""
     if link is None:
         return None
     if "uri" in link:
-        return link["uri"]
+        return _safe_uri(link["uri"])
     return f"#page-{link['page']}" if link["page"] in numbers else None
 
 
@@ -101,7 +123,15 @@ def pdf_to_html(path, output, password=None, pages=None, mode="flowing"):
         count = len(doc.indices)
     title = title or Path(path).stem
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(_document(title, lang, style, body), encoding="utf-8")
+    html_text = _document(title, lang, style, body)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".part", dir=output.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(html_text)
+        os.replace(tmp_name, output)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     return {"output": output, "pages": count}
 
 
@@ -135,7 +165,7 @@ def _exact(doc):
     for n, index in enumerate(doc.indices):
         progress.report(n, len(doc.indices), "page")
         page = doc.page(index)
-        w, h = page.width, page.height
+        w, h = max(float(page.width or 0), 1.0), max(float(page.height or 0), 1.0)
         image = doc.render(index, PICTURE_DPI, without_text=True)
         parts = [f'<section class="page" id="page-{page.number}" aria-label="Page {page.number}" '
                  f'style="max-width:{_num(w * PX)}px;aspect-ratio:{_num(w)}/{_num(h)}">',
@@ -315,8 +345,8 @@ def _artefact(table, width, height):
     texts = [" ".join(str(cell).split()) for row in table["rows"] for cell in row if cell]
     # A passage (several words, 40 letters or more) found again in another
     # cell, whole or cut short: the grid cut one block of text into two.
-    long = [t for t in texts if len(t) >= 40 and len(t.split()) >= 5]
-    if any(i != j and a[:40] == b[:40] for i, a in enumerate(long) for j, b in enumerate(long)):
+    long = [t[:40] for t in texts if len(t) >= 40 and len(t.split()) >= 5]
+    if len(long) != len(set(long)):
         return True
     x0, top, x1, bottom = table["bbox"]
     cells = sum(len(row) for row in table["rows"]) or 1
@@ -409,10 +439,11 @@ def _reading_order(items, size=12):
         if floats:
             return _with_floats(_reading_order([i for i in items if i not in floats], size), floats)
         groups = _split(items, 0, 6)
-        if groups and _rows_line_up(groups) and not _columns_of_prose(groups):
+        rows = _rows_line_up(groups) if groups else None
+        if groups and rows and not _columns_of_prose(groups):
             # A form or a table: labels and values side by side are read row
             # by row, beside whatever stands in a column of its own.
-            rows, joined, before = _rows_line_up(groups), [], False
+            joined, before = [], False
             for group in groups:
                 takes = any(id(item) in rows for item in group)
                 if joined and takes and before:
@@ -530,21 +561,16 @@ def _row_pieces(lines, wrapped=()):
 
 
 def _merge_boxes(boxes):
-    boxes = [list(b) for b in boxes]
-    merged = True
-    while merged:
-        merged = False
-        for i in range(len(boxes)):
-            for j in range(i + 1, len(boxes)):
-                a, b = boxes[i], boxes[j]
-                if a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]:
-                    boxes[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
-                    del boxes[j]
-                    merged = True
-                    break
-            if merged:
-                break
-    return [tuple(b) for b in boxes]
+    cur = [tuple(b) for b in boxes]
+    while len(cur) > 1:
+        groups = _clusters(cur, 0)
+        if len(groups) == len(cur):
+            break
+        cur = [
+            (min(b[0] for b in g), min(b[1] for b in g), max(b[2] for b in g), max(b[3] for b in g))
+            for g in groups
+        ]
+    return cur
 
 
 DRAWING_PARTS = 6    # lines and shapes drawn together from which they are a drawing
@@ -721,6 +747,7 @@ def _flowing(doc, tables, collected=None):
     numbers = {page.number for page, _ in read}
     out, title = [], ""
     for page, items in read:
+        progress.check()
         out.append(f'<div class="page-break" id="page-{page.number}"><span>Page {page.number}</span></div>')
         writer = _Writer(body, bold_body, numbers, page, kept)
         todo = []
@@ -1107,7 +1134,7 @@ class _Writer:
             self._close_list()
             tag = f"h{level}"
             body = self._inline(segments, heading=True)
-            self.first_heading = self.first_heading or re.sub(r"<[^>]+>", "", body)
+            self.first_heading = self.first_heading or html.unescape(re.sub(r"<[^>]+>", "", body))
         elif marker:
             ordered = bool(marker.group(1))
             kind = "ol" if ordered else "ul"
@@ -1132,10 +1159,16 @@ class _Writer:
             # after a picture set into it.
             joined = self.out[index][:-4]
             earlier = self._item_at[index]["segments"]
-            if re.search(r"[^\W\d_]-$", joined) and not _compound(
-                    "".join(t for t, _ in earlier[-3:]).split()[-1]):
+            earlier_tokens = "".join(t for t, _ in earlier).split()
+            if re.search(r"[^\W\d_]-$", joined) and earlier_tokens and not _compound(earlier_tokens[-1]):
                 joined = joined[:-1]
-                earlier[-1] = (earlier[-1][0].rstrip()[:-1], earlier[-1][1])
+                for idx_seg in range(len(earlier) - 1, -1, -1):
+                    seg_text = earlier[idx_seg][0].rstrip()
+                    if seg_text.endswith("-"):
+                        earlier[idx_seg] = (seg_text[:-1], earlier[idx_seg][1])
+                        break
+                    if seg_text:
+                        break
             elif not joined.endswith("-"):
                 joined += " "
                 earlier.append((" ", segments[0][1]))
@@ -1158,6 +1191,8 @@ class _Writer:
     def table(self, rows, bold=None):
         self._close_list()
         self.last_line = None
+        if not rows:
+            return
         head = "".join(f"<th>{_e(cell)}</th>" for cell in rows[0])
         body = "".join("<tr>" + "".join(f"<td>{_e(cell)}</td>" for cell in row) + "</tr>"
                        for row in rows[1:])

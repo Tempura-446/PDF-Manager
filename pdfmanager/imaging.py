@@ -218,6 +218,8 @@ def _skip(obj):
 
 def _flatten(image):
     """Drop alpha (it lives in the PDF's /SMask) and normalise the mode."""
+    if image.mode.startswith("I"):
+        return image.convert("I").point(lambda v: v / 256).convert("L")
     if image.mode in ("RGBA", "LA", "PA"):
         image = image.convert(image.mode[:-1] if image.mode != "PA" else "RGB")
     if image.mode == "CMYK":
@@ -243,12 +245,14 @@ def _encode(image, jpeg_quality):
     return data, filt, spaces[image.mode], extra
 
 
-def _store(obj, image, data, filt, colorspace, extra):
-    for key in ("/DecodeParms", "/Decode", "/Intent"):
+def _store(obj, image, data, filt, colorspace, extra, *, preserve_colorspace=False):
+    drop_keys = ("/DecodeParms", "/Decode") if preserve_colorspace else ("/DecodeParms", "/Decode", "/Intent")
+    for key in drop_keys:
         if key in obj:
             del obj[key]
     obj[NameObject("/Filter")] = NameObject(filt)
-    obj[NameObject("/ColorSpace")] = NameObject(colorspace)
+    if not preserve_colorspace or "/ColorSpace" not in obj:
+        obj[NameObject("/ColorSpace")] = NameObject(colorspace)
     obj[NameObject("/BitsPerComponent")] = NumberObject(8)
     obj[NameObject("/Width")] = NumberObject(image.width)
     obj[NameObject("/Height")] = NumberObject(image.height)
@@ -260,18 +264,22 @@ def _store(obj, image, data, filt, colorspace, extra):
         obj.decoded_self = None
 
 
-def _resize_smask(obj, size):
-    smask = obj.get("/SMask")
-    if smask is None:
+def _resize_smask(writer, obj, size):
+    smask_ref = obj.get("/SMask")
+    if smask_ref is None:
         return
-    smask = smask.get_object()
+    smask = smask_ref.get_object()
     try:
         mask = _decode(smask).convert("L")
     except Exception:
         return  # a mask of a different size is allowed by the PDF spec
     if mask.size != size:
         mask = mask.resize(size, Image.LANCZOS)
-        _store(smask, mask, zlib.compress(mask.tobytes(), 9), "/FlateDecode", "/DeviceGray", {})
+        new_smask = StreamObject()
+        new_smask[NameObject("/Type")] = NameObject("/XObject")
+        new_smask[NameObject("/Subtype")] = NameObject("/Image")
+        _store(new_smask, mask, zlib.compress(mask.tobytes(), 9), "/FlateDecode", "/DeviceGray", {})
+        obj[NameObject("/SMask")] = writer._add_object(new_smask)
 
 
 # --------------------------------------------------------------------------
@@ -536,6 +544,7 @@ def downsample_images(writer, max_dpi, jpeg_quality, scan_layers=None):
     # A picture used on several pages is resized for the largest of them.
     sizes, uses = {}, {}
     for page in writer.pages:
+        progress.check()
         for key, (w, h) in image_display_sizes(page, writer, uses).items():
             old = sizes.get(key, (0, 0))
             sizes[key] = (max(old[0], w), max(old[1], h))
@@ -549,10 +558,13 @@ def downsample_images(writer, max_dpi, jpeg_quality, scan_layers=None):
             target = None
             drawn_w, drawn_h = sizes.get(key, (0, 0))
             if max_dpi and drawn_w > 0 and drawn_h > 0 and width > 0 and height > 0:
-                dpi = max(width / (drawn_w / 72), height / (drawn_h / 72))
-                if dpi > max_dpi * 1.1:
-                    factor = max_dpi / dpi
-                    target = (max(1, round(width * factor)), max(1, round(height * factor)))
+                dpi_x = width / (drawn_w / 72)
+                dpi_y = height / (drawn_h / 72)
+                if max(dpi_x, dpi_y) > max_dpi * 1.1:
+                    tw = min(width, max(1, round(drawn_w / 72 * max_dpi))) if dpi_x > max_dpi * 1.1 else width
+                    th = min(height, max(1, round(drawn_h / 72 * max_dpi))) if dpi_y > max_dpi * 1.1 else height
+                    if (tw, th) != (width, height):
+                        target = (tw, th)
             scan_dpi = _scan_dpi(obj, (drawn_w, drawn_h), page, uses.get(key, 0)) if scan_layers else None
             try:
                 image = _flatten(_decode(obj, target))
@@ -578,8 +590,16 @@ def downsample_images(writer, max_dpi, jpeg_quality, scan_layers=None):
                     logging.getLogger("zpdf").debug("imaging.downsample_images: %s", _exc)
             if len(data) >= original:
                 continue
-            _resize_smask(obj, image.size)
-            _store(obj, image, data, filt, space, extra)
+            _resize_smask(writer, obj, image.size)
+            orig_cs = obj.get("/ColorSpace")
+            orig_cs = orig_cs.get_object() if orig_cs is not None else None
+            preserve_cs = (
+                isinstance(orig_cs, (list, ArrayObject))
+                and orig_cs
+                and orig_cs[0] in ("/ICCBased", "/CalRGB", "/CalGray")
+                and _plain_components(obj) == {"L": 1, "RGB": 3, "CMYK": 4}.get(image.mode)
+            )
+            _store(obj, image, data, filt, space, extra, preserve_colorspace=preserve_cs)
             changed += 1
             saved += original - len(data)
     return changed, saved, sharp
@@ -658,10 +678,24 @@ def _components(colorspace, resources):
 def _convert_content(operations, resources, target):
     fill_op, stroke_op, target_space = _TARGET_OPS[target]
     fill_n = stroke_n = 1  # components of the current fill/stroke colour space
+    state_stack = []
     out = []
     for operands, op in operations:
+        if op == b"q":
+            state_stack.append((fill_n, stroke_n))
+            out.append((operands, op))
+            continue
+        if op == b"Q":
+            if state_stack:
+                fill_n, stroke_n = state_stack.pop()
+            out.append((operands, op))
+            continue
         if op in _SET_OPS:
             n, stroking = _SET_OPS[op]
+            if stroking:
+                stroke_n = n
+            else:
+                fill_n = n
             values = _convert_values([float(v) for v in operands[:n]], target)
             new_op = stroke_op if stroking else fill_op
             if target == "rgb" and len(values) == 1:
@@ -767,6 +801,8 @@ def convert_colors(writer, target, icc_profile=None, images="all"):
             if key in done_images or _bilevel(obj) or _keyed(obj):
                 continue
             done_images.add(key)
+            if only_cmyk and _plain_components(obj) in (1, 3):
+                continue
             try:
                 image = _decode(obj)
                 if only_cmyk and image.mode != "CMYK":
