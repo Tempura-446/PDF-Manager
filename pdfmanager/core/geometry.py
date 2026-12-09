@@ -8,7 +8,7 @@ from pypdf import PageObject, PdfWriter, Transformation
 from pypdf.generic import ArrayObject, DictionaryObject, FloatObject, NameObject, NumberObject, RectangleObject, StreamObject
 
 from pdfmanager import progress
-from pdfmanager.errors import PdfManagerError
+from pdfmanager.errors import PdfCorruptError, PdfManagerError
 from pdfmanager.pageranges import parse_page_ranges
 from pdfmanager.core.io import (
     PAPER_SIZES, POINTS_PER_INCH, POINTS_PER_MM,
@@ -51,18 +51,35 @@ def parse_paper_size(spec):
 
 def _visible_box(page):
     """The part of the page viewers show: its crop box, within the media box."""
-    media, crop = page.mediabox, page.cropbox
-    left, bottom = max(float(media.left), float(crop.left)), max(float(media.bottom), float(crop.bottom))
-    right, top = min(float(media.right), float(crop.right)), min(float(media.top), float(crop.top))
+    try:
+        media = page.mediabox
+        m_left, m_bottom, m_right, m_top = (
+            float(media.left), float(media.bottom), float(media.right), float(media.top),
+        )
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
+        raise PdfCorruptError(f"page has an invalid /MediaBox ({exc})") from None
+    try:
+        crop = page.cropbox
+        c_left, c_bottom, c_right, c_top = (
+            float(crop.left), float(crop.bottom), float(crop.right), float(crop.top),
+        )
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+        c_left, c_bottom, c_right, c_top = m_left, m_bottom, m_right, m_top
+    left, bottom = max(m_left, c_left), max(m_bottom, c_bottom)
+    right, top = min(m_right, c_right), min(m_top, c_top)
     if right <= left or top <= bottom:  # a crop box outside the page: ignore it
-        left, bottom, right, top = (float(v) for v in (media.left, media.bottom, media.right, media.top))
+        left, bottom, right, top = m_left, m_bottom, m_right, m_top
     return RectangleObject([left, bottom, right, top])
 
 
 def _page_size(page):
     box = _visible_box(page)
     w, h = float(box.width), float(box.height)
-    if (page.rotation or 0) % 180 == 90:
+    try:
+        rot = int(page.rotation or 0)
+    except (TypeError, ValueError):
+        rot = 0
+    if rot % 180 == 90:
         w, h = h, w
     return w, h
 

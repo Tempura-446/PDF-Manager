@@ -16,6 +16,7 @@ upright pages, PDF/A) stay optional programs on the computer.
 
 import platform
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -131,7 +132,17 @@ def main():
             print(f"Pruned {removed_bytes / (1024 * 1024):.1f} MB of unused QtWebEngine locale packs")
 
     label = {"Windows": "windows", "Darwin": "macos"}.get(system, "linux")
-    archive = shutil.make_archive(str(dist / f"ZPDF-{label}"), "zip", dist, target.name)
+    archive_path = dist / f"ZPDF-{label}.zip"
+    if system == "Darwin":
+        if archive_path.exists():
+            archive_path.unlink()
+        subprocess.run(
+            ["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(target), str(archive_path)],
+            check=True,
+        )
+        archive = str(archive_path)
+    else:
+        archive = shutil.make_archive(str(dist / f"ZPDF-{label}"), "zip", dist, target.name)
     print(f"\nBuilt {target}\nZipped to {archive}")
 
 

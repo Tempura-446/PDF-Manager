@@ -8,6 +8,7 @@ import hashlib
 import os
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -90,15 +91,19 @@ def verify_zip_bundle(zip_path: str | Path, exe_rel: str, *, timeout: int = 300)
         raise FileNotFoundError(f"Zip bundle not found: {archive}")
     with zipfile.ZipFile(archive, "r") as zf:
         _check_zip_safety(zf)
-        with tempfile.TemporaryDirectory(prefix="ZPDF Build Test ") as tmp:
-            extract_dir = Path(tmp)
-            zf.extractall(extract_dir)
-            exe = extract_dir / exe_rel
-            if not exe.is_file():
-                raise AssertionError(f"Expected binary {exe_rel!r} missing after extracting {archive.name}")
-            if os.name != "nt":
-                exe.chmod(exe.stat().st_mode | 0o755)
-            run_binary_self_test(exe, timeout=timeout)
+    with tempfile.TemporaryDirectory(prefix="ZPDF Build Test ") as tmp:
+        extract_dir = Path(tmp)
+        if sys.platform == "darwin" and shutil.which("ditto"):
+            subprocess.run(["ditto", "-x", "-k", str(archive), str(extract_dir)], check=True)
+        else:
+            with zipfile.ZipFile(archive, "r") as zf:
+                zf.extractall(extract_dir)
+        exe = extract_dir / exe_rel
+        if not exe.is_file():
+            raise AssertionError(f"Expected binary {exe_rel!r} missing after extracting {archive.name}")
+        if os.name != "nt":
+            exe.chmod(exe.stat().st_mode | 0o755)
+        run_binary_self_test(exe, timeout=timeout)
 
 
 def verify_linux_deb(

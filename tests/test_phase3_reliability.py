@@ -375,6 +375,7 @@ def _build_malformed_pdf_cases() -> dict[str, bytes]:
         "high_ratio_zero_flate": _raw_pdf(_simple_page_objs()[:3] + [
             _stream_obj("/Filter /FlateDecode", zlib.compress(b"\x00" * 512_000)),
         ]),
+        "missing_mediabox": valid.replace(b"/MediaBox", b"/M9diaBox"),
     }
 
 
