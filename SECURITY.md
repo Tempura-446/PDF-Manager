@@ -40,8 +40,8 @@ ZPDF is a **100% offline-first** PDF suite for Desktop (Windows, macOS, Linux) a
 
 ### 5. Dependency Updates, Static Analysis & Vulnerability Triage
 - **Automated Dependency Tracking**: Dependabot (`.github/dependabot.yml`) checks `pip`, `github-actions`, and Android `gradle` (`/mobile/android`) ecosystems weekly with grouped minor/patch pull requests.
-- **Continuous Vulnerability & Lint Scanning**: `.github/workflows/audit.yml` runs `pip-audit` weekly against `requirements.txt` and platform builds; `.github/workflows/tests.yml` enforces Ruff static checks (`pdfmanager/` and `tests/`) and Node JS syntax validation (`node --check`) on every push and pull request.
-- **Triage SLA**: Critical/high advisories affecting shipped runtime components or release integrity are triaged immediately and patched in the next hotfix release; medium/low advisories are batched in the next scheduled milestone.
+- **Continuous Vulnerability & Lint Scanning**: `.github/workflows/audit.yml` runs `pip-audit` weekly against `requirements.txt` and platform builds; `.github/workflows/tests.yml` enforces Ruff static checks, Mypy type checking (`[tool.mypy]`), and Node JS syntax validation (`node --check`) on every push and pull request.
+- **Triage SLA**: Critical/high advisories affecting shipped runtime components or release integrity are triaged immediately and patched in the next hotfix release; medium/low advisories are batched in the next scheduled milestone. See [`docs/DEPENDENCY_POLICY.md`](docs/DEPENDENCY_POLICY.md) and [`docs/API.md`](docs/API.md) for full policies and API security boundaries.
 
 ## Automated Security Verification
 

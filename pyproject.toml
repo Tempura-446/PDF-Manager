@@ -32,9 +32,10 @@ ocr = ["rapidocr>=3.10", "onnxruntime>=1.17"]
 translate = ["ctranslate2>=4.0", "sentencepiece>=0.2"]
 # The second OCR engine: OCRmyPDF, which runs the Tesseract program.
 tesseract = ["ocrmypdf>=15"]
-all = ["pywebview>=5", "pythonnet>=3.0; sys_platform == 'win32'", "rapidocr>=3.10", "onnxruntime>=1.17", "ctranslate2>=4.0", "sentencepiece>=0.2", "ocrmypdf>=15"]
+all = ["pywebview>=5", "pythonnet>=3.0; sys_platform == 'win32'", "pyinstaller>=6", "rapidocr>=3.10", "onnxruntime>=1.17", "ctranslate2>=4.0", "sentencepiece>=0.2", "ocrmypdf>=15"]
 build = ["pywebview>=5", "pythonnet>=3.0; sys_platform == 'win32'", "pyinstaller>=6", "rapidocr>=3.10", "onnxruntime>=1.17", "ctranslate2>=4.0", "sentencepiece>=0.2"]
 test = ["pytest>=7"]
+dev = ["pytest>=7", "ruff>=0.6", "mypy>=1.11"]
 
 [project.scripts]
 pdfm = "pdfmanager.cli:main"
@@ -63,3 +64,25 @@ select = ["E9", "F63", "F7", "F82", "F811", "B006", "S102", "S307", "S602"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["F811"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+follow_imports = "silent"
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+files = [
+    "pdfmanager/errors.py",
+    "pdfmanager/engines.py",
+    "pdfmanager/relsign.py",
+    "pdfmanager/policy.py",
+    "pdfmanager/auditlog.py",
+    "pdfmanager/lan_beacon.py",
+    "pdfmanager/server/operations/dispatch.py",
+    "pdfmanager/server/system_routes.py",
+    "pdfmanager/cli/parser.py",
+    "pdfmanager/cli/commands_extra.py",
+    "packaging/benchmark.py",
+    "tests/e2e/verify_app_build.py",
+]

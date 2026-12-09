@@ -7,7 +7,7 @@ import logging
 import re
 import shutil
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from pdfmanager import filefacts, privacy  # noqa: F401 - kept for callers inspecting dispatch deps
 from pdfmanager.server.common import UserError, _bool, _num, _pages, _safe_name
@@ -157,7 +157,7 @@ def _op_compress(ctx: FileOpContext):
         target_mb = float(raw_target) if raw_target else None
     except ValueError:
         raise UserError("target file size must be a positive number in MB") from None
-    stats = {}
+    stats: dict[str, Any] = {}
     core.compress(
         ctx.src, ctx.out, level=ctx.opts.get("level") or "medium", password=ctx.password,
         sharp_scans=_bool(ctx.opts.get("sharp_scans", True)), notes=ctx.notes,
@@ -178,7 +178,7 @@ def _op_color(ctx: FileOpContext):
 
 @_register_op("ocr")
 def _op_ocr(ctx: FileOpContext):
-    report = {}
+    report: dict[str, Any] = {}
     core.ocr(
         ctx.src, ctx.out, language=ctx.opts.get("language") or "eng",
         force=_bool(ctx.opts.get("force")), deskew=_bool(ctx.opts.get("deskew")),
@@ -619,9 +619,9 @@ def _op_split_and_extract(ctx: FileOpContext):
             mb = _num(ctx.opts.get("max_mb"), float, 10)
             if mb <= 0:
                 raise UserError("the largest file size must be more than 0 MB")
-            found = []
-            files = core.split(ctx.src, folder, max_size=int(mb * 1_000_000), password=ctx.password, notes=found)
-            ctx.notes.extend(f"{ctx.src.name}: {note}" for note in found)
+            split_notes: list[str] = []
+            files = core.split(ctx.src, folder, max_size=int(mb * 1_000_000), password=ctx.password, notes=split_notes)
+            ctx.notes.extend(f"{ctx.src.name}: {note}" for note in split_notes)
             return files
         ranges = [r for r in re.split(r"[;\s]+", ctx.opts.get("ranges") or "") if r] if by == "ranges" else []
         return core.split(

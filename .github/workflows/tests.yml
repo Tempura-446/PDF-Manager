@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   lint:
-    name: Lint (Ruff + JS Syntax)
+    name: Lint & Type Check (Ruff + Mypy + JS Syntax)
     if: vars.PC_RUNNER != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -29,10 +29,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - name: Install Ruff
-        run: python -m pip install ruff
+      - name: Install Ruff and Mypy
+        run: python -m pip install ruff mypy
       - name: Ruff static checks
-        run: ruff check pdfmanager tests
+        run: ruff check pdfmanager tests packaging
+      - name: Mypy static type check
+        run: mypy
       - name: Check static JS syntax
         run: |
           for f in pdfmanager/static/*.js; do
@@ -112,7 +114,7 @@ jobs:
         run: gradle testDebugUnitTest --no-daemon
 
   browser-e2e:
-    name: Browser E2E (Playwright Chromium)
+    name: Browser E2E & Screen Reader AXTree (Playwright Chromium)
     if: vars.PC_RUNNER != 'true'
     runs-on: ubuntu-latest
     steps:
@@ -131,8 +133,24 @@ jobs:
         run: python -m pip install -e ".[test]" playwright
       - name: Install Playwright Chromium
         run: python -m playwright install --with-deps chromium
-      - name: Run v3.0.0 Browser E2E Suite
-        run: python -m pytest tests/test_e2e_v300_browser.py -v
+      - name: Run v3.0.0 Browser E2E and Screen Reader AXTree Suites
+        run: python -m pytest tests/test_e2e_v300_browser.py tests/test_screen_reader_a11y.py -v
+
+  perf-thresholds:
+    name: Performance Regression Gate
+    if: vars.PC_RUNNER != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[test]"
+      - name: Check benchmark thresholds
+        run: python packaging/benchmark.py --pages 10 --workloads compare compare_scanned redact_remove redact_image textedit library_index turbo_render --repeats 1 --thresholds packaging/perf_thresholds.json --threshold-multiplier 1.5
 
   # On the owner's PC: the whole suite in a fresh virtual environment, so the
   # PC's own Python and its packages are left as they are.
