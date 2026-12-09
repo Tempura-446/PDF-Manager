@@ -27,9 +27,9 @@ def _load_module(name: str, rel_path: str):
 def _make_stub_exe(path: Path, *, ok: bool = True) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     if ok:
-        script = "#!/bin/sh\necho -n ok > \"$2\"\nexit 0\n"
+        script = "#!/bin/sh\nprintf 'ok' > \"$2\"\nexit 0\n"
     else:
-        script = "#!/bin/sh\necho -n 'self-test failed' > \"$2\"\nexit 1\n"
+        script = "#!/bin/sh\nprintf 'self-test failed' > \"$2\"\nexit 1\n"
     path.write_text(script, encoding="utf-8")
     path.chmod(0o755)
     return path
@@ -39,7 +39,7 @@ def _patch_windows_stub_runner(monkeypatch, verifier) -> None:
     def _fake_run(cmd, **_kwargs):
         stub = Path(cmd[0]).read_text(encoding="utf-8", errors="replace")
         out_file = Path(cmd[2])
-        if "echo -n ok" in stub:
+        if "printf 'ok'" in stub:
             out_file.write_text("ok", encoding="utf-8")
             return types.SimpleNamespace(returncode=0, stdout="", stderr="")
         out_file.write_text("self-test failed", encoding="utf-8")

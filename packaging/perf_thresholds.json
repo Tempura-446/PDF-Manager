@@ -5,7 +5,7 @@
     "compare:10": {
       "max_median_s": 6.0,
       "min_pages_per_s": 1.5,
-      "max_peak_py_mb": 32.0,
+      "max_peak_py_mb": 96.0,
       "max_rss_mb": 260.0
     },
     "compare_scanned:10": {

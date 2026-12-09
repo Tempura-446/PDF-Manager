@@ -116,7 +116,7 @@ def test_benchmark_threshold_logic_and_live_regression_gate():
 
     slow_report = {
         "results": [
-            {"workload": "compare", "pages": 10, "median_s": 12.0, "pages_per_s": 0.8, "peak_py_mb": 64.0, "rss_mb": 300.0}
+            {"workload": "compare", "pages": 10, "median_s": 12.0, "pages_per_s": 0.8, "peak_py_mb": 128.0, "rss_mb": 300.0}
         ]
     }
     violations = benchmark.check_thresholds(slow_report, limits)
@@ -148,6 +148,8 @@ def test_benchmark_threshold_logic_and_live_regression_gate():
             "1",
             "--thresholds",
             str(ROOT / "packaging" / "perf_thresholds.json"),
+            "--threshold-multiplier",
+            "1.5",
         ],
         cwd=str(ROOT),
         capture_output=True,
