@@ -90,6 +90,12 @@ class UpdateCheckerTest {
         assertTrue(failed)
     }
 
+    @Test
+    fun embeddedReleasePublicKeyIsValidEd25519() {
+        assertTrue(UpdateChecker.RELEASE_PUBLIC_KEY_PEM.isNotBlank())
+        assertEquals(32, Ed25519Verifier.parsePublicKeyPem(UpdateChecker.RELEASE_PUBLIC_KEY_PEM).size)
+    }
+
     private fun hexToBytes(hex: String): ByteArray {
         val out = ByteArray(hex.length / 2)
         for (i in out.indices) {

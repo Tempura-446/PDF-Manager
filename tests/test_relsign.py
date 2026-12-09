@@ -127,11 +127,20 @@ def test_keygen_cli_writes_private_key_and_prints_public_key(release, tmp_path, 
 
 def test_android_and_desktop_public_keys_match():
     import re
+    assert relsign.is_signing_configured() is True
+    assert relsign.load_public_key() is not None
     kt = (ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "tempura446" / "zpdf" / "UpdateChecker.kt").read_text(encoding="utf-8")
     m = re.search(r'const val RELEASE_PUBLIC_KEY_PEM:\s*String\s*=\s*"""([\s\S]*?)"""|const val RELEASE_PUBLIC_KEY_PEM:\s*String\s*=\s*"([^"]*)"', kt)
     assert m, "RELEASE_PUBLIC_KEY_PEM missing in UpdateChecker.kt"
     android_pem = (m.group(1) if m.group(1) is not None else m.group(2)).strip()
     assert android_pem == relsign.RELEASE_PUBLIC_KEY.strip()
+
+
+def test_publish_fails_closed_without_signing_key(release, tmp_path, monkeypatch):
+    monkeypatch.delenv("RELEASE_SIGNING_KEY", raising=False)
+    with pytest.raises(release.ReleaseError, match="RELEASE_SIGNING_KEY"):
+        release.publish(ROOT, "9.9.9", "# Changelog\n\n## 9.9.9\n\n- Test.\n",
+                        out_dir=tmp_path, checks=False, dry_run=False, sign_key=None)
 
 
 def test_policy_requires_signed_updates_across_install_paths(release, tmp_path, monkeypatch):

@@ -28,7 +28,9 @@ object UpdateChecker {
     private const val RELEASES_API = "https://api.github.com/repos/Tempura-446/ZPDF-releases/releases/latest"
     const val RELEASES_WEB_URL = "https://github.com/Tempura-446/ZPDF-releases/releases"
     // Populated alongside pdfmanager/relsign.py::RELEASE_PUBLIC_KEY by `packaging/release.py --keygen`.
-    const val RELEASE_PUBLIC_KEY_PEM: String = ""
+    const val RELEASE_PUBLIC_KEY_PEM: String = """-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEADucndvgRx6FnazRBtqyFGVQZD8adDJwDWnFKEkZImmw=
+-----END PUBLIC KEY-----"""
     private val TRUSTED_UPDATE_HOSTS = setOf(
         "api.github.com",
         "github.com",

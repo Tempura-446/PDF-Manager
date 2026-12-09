@@ -178,6 +178,15 @@ def publish(root, version, changelog, out_dir, checks=True, dry_run=False, sign_
     if sign_key is None:
         sign_key = os.environ.get("RELEASE_SIGNING_KEY", "").strip() or None
     if not dry_run:
+        sys.path.insert(0, str(root))
+        try:
+            from pdfmanager import relsign
+            if relsign.is_signing_configured() and not sign_key:
+                raise ReleaseError(
+                    "RELEASE_SIGNING_KEY (or --sign-key) is required because RELEASE_PUBLIC_KEY is configured"
+                )
+        finally:
+            sys.path.remove(str(root))
         # Found out now, not after the checks: publishing needs gh, signed in.
         if not shutil.which("gh"):
             raise ReleaseError("gh isn't installed; install GitHub CLI (winget install --id GitHub.cli) "
@@ -205,7 +214,21 @@ def publish(root, version, changelog, out_dir, checks=True, dry_run=False, sign_
     zip_path, sha_path = make_zip(root, out_dir, version, third_party_notices(root))
     assets = [zip_path, sha_path]
     if sign_key:
-        assets.append(sign_release(root, sha_path, sign_key))
+        sig_path = sign_release(root, sha_path, sign_key)
+        if not dry_run:
+            sys.path.insert(0, str(root))
+            try:
+                from pdfmanager import relsign
+                if relsign.is_signing_configured():
+                    try:
+                        relsign.verify_checksum(sha_path.read_bytes(), sig_path.read_bytes())
+                    except ValueError as exc:
+                        raise ReleaseError(
+                            f"RELEASE_SIGNING_KEY does not match embedded RELEASE_PUBLIC_KEY ({exc})"
+                        ) from None
+            finally:
+                sys.path.remove(str(root))
+        assets.append(sig_path)
     notes_path = Path(out_dir) / f"ZPDF-{version}-notes.md"
     notes_path.write_text(notes, encoding="utf-8", newline="\n")
     files = [*assets, notes_path]

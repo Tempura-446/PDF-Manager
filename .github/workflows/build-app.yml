@@ -122,14 +122,20 @@ jobs:
                   if p not in files:
                       files.append(p)
 
-          # Optional Ed25519 signatures when RELEASE_SIGNING_KEY is configured
+          # Ed25519 signatures (required and verified when RELEASE_PUBLIC_KEY is configured)
+          from pdfmanager import relsign
           sig_key = os.environ.get("RELEASE_SIGNING_KEY", "").strip()
+          if relsign.is_signing_configured() and not sig_key:
+              raise SystemExit("RELEASE_SIGNING_KEY secret is required because RELEASE_PUBLIC_KEY is configured")
           if sig_key:
-              from pdfmanager import relsign
               for p in list(files):
                   if p.name.endswith(".sha256"):
+                      sha_bytes = p.read_bytes()
+                      sig_text = relsign.sign_checksum(sha_bytes, sig_key)
+                      if relsign.is_signing_configured():
+                          relsign.verify_checksum(sha_bytes, sig_text)
                       sig_path = p.with_name(p.name[:-7] + ".sig")
-                      sig_path.write_text(relsign.sign_checksum(p.read_bytes(), sig_key), encoding="ascii")
+                      sig_path.write_text(sig_text, encoding="ascii")
                       files.append(sig_path)
 
           if not files:
@@ -211,6 +217,14 @@ jobs:
           print(f"Packaged {out_apk.name} ({out_apk.stat().st_size} bytes)")
           PY
           rm -f "$RUNNER_TEMP/zpdf-release.jks"
+      - name: Set up Python for APK Ed25519 signing
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install cryptography for APK signing
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python -m pip install --disable-pip-version-check -q cryptography
       - name: Publish Android APK to ZPDF-releases (on version tag)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -222,21 +236,26 @@ jobs:
             echo "RELEASES_TOKEN not configured; skipping Android release upload"
             exit 0
           fi
-          python3 - <<'PY'
+          python - <<'PY'
           import os, subprocess
           from pathlib import Path
-          import pdfmanager
+          from pdfmanager import relsign
 
-          ver = pdfmanager.__version__
+          ver = __import__("pdfmanager").__version__
           tag = f"v{ver}"
           dist = Path("dist")
           files = [dist / f"ZPDF-{ver}-android.apk", dist / f"ZPDF-{ver}-android.apk.sha256"]
           sig_key = os.environ.get("RELEASE_SIGNING_KEY", "").strip()
+          if relsign.is_signing_configured() and not sig_key:
+              raise SystemExit("RELEASE_SIGNING_KEY secret is required because RELEASE_PUBLIC_KEY is configured")
           if sig_key:
-              from pdfmanager import relsign
               sha_path = files[1]
+              sha_bytes = sha_path.read_bytes()
+              sig_text = relsign.sign_checksum(sha_bytes, sig_key)
+              if relsign.is_signing_configured():
+                  relsign.verify_checksum(sha_bytes, sig_text)
               sig_path = sha_path.with_name(sha_path.name[:-7] + ".sig")
-              sig_path.write_text(relsign.sign_checksum(sha_path.read_bytes(), sig_key), encoding="ascii")
+              sig_path.write_text(sig_text, encoding="ascii")
               files.append(sig_path)
           cmd = ["gh", "release", "upload", tag, *(str(p) for p in files),
                  "-R", "Tempura-446/ZPDF-releases", "--clobber"]

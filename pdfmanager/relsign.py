@@ -23,7 +23,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 # Populate this with the public key printed by `python packaging/release.py --keygen`
 # and keep the matching private key in the owner's possession (or the
 # RELEASE_SIGNING_KEY Actions secret), never in the repository.
-RELEASE_PUBLIC_KEY = ""
+RELEASE_PUBLIC_KEY = """\
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEADucndvgRx6FnazRBtqyFGVQZD8adDJwDWnFKEkZImmw=
+-----END PUBLIC KEY-----
+"""
 
 SIGNATURE_HEADER = "zpdf-ed25519-v1"
 _DOMAIN = b"zpdf-release-v1\n"

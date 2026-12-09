@@ -72,17 +72,23 @@ def test_select_standalone_asset_per_platform():
 
 
 def test_download_standalone_release_verifies_sha256(tmp_path: Path, monkeypatch):
+    from pdfmanager import relsign
+
+    priv_pem, pub_pem = relsign.generate_keypair()
     payload = b"PK\x03\x04fake-standalone-installer-bytes-v2.4.0"
     digest = hashlib.sha256(payload).hexdigest()
     sha_text = f"{digest}  ZPDF-2.4.0-windows-standalone.zip\n".encode("ascii")
+    sig_text = relsign.sign_checksum(sha_text, priv_pem).encode("ascii")
 
     win_zip_url = "https://github.com/Tempura-446/ZPDF-releases/releases/download/v2.4.0/win.zip"
     win_sha_url = "https://github.com/Tempura-446/ZPDF-releases/releases/download/v2.4.0/win.sha"
+    win_sig_url = "https://github.com/Tempura-446/ZPDF-releases/releases/download/v2.4.0/win.sig"
     release_json = json.dumps({
         "tag_name": "v2.4.0",
         "assets": [
             {"name": "ZPDF-2.4.0-windows-standalone.zip", "url": win_zip_url},
             {"name": "ZPDF-2.4.0-windows-standalone.zip.sha256", "url": win_sha_url},
+            {"name": "ZPDF-2.4.0-windows-standalone.zip.sig", "url": win_sig_url},
         ],
     }).encode("utf-8")
 
@@ -101,8 +107,11 @@ def test_download_standalone_release_verifies_sha256(tmp_path: Path, monkeypatch
             return _FakeResp(payload)
         if url == win_sha_url:
             return _FakeResp(sha_text)
+        if url == win_sig_url:
+            return _FakeResp(sig_text)
         raise AssertionError(f"unexpected URL {url}")
 
+    monkeypatch.setattr(relsign, "RELEASE_PUBLIC_KEY", pub_pem)
     monkeypatch.setattr(update, "_open", fake_open)
     # Downgrade refusal (2.4.0 < current 2.5.1)
     with pytest.raises(Exception, match="downgrade"):
