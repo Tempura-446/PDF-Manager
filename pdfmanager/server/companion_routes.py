@@ -24,19 +24,13 @@ def _safe_int(val, default=0):
 
 
 def _write_bytes_atomic(target: Path, data: bytes):
-    import os
-    import tempfile
+    from pdfmanager import engines
+    from pdfmanager.errors import PdfManagerError
 
-    if target.is_symlink():
-        raise UserError("invalid target path")
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".part", dir=target.parent)
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp_name, target)
-    except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
+        return engines.atomic_write_bytes(target, data, suffix=".part", reject_symlink=True)
+    except PdfManagerError as exc:
+        raise UserError(str(exc)) from None
 
 
 class CompanionRoutesMixin:

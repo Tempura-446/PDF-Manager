@@ -85,20 +85,9 @@ def _fmt_bytes(n):
 
 def _src_raw_readable(path, password=None):
     """True when raw ``path`` opens with pypdf without needing in-memory xref reconstruction."""
-    from pypdf import PdfReader
+    from pdfmanager import engines
 
-    try:
-        reader = PdfReader(str(path), strict=False)
-        if "/Size" not in reader.trailer:
-            return False
-        if reader.is_encrypted:
-            for candidate in dict.fromkeys([password or "", ""]):
-                if reader.decrypt(candidate):
-                    return bool(len(reader.pages) >= 0)
-            return False
-        return bool(len(reader.pages) >= 0)
-    except Exception:  # noqa: BLE001 - unreadable raw PDF cannot replace repaired output
-        return False
+    return engines.is_raw_pypdf_readable(path, password)
 
 
 def compress(path, output, level="medium", image_quality=None, max_dpi=None, password=None,

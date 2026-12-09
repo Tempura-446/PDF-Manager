@@ -9,5 +9,8 @@ from pdfmanager.cli.common import (  # noqa: F401
 )
 from pdfmanager.cli.commands_edit import *  # noqa: F401, F403
 from pdfmanager.cli.commands_convert import *  # noqa: F401, F403
+from pdfmanager.cli.commands_extra import *  # noqa: F401, F403
 from pdfmanager.cli.commands_multi import *  # noqa: F401, F403
-from pdfmanager.cli.parser import _leading_dash_ranges, _positive, build_parser, main  # noqa: F401
+from pdfmanager.cli.parser import (  # noqa: F401
+    _leading_dash_ranges, _positive, build_parser, dispatch_command, main, parse_args,
+)

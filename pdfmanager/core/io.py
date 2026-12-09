@@ -1,22 +1,19 @@
 # Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
 """Core PDF I/O, document cloning, inspection, text extraction, and bounded batch execution."""
 
-import io
 import logging
 import os
-import tempfile
-import threading
 from pathlib import Path
 
-from pypdf import PageObject, PdfReader, PdfWriter
-from pypdf.errors import PyPdfError
+from pypdf import PageObject, PdfWriter
 from pypdf.generic import ArrayObject, ContentStream, DictionaryObject, IndirectObject, NameObject, NumberObject
 
 logging.getLogger("pypdf.generic._link").addFilter(
     lambda record: "Annotation sizes differ" not in record.getMessage())
 
 from pdfmanager import progress
-from pdfmanager.errors import PdfManagerError  # re-exported for callers
+from pdfmanager.engines import _mended, atomic_write_file, keep_size, open_pdf, open_pikepdf  # noqa: F401
+from pdfmanager.errors import PdfCorruptError, PdfManagerError, PdfPasswordError  # noqa: F401
 from pdfmanager.pageranges import parse_page_ranges
 
 POINTS_PER_INCH = 72
@@ -45,93 +42,9 @@ PAPER_SIZES = {
 # Helpers
 # --------------------------------------------------------------------------
 
-def open_pdf(path, password=None):
-    try:
-        reader = PdfReader(str(path))
-    except NotImplementedError:
-        # Encrypted in a way a password doesn't open: for people's certificates.
-        from pdfmanager import forpeople
-
-        if forpeople.is_for_people(path):
-            raise PdfManagerError(f"{path} {forpeople.NOT_READABLE}") from None
-        raise PdfManagerError(f"{path} is protected in a way ZPDF can't open") from None
-    except PyPdfError as exc:
-        reader = _mended(path, password)
-        if reader is None:
-            raise PdfManagerError(f"{path} is not a readable PDF ({exc})") from None
-    if reader.is_encrypted:
-        # A file with only an owner password (printing or copying restricted)
-        # opens with an empty password, also when a password meant for another
-        # file of the batch was given.
-        for candidate in dict.fromkeys([password or "", ""]):
-            if reader.decrypt(candidate):
-                return reader
-        if password is None:
-            raise PdfManagerError(f"{path} is encrypted; supply a password")
-        raise PdfManagerError(f"wrong password for {path}")
-    return reader
-
-
-def open_pikepdf(path, password=None, **kwargs):
-    """Open a PDF with pikepdf without triggering a UserWarning when a
-    password is supplied for an unencrypted file."""
-    import pikepdf
-
-    try:
-        return pikepdf.open(str(path), **kwargs)
-    except pikepdf.PasswordError:
-        if not password:
-            raise
-        return pikepdf.open(str(path), password=password, **kwargs)
-
-
-def keep_size(pdf):
-    """Before qpdf (pikepdf) saves a file whose trailer was lost and rebuilt:
-    qpdf only fills in /Size when the trailer has one, and pypdf can't copy
-    a file without it."""
-    if "/Size" not in pdf.trailer:
-        pdf.trailer.Size = 0  # (qpdf writes the right number)
-    return pdf
-
-
-def _mended(path, password):
-    """A reader on a copy of ``path`` mended by qpdf (as Repair does), for a
-    file pypdf can't open: one cut short, or whose cross-reference table is
-    damaged or missing. Viewers open such files, so the tools do too. None
-    when qpdf can't make sense of it either."""
-    try:
-        with open_pikepdf(path, password) as pdf:
-            if not len(pdf.pages):
-                return None
-            buf = io.BytesIO()
-            keep_size(pdf).save(buf)  # (decrypted: the tools protect their results again, see gui._protect)
-        reader = PdfReader(buf)
-        len(reader.pages)
-        return reader
-    except Exception:  # noqa: BLE001 (any failure means it can't be mended here)
-        return None
-
 
 def _write(writer, output):
-    output = Path(output)
-    if output.is_dir():
-        raise PdfManagerError(f"{output} is a folder; give the name of the PDF to write")
-    if output.parent and not output.parent.exists():
-        output.parent.mkdir(parents=True, exist_ok=True)
-    # Write to a temporary file first so an input can safely be overwritten,
-    # and nothing is left behind when writing fails.
-    fd, tmp = tempfile.mkstemp(prefix=output.name + ".", suffix=".tmp", dir=output.parent)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            writer.write(fh)
-        os.replace(tmp, output)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    return output
+    return atomic_write_file(output, writer.write, suffix=".tmp")
 
 
 def _writer_from_pages(reader, indices):

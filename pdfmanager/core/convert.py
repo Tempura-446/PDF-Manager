@@ -3,16 +3,16 @@
 
 import collections
 import concurrent.futures
-import io
 import os
-import sys
 import tempfile
-import threading
 from pathlib import Path
 
 from pypdf import PdfWriter
 
 from pdfmanager import progress
+from pdfmanager.engines import (  # noqa: F401
+    MAX_RENDER_PIXELS, PDFIUM_LOCK, open_pdfium, render_scale, show_whole_page,
+)
 from pdfmanager.errors import PdfManagerError
 from pdfmanager.pageranges import parse_page_ranges
 from pdfmanager.core.io import _write, open_pdf
@@ -178,51 +178,10 @@ def ocr(path, output, language="eng", force=False, deskew=False, password=None, 
                     report=report, workers=workers)
 
 
-# pdfium is not thread-safe: every use of pypdfium2 must hold this lock
-# (the GUI server renders thumbnails for several files at once).
-PDFIUM_LOCK = threading.Lock()
-
-# The most pixels one page is drawn with: a poster or a drawing sheet of
-# several metres would otherwise need gigabytes of memory at 150 dpi.
-MAX_RENDER_PIXELS = 60_000_000
-
-
-def render_scale(page, scale, limit=None):
-    """``scale`` for drawing the pdfium ``page``, made smaller if the page
-    would come out with more than MAX_RENDER_PIXELS pixels."""
-    import math
-
-    limit = limit or getattr(sys.modules.get("pdfmanager.core"), "MAX_RENDER_PIXELS", MAX_RENDER_PIXELS)
-    w, h = show_whole_page(page).get_size()
-    area = max(1.0, abs(w * h))
-    if area * scale * scale > limit:
-        scale = math.sqrt(limit / area)
-    return scale
-
-
-def show_whole_page(page):
-    """A pdfium ``page`` whose crop box lies outside its media box has no
-    size at all; such a page is shown whole (as pdf.js and Acrobat do)."""
-    width, height = page.get_size()
-    if width < 1 or height < 1:
-        x0, y0, x1, y1 = page.get_mediabox()
-        if abs(x1 - x0) >= 1 and abs(y1 - y0) >= 1:
-            page.set_cropbox(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-    return page
-
-
 def pdf_to_images(path, outdir, dpi=150, fmt="png", pages=None, password=None):
     """Render pages to image files with pypdfium2 (parallel image encoding)."""
-    import pypdfium2 as pdfium
-
     outdir = Path(outdir)
     open_pdf(path, password)  # a plain error for a damaged file or a wrong password
-    with PDFIUM_LOCK:
-        try:
-            doc = pdfium.PdfDocument(str(path), password=password)
-        except pdfium.PdfiumError as exc:
-            raise PdfManagerError(f"{path} can't be rendered ({exc})") from None
-        total = len(doc)
 
     fmt_lower = str(fmt or "png").strip().lower()
     workers = min(4, max(1, os.cpu_count() or 2))
@@ -234,7 +193,8 @@ def pdf_to_images(path, outdir, dpi=150, fmt="png", pages=None, password=None):
         image.save(target, dpi=(shown_dpi, shown_dpi))  # so the pictures keep their size
         return target
 
-    try:
+    with open_pdfium(path, password) as doc:
+        total = len(doc)
         indices = list(parse_page_ranges(pages, total) if pages else range(total))
         outdir.mkdir(parents=True, exist_ok=True)
         width = len(str(max(1, total)))
@@ -242,13 +202,7 @@ def pdf_to_images(path, outdir, dpi=150, fmt="png", pages=None, password=None):
         if len(indices) <= 1 or workers == 1:
             for n, i in enumerate(indices):
                 progress.report(n, len(indices), "page")
-                with PDFIUM_LOCK:
-                    page = show_whole_page(doc[i])
-                    try:
-                        scale = getattr(sys.modules.get("pdfmanager.core"), "render_scale", render_scale)(page, dpi / 72)
-                        image = page.render(scale=scale).to_pil()
-                    finally:
-                        page.close()
+                image, scale = doc.render_page(i, dpi=dpi)
                 if scale < dpi / 72 and not notes_said:
                     notes_said.append(i)
                     progress.say(f"page {i + 1} is very large: drawn at {scale * 72:.0f} dpi")
@@ -261,13 +215,7 @@ def pdf_to_images(path, outdir, dpi=150, fmt="png", pages=None, password=None):
         try:
             for n, i in enumerate(indices):
                 progress.report(n, len(indices), "page")
-                with PDFIUM_LOCK:
-                    page = show_whole_page(doc[i])
-                    try:
-                        scale = getattr(sys.modules.get("pdfmanager.core"), "render_scale", render_scale)(page, dpi / 72)
-                        image = page.render(scale=scale).to_pil()
-                    finally:
-                        page.close()
+                image, scale = doc.render_page(i, dpi=dpi)
                 if scale < dpi / 72 and not notes_said:
                     notes_said.append(i)
                     progress.say(f"page {i + 1} is very large: drawn at {scale * 72:.0f} dpi")
@@ -283,6 +231,3 @@ def pdf_to_images(path, outdir, dpi=150, fmt="png", pages=None, password=None):
             pool.shutdown(wait=False, cancel_futures=True)
             raise
         return written
-    finally:
-        with PDFIUM_LOCK:
-            doc.close()

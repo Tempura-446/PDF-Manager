@@ -623,14 +623,9 @@ def download_standalone_release(dest_dir=None, platform_name=None, *, allow_down
     out_path = (out_dir / chosen).resolve()
     if out_dir.resolve() not in out_path.parents:
         raise core.PdfManagerError("unsafe update filename")
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}.", suffix=".part", dir=out_path.parent)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp_name, out_path)
-    except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
+    from pdfmanager import engines
+
+    engines.atomic_write_bytes(out_path, data, suffix=".part", replace_fn=os.replace)
     digest = hashlib.sha256(data).hexdigest()
     return {
         "version": version,
