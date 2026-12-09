@@ -453,9 +453,27 @@ def make_safe(path, output, password=None):
                 if holder[i].get_object() is at:
                     del holder[i]
         removed["attachments"] += 1
-    if not sum(removed.values()):
+    if not sum(removed.values()) and _is_raw_readable(path, password):
         if str(path) != str(output):
             shutil.copyfile(path, output)  # untouched: what was signed is still what's there
         return removed
     core._write(writer, output)
     return removed
+
+
+def _is_raw_readable(path, password=None):
+    """True when raw ``path`` opens with pypdf without needing in-memory xref reconstruction."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(str(path), strict=False)
+        if "/Size" not in reader.trailer:
+            return False
+        if reader.is_encrypted:
+            for candidate in dict.fromkeys([password or "", ""]):
+                if reader.decrypt(candidate):
+                    return bool(len(reader.pages) >= 0)
+            return False
+        return bool(len(reader.pages) >= 0)
+    except Exception:  # noqa: BLE001 - unreadable raw PDF needs clean rewrite
+        return False

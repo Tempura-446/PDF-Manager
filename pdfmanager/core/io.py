@@ -16,7 +16,7 @@ logging.getLogger("pypdf.generic._link").addFilter(
     lambda record: "Annotation sizes differ" not in record.getMessage())
 
 from pdfmanager import progress
-from pdfmanager.errors import PdfManagerError
+from pdfmanager.errors import PdfManagerError  # re-exported for callers
 from pdfmanager.pageranges import parse_page_ranges
 
 POINTS_PER_INCH = 72
@@ -39,9 +39,6 @@ PAPER_SIZES = {
     "ledger": (1224, 792),
     "executive": (522, 756),
 }
-
-
-from pdfmanager.errors import PdfManagerError  # noqa: F401 - re-exported for callers
 
 
 # --------------------------------------------------------------------------

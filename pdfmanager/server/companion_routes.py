@@ -12,6 +12,31 @@ from pdfmanager import universal as _universal
 from pdfmanager.server.common import UserError, _download_headers, _parse_multipart
 
 _COMPANION_SYNC_LOCK = threading.Lock()
+MAX_SYNC_ITEMS = 500
+MAX_DROP_FILES = 100
+
+
+def _safe_int(val, default=0):
+    try:
+        return int(float(val if val is not None and val != "" else default))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _write_bytes_atomic(target: Path, data: bytes):
+    import os
+    import tempfile
+
+    if target.is_symlink():
+        raise UserError("invalid target path")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".part", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp_name, target)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 class CompanionRoutesMixin:
@@ -30,6 +55,8 @@ class CompanionRoutesMixin:
         fields, uploads = _parse_multipart(ctype, body)
         if not uploads:
             raise UserError("no files uploaded")
+        if len(uploads) > MAX_DROP_FILES:
+            raise UserError(f"too many files in one companion transfer (max {MAX_DROP_FILES})")
         mode = str(fields.get("mode") or "open").strip().lower()
         drop_dir = (appdata.data_dir() / "phone-drops").resolve()
         drop_dir.mkdir(parents=True, exist_ok=True)
@@ -53,7 +80,7 @@ class CompanionRoutesMixin:
                 if not out_str.startswith(drop_prefix):
                     raise UserError("invalid filename")
                 target = Path(out_str)
-                target.write_bytes(raw)
+                _write_bytes_atomic(target, raw)
                 fid = self.opened.add(target)
                 opened_ids.append(fid)
                 if not first_name:
@@ -67,6 +94,8 @@ class CompanionRoutesMixin:
             if not out_str.startswith(drop_prefix):
                 raise UserError("invalid scan filename")
             pdf_target = Path(out_str)
+            if pdf_target.is_symlink():
+                raise UserError("invalid scan path")
             cbz.images_to_pdf(image_items, pdf_target)
             fid = self.opened.add(pdf_target)
             opened_ids.append(fid)
@@ -216,8 +245,10 @@ class CompanionRoutesMixin:
         from pdfmanager import appdata, bookshelf
 
         try:
-            payload = json.loads(body.decode("utf-8") or "{}")
+            payload = json.loads((body or b"{}").decode("utf-8"))
         except Exception:
+            raise UserError("invalid sync JSON payload")
+        if not isinstance(payload, dict):
             raise UserError("invalid sync JSON payload")
         incoming = payload.get("items") or []
         if not isinstance(incoming, list):
@@ -249,18 +280,24 @@ class CompanionRoutesMixin:
             for it in incoming[:200]:
                 if not isinstance(it, dict):
                     continue
-                title = str(it.get("title") or "").strip()
+                title = str(it.get("title") or "").strip()[:260]
                 if not title:
                     continue
                 key = title.lower()
-                updated_at = int(it.get("updated_at") or 0)
+                updated_at = max(0, _safe_int(it.get("updated_at"), 0))
                 prev = existing.get(key)
-                prev_bm = set(int(x) for x in (prev.get("bookmarks") or []) if isinstance(x, (int, float)) and int(x) >= 0) if prev else set()
-                inc_bm = set(int(x) for x in (it.get("bookmarks") or []) if isinstance(x, (int, float)) and int(x) >= 0)
+                prev_bm = set(
+                    _safe_int(x, -1) for x in (prev.get("bookmarks") or [])
+                    if isinstance(x, (int, float)) and _safe_int(x, -1) >= 0
+                ) if prev else set()
+                inc_bm = set(
+                    _safe_int(x, -1) for x in (it.get("bookmarks") or [])
+                    if isinstance(x, (int, float)) and _safe_int(x, -1) >= 0
+                )
                 merged_bm = sorted(prev_bm | inc_bm)[:100]
-                if prev is None or updated_at >= int(prev.get("updated_at") or 0):
-                    page0 = max(0, int(it.get("page") or 0))
-                    total = max(0, int(it.get("total_pages") or 0))
+                if prev is None or updated_at >= _safe_int(prev.get("updated_at"), 0):
+                    page0 = max(0, _safe_int(it.get("page"), 0))
+                    total = max(0, _safe_int(it.get("total_pages"), 0))
                     existing[key] = {
                         "title": title,
                         "page": page0,
@@ -276,6 +313,14 @@ class CompanionRoutesMixin:
                             shelf_by_name.pop(key, None)
                 elif merged_bm != sorted(prev_bm):
                     prev["bookmarks"] = merged_bm
+
+            if len(existing) > MAX_SYNC_ITEMS:
+                keep = sorted(
+                    existing.items(),
+                    key=lambda kv: _safe_int(kv[1].get("updated_at"), 0) if isinstance(kv[1], dict) else 0,
+                    reverse=True,
+                )[:MAX_SYNC_ITEMS]
+                existing = dict(keep)
 
             try:
                 appdata.write_private(sync_file, json.dumps(existing, indent=2))

@@ -28,6 +28,7 @@ DEFAULT_POSIX_POLICY_FILE = Path("/etc/zpdf/policy.json")
 POLICY_SCHEMA: dict[str, tuple[type, object]] = {
     "disable_network": (bool, False),
     "disable_updates": (bool, False),
+    "require_signed_updates": (bool, False),
     "offline_update_dir": (str, ""),
     "require_make_safe_on_open": (bool, False),
     "force_security_profile": (str, ""),
@@ -203,6 +204,11 @@ def check_updates_allowed(*, policies: dict | None = None) -> None:
         raise PolicyError(
             "Updates are disabled by your organisation's security policy"
         )
+
+
+def requires_signed_updates(*, policies: dict | None = None) -> bool:
+    """True when administrator policy requires Ed25519 signature verification on all updates."""
+    return bool(get("require_signed_updates", False, policies=policies))
 
 
 def requires_make_safe_on_open(*, policies: dict | None = None) -> bool:

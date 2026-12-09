@@ -605,8 +605,13 @@ def _run_file_op(op, src, out_dir, opts, password, extra_files, notes=None):
             summary += f", {made['tables']} table{'s' if made['tables'] != 1 else ''}"
         if made["images"]:
             summary += f", {made['images']} image{'s' if made['images'] != 1 else ''}"
-        if made["textless"]:
-            summary += " (no text found — run OCR first)"
+        if made["textless"] and not made.get("images") and not out.read_text(encoding="utf-8").strip():
+            out.unlink(missing_ok=True)
+            notes.append(
+                f"{src.name} has no text to export to Markdown: its pages are pictures or drawings. "
+                "If they are scans, Make searchable (OCR) reads the text first"
+            )
+            return []
         notes.append(f"{src.name}: {summary}")
         if made.get("assets_dir") and made.get("images"):
             assets_dir = Path(made["assets_dir"])

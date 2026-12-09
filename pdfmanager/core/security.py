@@ -83,6 +83,24 @@ def _fmt_bytes(n):
     return f"{n} B"
 
 
+def _src_raw_readable(path, password=None):
+    """True when raw ``path`` opens with pypdf without needing in-memory xref reconstruction."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(str(path), strict=False)
+        if "/Size" not in reader.trailer:
+            return False
+        if reader.is_encrypted:
+            for candidate in dict.fromkeys([password or "", ""]):
+                if reader.decrypt(candidate):
+                    return bool(len(reader.pages) >= 0)
+            return False
+        return bool(len(reader.pages) >= 0)
+    except Exception:  # noqa: BLE001 - unreadable raw PDF cannot replace repaired output
+        return False
+
+
 def compress(path, output, level="medium", image_quality=None, max_dpi=None, password=None,
              sharp_scans=True, notes=None, *, target_mb=None, keep_smaller=True, stats=None):
     """Reduce file size.
@@ -161,7 +179,8 @@ def compress(path, output, level="medium", image_quality=None, max_dpi=None, pas
                 target_met = best_size is not None and best_size <= target_bytes
             used_level, used_dpi, used_quality = best_meta
             same_file = src_path.is_file() and src_path.resolve() == out_path.resolve()
-            if keep_smaller and not was_encrypted and original_bytes > 0 and best_size is not None and best_size > original_bytes:
+            raw_ok = _src_raw_readable(src_path, password)
+            if keep_smaller and not was_encrypted and raw_ok and original_bytes > 0 and best_size is not None and best_size > original_bytes:
                 if not same_file:
                     out_path.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(src_path, out_path)
@@ -176,6 +195,7 @@ def compress(path, output, level="medium", image_quality=None, max_dpi=None, pas
                     notes.extend(best_notes)
     else:
         same_file = src_path.is_file() and src_path.resolve() == out_path.resolve()
+        raw_ok = _src_raw_readable(src_path, password)
         if keep_smaller and same_file:
             with tempfile.TemporaryDirectory(prefix="pdfm-comp-") as tmp:
                 tmp_out = Path(tmp) / "compressed.pdf"
@@ -183,7 +203,7 @@ def compress(path, output, level="medium", image_quality=None, max_dpi=None, pas
                     src_path, tmp_out, level, image_quality, max_dpi, password, sharp_scans, notes,
                 )
                 cand_size = tmp_out.stat().st_size
-                if not was_encrypted and original_bytes > 0 and cand_size > original_bytes:
+                if not was_encrypted and raw_ok and original_bytes > 0 and cand_size > original_bytes:
                     kept_original = True
                 else:
                     shutil.copyfile(tmp_out, out_path)
@@ -193,7 +213,7 @@ def compress(path, output, level="medium", image_quality=None, max_dpi=None, pas
             )
 
     output_bytes = out_path.stat().st_size if out_path.is_file() else 0
-    if not kept_original and keep_smaller and not was_encrypted and original_bytes > 0 and output_bytes > original_bytes:
+    if not kept_original and keep_smaller and not was_encrypted and _src_raw_readable(src_path, password) and original_bytes > 0 and output_bytes > original_bytes:
         if src_path.resolve() != out_path.resolve():
             shutil.copyfile(src_path, out_path)
         output_bytes = original_bytes

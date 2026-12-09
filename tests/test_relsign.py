@@ -123,3 +123,65 @@ def test_keygen_cli_writes_private_key_and_prints_public_key(release, tmp_path, 
     pub_pem = out[out.index("-----BEGIN PUBLIC KEY-----"):]
     sig = relsign.sign_checksum(b"abc  ZPDF-1.0.0-windows.zip\n", key_path)
     relsign.verify_checksum(b"abc  ZPDF-1.0.0-windows.zip\n", sig, public_key_pem=pub_pem)
+
+
+def test_android_and_desktop_public_keys_match():
+    import re
+    kt = (ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "tempura446" / "zpdf" / "UpdateChecker.kt").read_text(encoding="utf-8")
+    m = re.search(r'const val RELEASE_PUBLIC_KEY_PEM:\s*String\s*=\s*"""([\s\S]*?)"""|const val RELEASE_PUBLIC_KEY_PEM:\s*String\s*=\s*"([^"]*)"', kt)
+    assert m, "RELEASE_PUBLIC_KEY_PEM missing in UpdateChecker.kt"
+    android_pem = (m.group(1) if m.group(1) is not None else m.group(2)).strip()
+    assert android_pem == relsign.RELEASE_PUBLIC_KEY.strip()
+
+
+def test_policy_requires_signed_updates_across_install_paths(release, tmp_path, monkeypatch):
+    from pdfmanager import policy
+
+    zip_path, sha_path = release.make_zip(ROOT, tmp_path, "9.9.9", "NOTICES")
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text('{"require_signed_updates": true}', encoding="utf-8")
+    monkeypatch.setenv("ZPDF_POLICY_FILE", str(policy_file))
+    policy.clear_cache()
+    try:
+        monkeypatch.setattr(relsign, "RELEASE_PUBLIC_KEY", "")
+        monkeypatch.setattr(update, "how_installed", lambda: "pip")
+        monkeypatch.setattr(update, "_follows_branch", lambda: False)
+
+        def fake_open(req):
+            url = req.full_url
+            if url == "https://example.test/zip":
+                return io.BytesIO(zip_path.read_bytes())
+            if url == "https://example.test/sha":
+                return io.BytesIO(sha_path.read_bytes())
+            if url.endswith("/releases/latest"):
+                return io.BytesIO(
+                    b'{"tag_name": "v9.9.9", "assets": ['
+                    b'{"name": "ZPDF-9.9.9-windows-standalone.zip", "url": "https://example.test/zip"},'
+                    b'{"name": "ZPDF-9.9.9-windows-standalone.zip.sha256", "url": "https://example.test/sha"}'
+                    b']}'
+                )
+            raise AssertionError(url)
+
+        monkeypatch.setattr(update, "_open", fake_open)
+        monkeypatch.setattr(update, "latest_version", lambda: ("9.9.9", {
+            "zip": "https://example.test/zip",
+            "sha256": "https://example.test/sha",
+            "sig": None,
+        }))
+
+        # Even without RELEASE_PUBLIC_KEY configured, policy.require_signed_updates must refuse install.
+        with pytest.raises(core.PdfManagerError, match="no release public key"):
+            update.install()
+
+        # And refuse standalone release downloads.
+        with pytest.raises(core.PdfManagerError, match="no release public key"):
+            update.download_standalone_release(dest_dir=tmp_path / "dl", platform_name="win32")
+
+        # And block unsigned GitHub branch updates.
+        monkeypatch.setattr(update, "_follows_branch", lambda: True)
+        monkeypatch.setattr(update, "latest_version", lambda: ("9.9.9", "main"))
+        with pytest.raises(core.PdfManagerError, match="unsigned branch update"):
+            update.install()
+    finally:
+        policy.clear_cache()
+

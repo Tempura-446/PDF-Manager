@@ -243,7 +243,10 @@ def _keygen(out_path):
     except OSError:
         pass
     print(f"Private key saved to {dest} (keep this secret; never commit it).\n")
-    print("Paste this public key into RELEASE_PUBLIC_KEY in pdfmanager/relsign.py:\n")
+    print("Next steps to enforce signed updates across Desktop & Android:\n"
+          "  1. Paste this public key into RELEASE_PUBLIC_KEY in pdfmanager/relsign.py\n"
+          "     and RELEASE_PUBLIC_KEY_PEM in mobile/android/app/src/main/java/com/tempura446/zpdf/UpdateChecker.kt.\n"
+          f"  2. Provision the Actions secret: gh secret set RELEASE_SIGNING_KEY < {dest}\n")
     print(pub_pem.strip())
     return 0
 

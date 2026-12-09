@@ -105,9 +105,16 @@ def _needs_mending(path, password):
     except Exception:  # not readable at all, or locked: the tool says so itself
         return False
     import pypdfium2 as pdfium
+    from pypdf import PdfReader
 
     try:
-        reader = core.open_pdf(path, password)
+        reader = PdfReader(str(path), strict=False)
+        if reader.is_encrypted:
+            for candidate in dict.fromkeys([password or "", ""]):
+                if reader.decrypt(candidate):
+                    break
+            else:
+                return False
         if "/Size" not in reader.trailer or len(reader.pages) != pages:
             return True
         with core.PDFIUM_LOCK:
@@ -116,7 +123,7 @@ def _needs_mending(path, password):
                 return len(doc) != pages
             finally:
                 doc.close()
-    except Exception:  # noqa: BLE001 (pypdf or pdfium can't read it)
+    except Exception:  # noqa: BLE001 (pypdf or pdfium can't read raw file)
         return True
 
 

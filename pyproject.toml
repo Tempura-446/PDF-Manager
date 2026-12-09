@@ -53,3 +53,13 @@ version = {attr = "pdfmanager.__version__"}
 
 [tool.setuptools.package-data]
 pdfmanager = ["gui.html", "locales/*.json", "static/*.js", "static/*.css", "static/*.html", "static/*.svg", "static/*.webmanifest", "static/fonts/*", "static/meaning/*", "static/hyphen/*", "static/pdfjs/**/*"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "F811", "B006", "S102", "S307", "S602"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["F811"]

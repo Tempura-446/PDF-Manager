@@ -19,6 +19,26 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: Lint (Ruff + JS Syntax)
+    if: vars.PC_RUNNER != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install Ruff
+        run: python -m pip install ruff
+      - name: Ruff static checks
+        run: ruff check pdfmanager tests
+      - name: Check static JS syntax
+        run: |
+          for f in pdfmanager/static/*.js; do
+            node --check "$f" || exit 1
+          done
+
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     if: vars.PC_RUNNER != 'true'
