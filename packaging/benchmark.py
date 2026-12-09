@@ -62,6 +62,14 @@ ALL_WORKLOADS = (
 
 
 def _rss_mb() -> float | None:
+    if sys.platform.startswith("linux"):
+        try:
+            status = Path("/proc/self/status").read_text(encoding="utf-8", errors="ignore")
+            for line in status.splitlines():
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) / 1024.0
+        except (OSError, ValueError, IndexError):
+            pass
     if resource is None:
         return None
     usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss

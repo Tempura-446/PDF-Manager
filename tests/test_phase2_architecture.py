@@ -96,10 +96,14 @@ def test_atomic_write_rejects_directory_and_symlink(tmp_path):
     real_file = tmp_path / "real.txt"
     real_file.write_bytes(b"safe")
     link = tmp_path / "link.txt"
-    os.symlink(real_file, link)
-    with pytest.raises(PdfManagerError, match="invalid target path"):
-        engines.atomic_write_bytes(link, b"overwrite", reject_symlink=True)
-    assert real_file.read_bytes() == b"safe"
+    try:
+        os.symlink(real_file, link)
+    except (OSError, NotImplementedError):
+        link = None
+    if link is not None:
+        with pytest.raises(PdfManagerError, match="invalid target path"):
+            engines.atomic_write_bytes(link, b"overwrite", reject_symlink=True)
+        assert real_file.read_bytes() == b"safe"
 
 
 def test_open_pypdf_raw_and_is_raw_readable(tmp_path):

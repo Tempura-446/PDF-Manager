@@ -492,6 +492,10 @@ def test_companion_routes_sync_and_drop_adversarial(tmp_path, monkeypatch):
     real_file = tmp_path / "real.txt"
     real_file.write_bytes(b"real")
     sym = tmp_path / "link.pdf"
-    sym.symlink_to(real_file)
-    with pytest.raises(srv_common.UserError, match="invalid target path"):
-        companion_routes._write_bytes_atomic(sym, b"overwrite")
+    try:
+        sym.symlink_to(real_file)
+    except (OSError, NotImplementedError):
+        sym = None
+    if sym is not None:
+        with pytest.raises(srv_common.UserError, match="invalid target path"):
+            companion_routes._write_bytes_atomic(sym, b"overwrite")

@@ -4,6 +4,15 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.1.2
+
+Security Hardening, Ed25519 Signed Releases, Architecture, Reliability & Engineering Governance:
+
+- **Release Signing & Security Hardening**: Embedded the production Ed25519 public key (`pdfmanager/relsign.py` and Android `UpdateChecker.kt`) and enforced cryptographic signature verification across every Desktop and Android update path (`pdfmanager/update.py`, `packaging/release.py`, `.github/workflows/release.yml`, `.github/workflows/build-app.yml`); verified updater backup rollback and failed-install recovery; documented offline LTV `/DSS` certificate revocation behavior (`pdfmanager/certsign.py`); and fixed adversarial security & fuzz findings across PDF parsing, file conversion, e-books, and LAN endpoints.
+- **Architecture & Engine Boundaries**: Established a structured error hierarchy (`pdfmanager/errors.py`) and unified resource-managed engine and atomic-I/O boundary (`pdfmanager/engines.py`); separated pure CLI argument parsing (`parse_args`) from command execution (`dispatch_command`); and modularized oversized CLI, server route, and file-operation dispatch handlers (`FILE_OP_HANDLERS`, declarative GUI route tables).
+- **Reliability, Memory & Build Verification**: Added unseen PDF structure regression coverage (`ObjStm`/xref streams, `/Prev` chains, inherited `/Pages`, array `/Contents`, `/UserUnit`, PDF 2.0 OCGs), expanded malformed-file and deterministic byte-mutation fuzz testing, added bounded-memory (`RLIMIT_AS`) stress tests for 600-page, high-resolution, and 128 MB HTTP-range streaming documents, and added cross-platform build integrity verification (`tests/e2e/verify_app_build.py`) across Windows, macOS, Linux, and Android.
+- **Long-Term Engineering Governance**: Enforced Ruff linting, Mypy static type checking (`pyproject.toml`), and static JS syntax verification in CI (`tests.yml`), published `docs/API.md`, `docs/DEPENDENCY_POLICY.md`, and `docs/SCREEN_READER_TESTING.md`, exported structured `pip-audit.json` vulnerability reports in `audit.yml`, added live Playwright Chromium CDP Accessibility Tree tests (`tests/test_screen_reader_a11y.py`), and added automated performance regression gates (`packaging/perf_thresholds.json`, `packaging/benchmark.py`).
+
 ## 3.1.1
 
 File Conversion Security Hardening, Fidelity, Performance & Parity Polish:

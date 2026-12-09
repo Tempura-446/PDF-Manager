@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
+import types
 import zipfile
 from pathlib import Path
 
@@ -31,6 +33,19 @@ def _make_stub_exe(path: Path, *, ok: bool = True) -> Path:
     path.write_text(script, encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def _patch_windows_stub_runner(monkeypatch, verifier) -> None:
+    def _fake_run(cmd, **_kwargs):
+        stub = Path(cmd[0]).read_text(encoding="utf-8", errors="replace")
+        out_file = Path(cmd[2])
+        if "echo -n ok" in stub:
+            out_file.write_text("ok", encoding="utf-8")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        out_file.write_text("self-test failed", encoding="utf-8")
+        return types.SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(verifier.subprocess, "run", _fake_run)
 
 
 def test_launcher_self_test_end_to_end_live_http_and_engines(tmp_path):
@@ -65,8 +80,10 @@ def test_linux_deb_and_zip_integration_with_real_dpkg_deb(tmp_path):
         verifier.verify_sha256_file(deb_path, sha_path)
 
 
-def test_windows_zip_bundle_verification_and_failure_propagation(tmp_path):
+def test_windows_zip_bundle_verification_and_failure_propagation(tmp_path, monkeypatch):
     verifier = _load_module("zpdf_verify_win_test", "tests/e2e/verify_app_build.py")
+    if os.name == "nt":
+        _patch_windows_stub_runner(monkeypatch, verifier)
 
     ok_dir = tmp_path / "win_ok" / "ZPDF"
     _make_stub_exe(ok_dir / "ZPDF.exe", ok=True)
@@ -80,16 +97,19 @@ def test_windows_zip_bundle_verification_and_failure_propagation(tmp_path):
         verifier.verify_zip_bundle(bad_zip, "ZPDF/ZPDF.exe")
 
 
-def test_macos_bundle_staging_and_info_plist_verification(tmp_path):
+def test_macos_bundle_staging_and_info_plist_verification(tmp_path, monkeypatch):
     build_macos = _load_module("zpdf_build_macos_test", "packaging/build_macos.py")
     verifier = _load_module("zpdf_verify_mac_test", "tests/e2e/verify_app_build.py")
+    if os.name == "nt":
+        _patch_windows_stub_runner(monkeypatch, verifier)
 
     app_src = tmp_path / "ZPDF.app"
     _make_stub_exe(app_src / "Contents" / "MacOS" / "ZPDF", ok=True)
     stage_dir = tmp_path / "dmg_stage"
     staged, ver = build_macos.stage_dmg(app_src, stage_dir, version=__version__)
     assert ver == __version__
-    assert (staged / "Applications").is_symlink()
+    if os.name != "nt":
+        assert (staged / "Applications").is_symlink()
     assert (staged / "README-Unsigned-macOS.txt").is_file()
 
     verifier.verify_macos_bundle(staged / "ZPDF.app", expected_version=__version__, run_self_test=True)

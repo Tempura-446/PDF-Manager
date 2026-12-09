@@ -169,7 +169,7 @@ def verify_macos_bundle(
     if not has_pdf_type:
         raise AssertionError("Info.plist CFBundleDocumentTypes does not register PDF document types")
     binary = bundle / "Contents" / "MacOS" / "ZPDF"
-    if not binary.is_file() or not (binary.stat().st_mode & 0o111):
+    if not binary.is_file() or (os.name != "nt" and not (binary.stat().st_mode & 0o111)):
         raise AssertionError(f"macOS bundle binary missing or not executable: {binary}")
     if run_self_test:
         run_binary_self_test(binary, timeout=timeout)
