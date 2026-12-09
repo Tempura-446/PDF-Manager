@@ -95,28 +95,28 @@ def _needs_mending(path, password):
     a download that stopped, a wrong index of objects), and pypdf or pdfium
     can't open it, lose its trailer or count other pages. A file all three
     read alike is left as it is."""
+    from pdfmanager import engines
+    from pdfmanager.errors import PdfManagerError, PdfPasswordError
+
     try:
-        with core.open_pikepdf(path, password) as pdf:
+        with engines.open_qpdf(path, password) as pdf:
             if not any("reconstruct cross-reference" in str(w) for w in pdf.get_warnings()):
                 return False
             if "/Perms" in pdf.Root or _file_mentions(path, b"/ByteRange"):
                 return False  # signed: rewriting it would break the signatures
             pages = len(pdf.pages)
-    except Exception:  # not readable at all, or locked: the tool says so itself
+    except (PdfManagerError, OSError):  # not readable at all, or locked: the tool says so itself
         return False
-    import pypdfium2 as pdfium
 
     try:
-        reader = core.open_pdf(path, password)
-        if "/Size" not in reader.trailer or len(reader.pages) != pages:
+        reader = engines.open_pypdf(path, password, raw=True)
+        if len(reader.pages) != pages:
             return True
-        with core.PDFIUM_LOCK:
-            doc = pdfium.PdfDocument(str(path), password=password)
-            try:
-                return len(doc) != pages
-            finally:
-                doc.close()
-    except Exception:  # noqa: BLE001 (pypdf or pdfium can't read it)
+        with engines.open_pdfium(path, password) as doc:
+            return len(doc) != pages
+    except PdfPasswordError:
+        return False
+    except (PdfManagerError, OSError):
         return True
 
 

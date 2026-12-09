@@ -10,9 +10,10 @@ import zipfile
 from pathlib import Path
 
 import pypdfium2 as pdfium
+import pytest
 from PIL import Image
 
-from pdfmanager import bookshelf, gui, universal
+from pdfmanager import bookshelf, core, gui, universal
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "pdfmanager" / "static"
@@ -88,10 +89,10 @@ def _make_multipage_tiff(path: Path, pages: int = 4) -> Path:
 
 
 def _make_fb2(path: Path) -> Path:
-    # Include an adversarial DOCTYPE declaration to prove XXE-safe stripping
+    # Include an external-only DOCTYPE declaration to prove safe non-network XML parsing
     path.write_text(
         '<?xml version="1.0" encoding="utf-8"?>'
-        '<!DOCTYPE FictionBook [<!ENTITY test "ignored">]>'
+        '<!DOCTYPE FictionBook SYSTEM "file:///etc/passwd">'
         '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
         "<description><title-info><book-title>Starlight Chronicles</book-title></title-info></description>"
         "<body><section><title><p>Chapter One</p></title>"
@@ -176,6 +177,17 @@ def test_universal_tier2_tier3_tier4_text_mail_fb2_tiff(tmp_path):
         assert isinstance(raw, bytes) and raw.startswith(b"%PDF"), f"Failed {src.name}: {raw}"
         _, txt = _pdf_text(raw)
         assert needle in txt, f"Missing {needle!r} in {src.name}: {txt!r}"
+
+    bad_fb2 = tmp_path / "xxe_entity.fb2"
+    bad_fb2.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<!DOCTYPE FictionBook [<!ENTITY test SYSTEM "file:///etc/passwd">]>'
+        '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
+        "<body><section><p>&test;</p></section></body></FictionBook>",
+        encoding="utf-8",
+    )
+    with pytest.raises(core.PdfManagerError, match="undefined entity"):
+        universal.fb2_to_pdf(bad_fb2, tmp_path / "bad.pdf")
 
     # Multi-page TIFF produces exact 4-page PDF
     tiff_pdf = universal.to_pdf_bytes_cached(tiff_f)

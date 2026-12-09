@@ -7,7 +7,14 @@ from pathlib import Path
 
 import pytest
 
+from pdfmanager import relsign
+
 ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(scope="module")
+def _test_signing_keypair():
+    return relsign.generate_keypair()
 
 
 @pytest.fixture(scope="module")
@@ -92,7 +99,10 @@ def release_error(text):
 
 
 @pytest.fixture(autouse=True)
-def gh_installed(release, monkeypatch):
+def gh_installed(release, monkeypatch, _test_signing_keypair):
+    priv_pem, pub_pem = _test_signing_keypair
+    monkeypatch.setattr(relsign, "RELEASE_PUBLIC_KEY", pub_pem)
+    monkeypatch.setenv("RELEASE_SIGNING_KEY", priv_pem)
     monkeypatch.setattr(release.shutil, "which", lambda name: f"/usr/bin/{name}")
 
 
@@ -163,6 +173,7 @@ def test_publishing_uploads_to_the_releases_repo_and_tags(release, tmp_path, mon
     assert create[3] == "v9.9.9" and "--repo" in create and create[create.index("--repo") + 1] == release.RELEASES
     assert any(arg.endswith("ZPDF-9.9.9-windows.zip") for arg in create)
     assert any(arg.endswith("ZPDF-9.9.9-windows.zip.sha256") for arg in create)
+    assert any(arg.endswith("ZPDF-9.9.9-windows.zip.sig") for arg in create)
     notes = Path(create[create.index("--notes-file") + 1]).read_text(encoding="utf-8")
     assert "- Thing one." in notes and "Install ZPDF.cmd" in notes
     assert "ZPDF-9.9.9-macos.dmg" in notes and "zpdf_9.9.9_amd64.deb" in notes

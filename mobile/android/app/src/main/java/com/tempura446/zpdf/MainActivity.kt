@@ -1242,6 +1242,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                     downloadUrl = url,
                     version = info.latestVersion,
                     expectedSha256Url = info.apkSha256Url,
+                    expectedSigUrl = info.apkSigUrl,
                 ) { pct ->
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {

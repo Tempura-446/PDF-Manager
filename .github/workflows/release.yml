@@ -37,14 +37,19 @@ jobs:
     name: Release (Windows, Python 3.13)
     runs-on: windows-latest
     steps:
-      - name: Check RELEASES_TOKEN secret
+      - name: Check release secrets
         if: ${{ !inputs.dry_run }}
         shell: pwsh
         env:
           RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           if (-not $env:RELEASES_TOKEN) {
             Write-Error "Missing repository secret RELEASES_TOKEN. Add a fine-grained PAT with Contents: Read and write on Tempura-446/ZPDF-releases in Settings > Secrets and variables > Actions."
+            exit 1
+          }
+          if (-not $env:RELEASE_SIGNING_KEY) {
+            Write-Error "Missing repository secret RELEASE_SIGNING_KEY. Provision your Ed25519 private key in Settings > Secrets and variables > Actions."
             exit 1
           }
 

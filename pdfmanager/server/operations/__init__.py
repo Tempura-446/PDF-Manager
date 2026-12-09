@@ -11,6 +11,7 @@ from pdfmanager.server.operations.catalog import (
     OPERATIONS, OPS, PAPER, SUFFIX, _TRANSLATE_LANGS, _f, default_options,
 )
 from pdfmanager.server.operations.dispatch import (
+    FILE_OP_HANDLERS, FileOpContext,
     _clean_note, _form_op, _pages_list, _redact_boxes, _redact_extra,
     _redact_request, _run_file_op, _sign_cert_op, _to_excel,
 )

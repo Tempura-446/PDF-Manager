@@ -146,8 +146,6 @@ def _fetch(url, target, label=None):
 
 
 def _sha256(path):
-    import hashlib
-
     digest = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):

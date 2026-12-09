@@ -32,9 +32,12 @@ import tempfile
 import time
 import tracemalloc
 from pathlib import Path
+from typing import Any
 
+resource: Any
 try:
-    import resource
+    import resource as _resource
+    resource = _resource
 except ImportError:  # pragma: no cover (Windows)
     resource = None
 
@@ -59,6 +62,14 @@ ALL_WORKLOADS = (
 
 
 def _rss_mb() -> float | None:
+    if sys.platform.startswith("linux"):
+        try:
+            status = Path("/proc/self/status").read_text(encoding="utf-8", errors="ignore")
+            for line in status.splitlines():
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) / 1024.0
+        except (OSError, ValueError, IndexError):
+            pass
     if resource is None:
         return None
     usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -150,6 +161,7 @@ def _measure(fn, pages: int, repeats: int = 1) -> dict:
         if isinstance(out_path, Path) and out_path.exists():
             out_bytes = out_path.stat().st_size
     med_s = statistics.median(durations)
+    rss = _rss_mb()
     return {
         "pages": pages,
         "repeats": repeats,
@@ -158,7 +170,7 @@ def _measure(fn, pages: int, repeats: int = 1) -> dict:
         "max_s": round(max(durations), 4),
         "pages_per_s": round(pages / med_s, 2) if med_s > 0 else 0.0,
         "peak_py_mb": round(max(peak_py_mbs), 2),
-        "rss_mb": round(_rss_mb(), 2) if _rss_mb() is not None else None,
+        "rss_mb": round(rss, 2) if rss is not None else None,
         "output_kb": round(out_bytes / 1024, 1),
     }
 
@@ -305,7 +317,11 @@ def run_benchmarks(
                     shutil.rmtree(idx_dir, ignore_errors=True)
                     idx_dir.mkdir(parents=True, exist_ok=True)
                     orig_data_dir = appdata._data_dir
-                    appdata._data_dir = lambda d=idx_dir: d
+
+                    def _bench_data_dir() -> Path:
+                        return idx_dir
+
+                    appdata._data_dir = _bench_data_dir
                     try:
                         library_index.sync_index([bench_item])
                         hits = library_index.search_fts("CONFIDENTIAL_TOKEN", [bench_item])
@@ -332,6 +348,43 @@ def run_benchmarks(
                 rows.append({"workload": f"turbo_render({dpi}dpi)", **res})
 
     return {"environment": env, "results": rows}
+
+
+def load_thresholds(path: Path | str) -> dict[str, dict[str, float]]:
+    """Load performance regression thresholds keyed by ``"<workload>:<pages>"``."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    raw = data.get("thresholds", data)
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def check_thresholds(
+    report: dict,
+    thresholds: dict[str, dict[str, float]],
+    *,
+    multiplier: float = 1.0,
+) -> list[str]:
+    """Compare benchmark ``report`` against ``thresholds`` and return violation messages."""
+    mult = max(0.1, float(multiplier))
+    violations: list[str] = []
+    for row in report.get("results", []):
+        key = f"{row['workload']}:{row['pages']}"
+        limit = thresholds.get(key)
+        if not isinstance(limit, dict):
+            continue
+        if "max_median_s" in limit:
+            ceiling = float(limit["max_median_s"]) * mult
+            if float(row["median_s"]) > ceiling:
+                violations.append(f"{key}: median_s {row['median_s']:.3f}s > {ceiling:.3f}s limit")
+        if "min_pages_per_s" in limit:
+            floor = float(limit["min_pages_per_s"]) / mult
+            if float(row["pages_per_s"]) < floor:
+                violations.append(f"{key}: pages_per_s {row['pages_per_s']:.2f} < {floor:.2f} floor")
+        if "max_peak_py_mb" in limit and float(row["peak_py_mb"]) > float(limit["max_peak_py_mb"]):
+            violations.append(f"{key}: peak_py_mb {row['peak_py_mb']:.2f} MB > {limit['max_peak_py_mb']} MB limit")
+        if "max_rss_mb" in limit and row.get("rss_mb") is not None:
+            if float(row["rss_mb"]) > float(limit["max_rss_mb"]):
+                violations.append(f"{key}: rss_mb {row['rss_mb']:.2f} MB > {limit['max_rss_mb']} MB limit")
+    return violations
 
 
 def format_markdown(report: dict) -> str:
@@ -379,6 +432,14 @@ def main(argv: list[str] | None = None) -> int:
         "--json", action="store_true", dest="as_json",
         help="Emit machine-readable JSON instead of a Markdown table.",
     )
+    parser.add_argument(
+        "--thresholds", type=Path, default=None,
+        help="Optional JSON threshold file; exit non-zero on regression.",
+    )
+    parser.add_argument(
+        "--threshold-multiplier", type=float, default=1.0,
+        help="Scale factor applied to timing/throughput thresholds (default: 1.0).",
+    )
     args = parser.parse_args(argv)
     report = run_benchmarks(
         args.pages,
@@ -391,6 +452,16 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2))
     else:
         print(format_markdown(report))
+    if args.thresholds is not None:
+        limits = load_thresholds(args.thresholds)
+        failures = check_thresholds(report, limits, multiplier=args.threshold_multiplier)
+        stream = sys.stderr if args.as_json else sys.stdout
+        if failures:
+            print("Performance threshold regression(s) detected:", file=stream)
+            for item in failures:
+                print(f"  - {item}", file=stream)
+            return 1
+        print(f"All checked benchmarks passed {args.thresholds} (multiplier={args.threshold_multiplier}).", file=stream)
     return 0
 
 

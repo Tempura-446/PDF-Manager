@@ -81,7 +81,7 @@ def _is_sensitive_key(key: str) -> bool:
 def _clean_details(details: dict | None) -> dict:
     if not details:
         return {}
-    cleaned = {}
+    cleaned: dict[str, object] = {}
     for k, v in details.items():
         ks = str(k)
         if _is_sensitive_key(ks):
@@ -117,7 +117,10 @@ def _lock_file(fh) -> None:
     except (ImportError, OSError):
         try:
             import msvcrt
-            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            locking = getattr(msvcrt, "locking", None)
+            lk_lock = getattr(msvcrt, "LK_LOCK", None)
+            if locking is not None and lk_lock is not None:
+                locking(fh.fileno(), lk_lock, 1)
         except (ImportError, OSError):
             pass
 
@@ -129,7 +132,10 @@ def _unlock_file(fh) -> None:
     except (ImportError, OSError):
         try:
             import msvcrt
-            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            locking = getattr(msvcrt, "locking", None)
+            lk_unlck = getattr(msvcrt, "LK_UNLCK", None)
+            if locking is not None and lk_unlck is not None:
+                locking(fh.fileno(), lk_unlck, 1)
         except (ImportError, OSError):
             pass
 

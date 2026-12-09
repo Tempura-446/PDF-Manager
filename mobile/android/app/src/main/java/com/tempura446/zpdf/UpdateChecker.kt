@@ -17,6 +17,7 @@ data class UpdateInfo(
     val releasePageUrl: String,
     val releaseNotes: String,
     val apkSha256Url: String? = null,
+    val apkSigUrl: String? = null,
 )
 
 /**
@@ -26,6 +27,10 @@ data class UpdateInfo(
 object UpdateChecker {
     private const val RELEASES_API = "https://api.github.com/repos/Tempura-446/ZPDF-releases/releases/latest"
     const val RELEASES_WEB_URL = "https://github.com/Tempura-446/ZPDF-releases/releases"
+    // Populated alongside pdfmanager/relsign.py::RELEASE_PUBLIC_KEY by `packaging/release.py --keygen`.
+    const val RELEASE_PUBLIC_KEY_PEM: String = """-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEADucndvgRx6FnazRBtqyFGVQZD8adDJwDWnFKEkZImmw=
+-----END PUBLIC KEY-----"""
     private val TRUSTED_UPDATE_HOSTS = setOf(
         "api.github.com",
         "github.com",
@@ -128,6 +133,7 @@ object UpdateChecker {
             var apkName: String? = null
             var apkUrl: String? = null
             var apkShaUrl: String? = null
+            var apkSigUrl: String? = null
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
@@ -141,13 +147,15 @@ object UpdateChecker {
                 }
                 if (apkName != null) {
                     val expectedShaName = "$apkName.sha256"
+                    val expectedSigName = "$apkName.sig"
                     for (i in 0 until assets.length()) {
                         val a = assets.optJSONObject(i) ?: continue
                         val name = a.optString("name", "")
-                        val dl = a.optString("browser_download_url", "").takeIf { isTrustedUpdateUrl(it) }
-                        if (dl != null && name.equals(expectedShaName, ignoreCase = true)) {
+                        val dl = a.optString("browser_download_url", "").takeIf { isTrustedUpdateUrl(it) } ?: continue
+                        if (name.equals(expectedShaName, ignoreCase = true) && apkShaUrl == null) {
                             apkShaUrl = dl
-                            break
+                        } else if (name.equals(expectedSigName, ignoreCase = true) && apkSigUrl == null) {
+                            apkSigUrl = dl
                         }
                     }
                 }
@@ -161,6 +169,7 @@ object UpdateChecker {
                 releasePageUrl = htmlUrl,
                 releaseNotes = notes,
                 apkSha256Url = apkShaUrl,
+                apkSigUrl = apkSigUrl,
             )
         } catch (_: Exception) {
             null
@@ -207,13 +216,23 @@ object UpdateChecker {
         }
     }
 
-    private fun fetchExpectedSha256(context: Context, sha256Url: String): String {
+    private fun fetchSha256Asset(context: Context, sha256Url: String): Pair<String, ByteArray> {
         val conn = openTrustedGet(context, sha256Url)
         try {
-            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val rawBytes = conn.inputStream.use { it.readBytes() }
+            val text = rawBytes.toString(Charsets.UTF_8)
             val match = Regex("\\b([0-9a-fA-F]{64})\\b").find(text)
                 ?: throw SecurityException("Invalid SHA-256 checksum file format")
-            return match.groupValues[1].lowercase()
+            return match.groupValues[1].lowercase() to rawBytes
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchSignatureText(context: Context, sigUrl: String): String {
+        val conn = openTrustedGet(context, sigUrl)
+        try {
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
             conn.disconnect()
         }
@@ -221,7 +240,8 @@ object UpdateChecker {
 
     /**
      * Download the release APK into app cache (`cacheDir/updates/`) with strict HTTPS +
-     * GitHub host allowlist on all redirects and cryptographic SHA-256 verification.
+     * GitHub host allowlist on all redirects, cryptographic SHA-256 verification, and
+     * Ed25519 signature verification (when [publicKeyPem] or [requireSignature] is active).
      * Call from a background thread.
      */
     fun downloadApk(
@@ -229,14 +249,33 @@ object UpdateChecker {
         downloadUrl: String,
         version: String,
         expectedSha256Url: String? = null,
+        expectedSigUrl: String? = null,
+        publicKeyPem: String = RELEASE_PUBLIC_KEY_PEM,
+        requireSignature: Boolean = false,
         onProgress: ((Int) -> Unit)? = null,
     ): File {
         if (!isTrustedUpdateUrl(downloadUrl)) {
             throw SecurityException("Refusing untrusted APK download URL")
         }
-        val expectedHash = expectedSha256Url?.takeIf { it.isNotBlank() }?.let {
-            fetchExpectedSha256(context, it)
+        val verifySig = publicKeyPem.isNotBlank() || requireSignature
+        if (verifySig && publicKeyPem.isBlank()) {
+            throw SecurityException("No release Ed25519 public key configured; refusing unsigned APK")
         }
+        val shaAsset = expectedSha256Url?.takeIf { it.isNotBlank() }?.let {
+            fetchSha256Asset(context, it)
+        }
+        val sigText = if (verifySig) {
+            if (shaAsset == null || expectedSigUrl.isNullOrBlank()) {
+                throw SecurityException("Release signature is missing; refusing unsigned APK")
+            }
+            fetchSignatureText(context, expectedSigUrl)
+        } else {
+            null
+        }
+        if (verifySig && shaAsset != null && sigText != null) {
+            Ed25519Verifier.verifyChecksumSignature(shaAsset.second, sigText, publicKeyPem)
+        }
+
         val updatesDir = File(context.applicationContext.cacheDir, "updates").apply { mkdirs() }
         updatesDir.listFiles()?.forEach { old ->
             try { old.delete() } catch (_: Exception) {}
@@ -277,9 +316,9 @@ object UpdateChecker {
                 partFile.delete()
                 throw IllegalStateException("Downloaded APK is unexpectedly small ($actualLen bytes)")
             }
-            if (expectedHash != null) {
+            if (shaAsset != null) {
                 val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                if (!actualHash.equals(shaAsset.first, ignoreCase = true)) {
                     partFile.delete()
                     throw SecurityException("APK SHA-256 verification failed")
                 }

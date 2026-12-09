@@ -19,6 +19,7 @@ import struct
 import textwrap
 import urllib.parse
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as _expat
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
@@ -37,8 +38,6 @@ MAX_ASSET_COUNT = 600
 MAX_ASSET_BYTES = 32_000_000
 
 _XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-_DOCTYPE_RE = re.compile(rb"<!DOCTYPE[^\[>]*(?:\[[^\]]*\])?\s*>", re.I | re.S)
-_ENTITY_RE = re.compile(rb"<!ENTITY[^>]*>", re.I | re.S)
 
 BOOK_PRESETS: dict[str, tuple[float, float]] = {
     "letter": (612.0, 792.0),
@@ -107,18 +106,27 @@ def _read_zip_member(zf: zipfile.ZipFile, member_or_info, max_bytes: int = MAX_E
     return b"".join(chunks)
 
 
-def _strip_doctype(data: bytes) -> bytes:
-    """Remove DTD/ENTITY declarations prior to XML parsing to block XXE."""
-    head = data[:8192].upper()
-    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
-        data = _DOCTYPE_RE.sub(b"", data, count=2)
-        data = _ENTITY_RE.sub(b"", data)
-    return data
-
-
 def _safe_xml_root(data: bytes) -> ET.Element:
-    clean = _strip_doctype(data)
-    return ET.fromstring(clean)
+    """Parse XML bytes safely, rejecting internal DTD subsets and entity declarations."""
+    def _reject_dtd(*_args, **_kwargs):
+        raise core.PdfManagerError(
+            "XML document contains forbidden DTD/entity declarations (undefined entity blocked)"
+        )
+
+    def _on_doctype(_name, _sysid, _pubid, has_internal_subset):
+        if has_internal_subset:
+            _reject_dtd()
+
+    ep = _expat.ParserCreate()
+    ep.StartDoctypeDeclHandler = _on_doctype
+    ep.EntityDeclHandler = _reject_dtd
+    ep.UnparsedEntityDeclHandler = _reject_dtd
+    ep.ExternalEntityRefHandler = _reject_dtd
+    try:
+        ep.Parse(data, True)
+    except _expat.ExpatError:
+        pass
+    return ET.fromstring(data)
 
 
 def _local_tag(tag) -> str:
@@ -475,21 +483,22 @@ class _RichXhtmlExtractor(HTMLParser):
             attrs.append(f'style="text-align:{attr_map["align"].strip().lower()}"')
 
         if tag in ("img", "image"):
-            raw_src = attr_map.get("src") or attr_map.get("xlink:href") or attr_map.get("href") or ""
+            raw_src = (attr_map.get("src") or attr_map.get("xlink:href") or attr_map.get("href") or "").strip()
+            norm_src = re.sub(r"[\x00-\x20]+", "", raw_src).lower()
             asset_key = self._resolve_asset(raw_src)
             if asset_key:
                 quoted = urllib.parse.quote(asset_key, safe="/")
                 attrs.append(f'data-asset-src="{self.asset_url_prefix}{quoted}"')
                 attrs.append('src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="')
-            elif raw_src.lower().startswith("data:image/"):
+            elif norm_src.startswith("data:image/"):
                 # Allow safe inline raster image data URIs (strip svg+xml in data URIs)
-                if not raw_src.lower().startswith("data:image/svg"):
+                if not norm_src.startswith("data:image/svg"):
                     attrs.append(f'src="{html_mod.escape(raw_src, quote=True)}"')
             alt = attr_map.get("alt") or ""
             attrs.append(f'alt="{html_mod.escape(alt[:200], quote=True)}"')
         elif tag == "a":
             raw_href = (attr_map.get("href") or "").strip()
-            low_h = raw_href.lower()
+            low_h = re.sub(r"[\x00-\x20]+", "", raw_href).lower()
             if raw_href.startswith("#"):
                 attrs.append(f'href="{html_mod.escape(raw_href, quote=True)}"')
             elif low_h.startswith(("http://", "https://", "mailto:")):
@@ -659,7 +668,8 @@ class _RichXhtmlExtractor(HTMLParser):
             self._style_stack.append((t, self._INLINE_MAP[t]))
         elif t == "a":
             href = (attr_map.get("href") or "").strip()
-            self._link_stack.append(href if href.startswith(("http://", "https://")) else None)
+            norm_href = re.sub(r"[\x00-\x20]+", "", href).lower()
+            self._link_stack.append(href if norm_href.startswith(("http://", "https://")) else None)
 
     def handle_endtag(self, tag: str):
         t = tag.lower().rsplit(":", 1)[-1]

@@ -938,10 +938,19 @@ class FakeGitHub:
     repository's branch, and the releases repository's published releases."""
 
     def __init__(self, version="9.0.0", status=200, zipball=b""):
+        from pdfmanager import relsign
+
         self.version, self.status, self.zipball, self.requests = version, status, zipball, []
         self.release_zip, self.release_sha = b"zip", None  # None: the zip's real checksum
+        self.priv_pem, self.pub_pem = relsign.generate_keypair()
 
     real = staticmethod(urllib.request.urlopen)
+
+    def _sha_bytes(self):
+        import hashlib
+
+        digest = self.release_sha or hashlib.sha256(self.release_zip).hexdigest()
+        return f"{digest}  ZPDF-{self.version}-windows.zip\n".encode()
 
     def __call__(self, req, timeout=None):
         import urllib.error
@@ -964,15 +973,19 @@ class FakeGitHub:
                 {"name": name, "url": "https://api.github.com/repos/Tempura-446/ZPDF-releases/releases/assets/1"},
                 {"name": name + ".sha256",
                  "url": "https://api.github.com/repos/Tempura-446/ZPDF-releases/releases/assets/2"},
+                {"name": name + ".sig",
+                 "url": "https://api.github.com/repos/Tempura-446/ZPDF-releases/releases/assets/4"},
                 {"name": "notes.txt", "url": "https://api.github.com/repos/Tempura-446/ZPDF-releases/releases/assets/3"},
             ]}).encode()
         elif url.endswith("/releases/assets/1"):
             assert req.headers.get("Accept") == "application/octet-stream"
             body = self.release_zip
         elif url.endswith("/releases/assets/2"):
-            import hashlib
-            digest = self.release_sha or hashlib.sha256(self.release_zip).hexdigest()
-            body = f"{digest}  ZPDF-{self.version}-windows.zip\n".encode()
+            body = self._sha_bytes()
+        elif url.endswith("/releases/assets/4"):
+            from pdfmanager import relsign
+
+            body = relsign.sign_checksum(self._sha_bytes(), self.priv_pem).encode("ascii")
         else:
             raise AssertionError(url)
         return io.BytesIO(body)
@@ -980,11 +993,12 @@ class FakeGitHub:
 
 @pytest.fixture
 def updates(tmp_path, monkeypatch):
-    from pdfmanager import appdata, update
+    from pdfmanager import appdata, relsign, update
 
     monkeypatch.setattr(update, "data_dir", lambda: tmp_path / "appdata")
     github = FakeGitHub()
     monkeypatch.setattr(update.urllib.request, "urlopen", github)
+    monkeypatch.setattr(relsign, "RELEASE_PUBLIC_KEY", github.pub_pem)
     return update, github
 
 
@@ -1055,6 +1069,10 @@ def test_update_install(updates, tmp_path, monkeypatch):
         return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(update.subprocess, "run", fake_run)
+    with pytest.raises(core.PdfManagerError, match="unsigned branch update"):
+        update.install(python="py")
+    from pdfmanager import relsign
+    monkeypatch.setattr(relsign, "RELEASE_PUBLIC_KEY", "")
     assert update.install(python="py") == "9.0.0"
     assert ran[0][:6] == ["py", "-I", "-m", "pip", "install", "--upgrade"]
     assert ran[0][-1].split("Tempura-446-PDF-Manager-abc123")[1] in ("", "[app,ocr,translate]")

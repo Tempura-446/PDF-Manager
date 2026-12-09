@@ -26,15 +26,26 @@ ZPDF is a **100% offline-first** PDF suite for Desktop (Windows, macOS, Linux) a
 - **Scoped `FileProvider`**: `file_paths.xml` exposes only explicit subdirectories (`updates/`, `pro_scans/`, `camera_scans/`, `scans/`, `desktop_sync/`) — never root `cacheDir` or `filesDir`.
 
 ### 3. Installers & Auto-Updaters
-- **Cryptographic SHA-256 Verification**: Both Desktop (`pdfmanager/update.py`) and Android (`UpdateChecker.kt`) verify downloaded release artifacts against their published `.sha256` checksums before installation or handoff.
+- **Cryptographic SHA-256 + Ed25519 Verification**: Both Desktop (`pdfmanager/relsign.py` + `pdfmanager/update.py`) and Android (`Ed25519Verifier.kt` + `UpdateChecker.kt`) verify downloaded release artifacts against their published `.sha256` checksums and verify checksum signatures (`zpdf-ed25519-v1`, domain-separated `zpdf-release-v1\n`) using an embedded Ed25519 SPKI public key before installation or handoff.
+- **Policy-Enforced Signed Updates**: Enterprise deployments can set `require_signed_updates: true` via `pdfmanager/policy.py`, which enforces signature verification across all updater and standalone download paths (including blocking unsigned branch updates) and fails closed if no release public key is configured.
+- **Transactional Rollback & Atomic Staging**: Desktop `pip` updates snapshot installed `pdfmanager` and `pdf_manager-*.dist-info` artifacts beforehand, run a post-install import/version smoke check (`_smoke_check_install`), and restore the previous version automatically if installation or verification fails. Standalone release downloads stage to a temporary `.part` file before atomic `os.replace()`.
 - **HTTPS + GitHub Host Allowlist (Including Redirects)**: Both Desktop and Android updaters enforce `https://` and a strict GitHub host allowlist (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) on the initial request and every HTTP redirect.
 - **Windows Installer Hardening**:
   - `Install ZPDF.cmd` invokes `"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"` by absolute system path (preventing CWD binary hijacking).
   - `packaging/windows/install.ps1` downloads the Python installer into a newly created per-run random temp directory (`(New-Guid).Guid`, compatible with PowerShell Constrained Language Mode), verifies its Python Software Foundation Authenticode signature, and removes the temp directory in a `finally` block.
 
+### 4. Digital Signatures & Revocation Limitations (`pdfmanager/certsign.py`)
+- **100% Offline Verification**: ZPDF validates PDF signatures completely offline (`allow_fetching=False`) and never contacts external OCSP responders or CRL distribution points during document inspection, preventing third-party tracking of opened documents.
+- **LTV `/DSS` Support & Clear Limitations**: When a signed PDF embeds Long-Term Validation (LTV) CRL or OCSP responses inside its Document Security Store (`/DSS`), `certsign.py` evaluates revocation offline against those embedded records (`revocation_status = "valid"` or `"revoked"`). When no sufficient offline revocation evidence is embedded, ZPDF keeps `revocation_status = "not_checked"` and surfaces an explicit `revocation_note` (`Revocation:` line in reports) explaining that live OCSP/CRL revocation was not checked offline.
+
+### 5. Dependency Updates, Static Analysis & Vulnerability Triage
+- **Automated Dependency Tracking**: Dependabot (`.github/dependabot.yml`) checks `pip`, `github-actions`, and Android `gradle` (`/mobile/android`) ecosystems weekly with grouped minor/patch pull requests.
+- **Continuous Vulnerability & Lint Scanning**: `.github/workflows/audit.yml` runs `pip-audit` weekly against `requirements.txt` and platform builds; `.github/workflows/tests.yml` enforces Ruff static checks, Mypy type checking (`[tool.mypy]`), and Node JS syntax validation (`node --check`) on every push and pull request.
+- **Triage SLA**: Critical/high advisories affecting shipped runtime components or release integrity are triaged immediately and patched in the next hotfix release; medium/low advisories are batched in the next scheduled milestone. See [`docs/DEPENDENCY_POLICY.md`](docs/DEPENDENCY_POLICY.md) and [`docs/API.md`](docs/API.md) for full policies and API security boundaries.
+
 ## Automated Security Verification
 
-Security controls are continuously verified in CI via [`tests/test_security_audit.py`](tests/test_security_audit.py), [`tests/test_privacy.py`](tests/test_privacy.py), and [`tests/test_code_quality.py`](tests/test_code_quality.py).
+Security controls are continuously verified in CI via [`tests/test_security_audit.py`](tests/test_security_audit.py), [`tests/test_stage_b_security.py`](tests/test_stage_b_security.py), [`tests/test_relsign.py`](tests/test_relsign.py), [`tests/test_phase1_security_and_sweep.py`](tests/test_phase1_security_and_sweep.py), [`tests/test_privacy.py`](tests/test_privacy.py), and [`tests/test_code_quality.py`](tests/test_code_quality.py).
 
 ## Reporting a Vulnerability
 

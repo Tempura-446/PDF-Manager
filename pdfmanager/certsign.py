@@ -23,6 +23,7 @@ signature made with one would be reported as invalid by every reader.
 import datetime as dt
 import io
 import logging
+import math
 import unicodedata
 from pathlib import Path
 
@@ -207,9 +208,7 @@ def place(path, page, position="bottom-right", size="medium", password=None):
     if width is None:
         raise core.PdfManagerError(f"size must be one of {', '.join(SIZES)}")
     pdf_page = reader.pages[page - 1]
-    x0, y0, x1, y1 = (float(v) for v in pdf_page.cropbox)
-    x0, x1 = sorted((x0, x1))
-    y0, y1 = sorted((y0, y1))
+    x0, y0, x1, y1 = _page_box_bounds(pdf_page, path, page)
     pw, ph = x1 - x0, y1 - y0
     rotation = core.quarter_turn(pdf_page.rotation)
     sw, sh = (ph, pw) if rotation in (90, 270) else (pw, ph)  # the page as seen
@@ -234,6 +233,21 @@ def place(path, page, position="bottom-right", size="medium", password=None):
     (ax, ay), (bx, by) = corners
     return page, [round(min(ax, bx), 2), round(min(ay, by), 2),
                   round(max(ax, bx), 2), round(max(ay, by), 2)]
+
+
+def _page_box_bounds(pdf_page, path, page):
+    """Return finite (x0, y0, x1, y1) from CropBox, falling back to MediaBox on null/damaged boxes."""
+    for getter in (lambda: pdf_page.cropbox, lambda: pdf_page.mediabox):
+        try:
+            coords = [float(v) for v in getter()]
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
+        if len(coords) == 4 and all(math.isfinite(v) for v in coords):
+            x0, x1 = sorted((coords[0], coords[2]))
+            y0, y1 = sorted((coords[1], coords[3]))
+            if x1 - x0 > 0 and y1 - y0 > 0:
+                return x0, y0, x1, y1
+    raise core.PdfManagerError(f"{Path(path).name}: page {page} has a damaged page box")
 
 
 def _page_number(page, count):
@@ -361,7 +375,9 @@ def _open_for_update(data, password, name, reader=None):
             list(fields.enumerate_sig_fields(writer.prev, filled_status=None))
             if len(reader.pages):
                 writer.prev.find_page_for_modification(len(reader.pages) - 1)
-    except (PdfError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+    except (PdfError, RecursionError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+        if isinstance(exc, RecursionError):
+            raise core.PdfManagerError(f"{name} can't be signed: it's damaged (nesting too deep)") from None
         if reader is None or reader.is_encrypted or _has_signatures(reader):
             raise core.PdfManagerError(f"{name} can't be signed: it's damaged ({exc})") from None
         from pypdf.generic import NameObject
@@ -516,8 +532,11 @@ def sign(path, output, pfx, pfx_password=None, *, page=None, box=None, field=Non
     _recount(writer, len(reader.pages))
 
     existing = {}
-    for fq_name, value, ref in fields.enumerate_sig_fields(writer.prev, filled_status=None):
-        existing[fq_name] = (value is not None, ref)
+    try:
+        for fq_name, value, ref in fields.enumerate_sig_fields(writer.prev, filled_status=None):
+            existing[fq_name] = (value is not None, ref)
+    except (PdfError, RecursionError) as exc:
+        raise core.PdfManagerError(f"{name} can't be signed: {_short(exc)}") from None
     try:
         taken = set(existing) | set(reader.get_fields() or {})
     except Exception:
@@ -614,7 +633,7 @@ def sign(path, output, pfx, pfx_password=None, *, page=None, box=None, field=Non
             f"({_short(exc.__cause__ or exc)}); nothing was "
             "signed. Check the address and the internet connection, or sign without a "
             "timestamp") from None
-    except (SigningError, PdfError) as exc:
+    except (SigningError, PdfError, RecursionError) as exc:
         raise core.PdfManagerError(f"{name} can't be signed: {_short(exc)}") from None
     except OSError as exc:  # the network, from inside the timestamp client
         if not timestamp_url:
@@ -679,7 +698,7 @@ def _load_certs(paths):
                 certs.extend(x509.Certificate.load(der) for _, _, der in pem.unarmor(data, True))
             else:
                 cert = x509.Certificate.load(data)
-                cert.native  # parse it now, so a wrong file fails here
+                _ = cert.native  # parse it now, so a wrong file fails here
                 certs.append(cert)
         except Exception:
             raise core.PdfManagerError(
@@ -751,8 +770,8 @@ def verify(path, password=None, trusted=None):
                 raise core.PdfManagerError(f"wrong password for {name}" if password else
                                            f"{name} is encrypted; supply a password")
         found = list(enumerate_sig_fields(reader, filled_status=True))
-    except PdfError as exc:
-        raise core.PdfManagerError(f"{name} can't be checked: it's damaged ({exc})") from None
+    except (PdfError, RecursionError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise core.PdfManagerError(f"{name} can't be checked: it's damaged ({_short(exc)})") from None
 
     results = []
     for fq_name, value, ref in found:
@@ -766,7 +785,9 @@ def _blank(fq_name):
     return {"field": fq_name, "signer": None, "email": None, "issuer": None,
             "kind": "signature", "time": None, "time_source": None, "timestamp_trusted": None,
             "intact": False, "coverage": None, "changes": None, "changes_detail": None,
-            "trusted": False, "revocation_status": "not_checked", "digest_algorithm": None,
+            "trusted": False, "revocation_status": "not_checked",
+            "revocation_note": "Not checked (ZPDF validates signatures offline without contacting OCSP/CRL servers).",
+            "digest_algorithm": None,
             "status": INVALID, "summary": "", "reason": None,
             "location": None, "contact": None, "page": None, "box": None, "revision": None,
             "error": None, "certificate_expires": None, "lasting": ""}
@@ -774,8 +795,10 @@ def _blank(fq_name):
 
 def _check_one(reader, fq_name, value, ref, roots, pages):
     from pdfmanager import policy
+    from pyhanko.pdf_utils.misc import PdfError
     from pyhanko.sign.validation import (KeyUsageConstraints, validate_pdf_signature,
                                          validate_pdf_timestamp)
+    from pyhanko.sign.validation.dss import DocumentSecurityStore, NoDSSFoundError
     from pyhanko.sign.validation.pdf_embedded import EmbeddedPdfSignature
     from pyhanko_certvalidator import ValidationContext
 
@@ -805,11 +828,40 @@ def _check_one(reader, fq_name, value, ref, roots, pages):
     md_alg = getattr(sig, "md_algorithm", None)
     if md_alg:
         entry["digest_algorithm"] = str(md_alg).lower()
+    has_dss_revocation = False
     try:
-        context = ValidationContext(trust_roots=list(roots), allow_fetching=False,
-                                    moment=claimed, revocation_mode="soft-fail")
-        ts_context = ValidationContext(trust_roots=list(roots), allow_fetching=False,
-                                       revocation_mode="soft-fail")
+        dss = None
+        try:
+            dss = DocumentSecurityStore.read_dss(reader)
+            has_dss_revocation = bool(dss.crls or dss.ocsps)
+        except NoDSSFoundError:
+            dss = None
+        except (PdfError, ValueError, KeyError, TypeError, AttributeError) as _exc:
+            logging.getLogger("zpdf").debug("certsign._check_one DSS read skipped: %s", _exc)
+            dss = None
+
+        if dss is not None and has_dss_revocation:
+            try:
+                context = dss.as_validation_context({
+                    "trust_roots": list(roots), "allow_fetching": False,
+                    "moment": claimed, "revocation_mode": "soft-fail",
+                })
+                ts_context = dss.as_validation_context({
+                    "trust_roots": list(roots), "allow_fetching": False,
+                    "revocation_mode": "soft-fail",
+                })
+            except (PdfError, ValueError, KeyError, TypeError, OSError) as _exc:
+                logging.getLogger("zpdf").debug("certsign._check_one DSS context fallback: %s", _exc)
+                has_dss_revocation = False
+                context = ValidationContext(trust_roots=list(roots), allow_fetching=False,
+                                            moment=claimed, revocation_mode="soft-fail")
+                ts_context = ValidationContext(trust_roots=list(roots), allow_fetching=False,
+                                               revocation_mode="soft-fail")
+        else:
+            context = ValidationContext(trust_roots=list(roots), allow_fetching=False,
+                                        moment=claimed, revocation_mode="soft-fail")
+            ts_context = ValidationContext(trust_roots=list(roots), allow_fetching=False,
+                                           revocation_mode="soft-fail")
         if timestamp:
             status = validate_pdf_timestamp(sig, validation_context=ts_context)
         else:
@@ -856,7 +908,17 @@ def _check_one(reader, fq_name, value, ref, roots, pages):
             signed_at = signed_at.replace(tzinfo=dt.timezone.utc)
         expired = not (validity["not_before"].native <= signed_at <= validity["not_after"].native)
     revoked = bool(getattr(status, "revoked", False))
-    entry["revocation_status"] = "revoked" if revoked else "not_checked"
+    active_ctx = ts_context if timestamp else context
+    soft_fails = getattr(active_ctx, "soft_fail_exceptions", ())
+    if revoked:
+        entry["revocation_status"] = "revoked"
+        entry["revocation_note"] = "Certificate has been revoked (found in embedded revocation data)."
+    elif has_dss_revocation and entry["trusted"] and not soft_fails:
+        entry["revocation_status"] = "valid"
+        entry["revocation_note"] = "Checked offline against embedded LTV revocation data."
+    else:
+        entry["revocation_status"] = "not_checked"
+        entry["revocation_note"] = "Not checked (ZPDF validates signatures offline without contacting OCSP/CRL servers)."
 
     fips_error = None
     if entry["digest_algorithm"]:
@@ -955,6 +1017,8 @@ def report(results, name=None):
                 lines.append(f"   {word}: {e[key]}")
         if e.get("lasting"):
             lines.append(f"   Later on: {e['lasting']}")
+        if e.get("revocation_note"):
+            lines.append(f"   Revocation: {e['revocation_note']}")
         if e["page"]:
             lines.append(f"   Shown on page {e['page']}")
         lines.append("")

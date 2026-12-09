@@ -4,6 +4,7 @@
 import collections
 import hashlib
 import json
+import math
 import secrets
 import tempfile
 import threading
@@ -20,6 +21,11 @@ appdata = lazy_module("pdfmanager.appdata")
 ebooks = lazy_module("pdfmanager.ebooks")
 epub = lazy_module("pdfmanager.epub")
 universal = lazy_module("pdfmanager.universal")
+
+_SAFE_INLINE_ASSET_MIMES = frozenset({
+    "image/png", "image/jpeg", "image/gif", "image/webp",
+    "image/bmp", "image/tiff", "image/avif",
+})
 
 _EBOOK_CACHE_LOCK = threading.Lock()
 _EBOOK_CACHE = collections.OrderedDict()  # token -> {"assets": dict, "cover_bytes": bytes|None, "cover_mime": str|None, "bytes_size": int}
@@ -189,28 +195,32 @@ class EbookRoutesMixin:
         if entry is None:
             return self._error(HTTPStatus.NOT_FOUND, "e-book session expired")
 
+        def _asset_response(data_bytes: bytes, mime_type: str | None):
+            base_mime = (mime_type or "application/octet-stream").split(";", 1)[0].strip().lower()
+            headers = {
+                "Cache-Control": "private, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            }
+            if base_mime in _SAFE_INLINE_ASSET_MIMES:
+                out_mime = base_mime
+            else:
+                out_mime = "application/octet-stream"
+                headers["Content-Disposition"] = "attachment"
+            return self._send(HTTPStatus.OK, data_bytes, out_mime, headers)
+
         if asset_key == "__cover__":
             cov_bytes = entry.get("cover_bytes")
             cov_mime = entry.get("cover_mime") or "image/jpeg"
             if not cov_bytes:
                 return self._error(HTTPStatus.NOT_FOUND, "no cover")
-            return self._send(
-                HTTPStatus.OK,
-                cov_bytes,
-                cov_mime,
-                {"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"},
-            )
+            return _asset_response(cov_bytes, cov_mime)
 
         found = (entry.get("assets") or {}).get(asset_key)
         if found is None:
             return self._error(HTTPStatus.NOT_FOUND, "asset not found")
         data, mime = found
-        return self._send(
-            HTTPStatus.OK,
-            data,
-            mime or "application/octet-stream",
-            {"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"},
-        )
+        return _asset_response(data, mime)
 
     def _ebook_export_pdf(self, body: bytes):
         with tempfile.TemporaryDirectory(prefix="pdfm-ebpdf-") as tmp:
@@ -301,7 +311,34 @@ class EbookRoutesMixin:
         })
 
     def _ebook_annotations_save(self, body: bytes):
-        data = json.loads((body or b"{}").decode("utf-8"))
+        def _safe_nonneg_int(val) -> int:
+            if isinstance(val, bool) or val is None or val == "":
+                return 0
+            try:
+                num = float(val)
+            except (TypeError, ValueError, OverflowError):
+                return 0
+            if not math.isfinite(num):
+                return 0
+            return max(0, int(num))
+
+        def _safe_ratio(val) -> float:
+            if isinstance(val, bool) or val is None or val == "":
+                return 0.0
+            try:
+                num = float(val)
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+            if not math.isfinite(num):
+                return 0.0
+            return max(0.0, min(1.0, num))
+
+        try:
+            data = json.loads((body or b"{}").decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise UserError("invalid annotations JSON payload")
+        if not isinstance(data, dict):
+            raise UserError("invalid annotations JSON payload")
         key = _safe_book_key(data.get("book_id") or "")
         if not key:
             raise UserError("missing book_id")
@@ -321,7 +358,7 @@ class EbookRoutesMixin:
                     color = "yellow"
                 clean_hl.append({
                     "id": str(h.get("id") or secrets.token_hex(6))[:32],
-                    "chapter": max(0, int(h.get("chapter") or 0)),
+                    "chapter": _safe_nonneg_int(h.get("chapter")),
                     "chapter_title": str(h.get("chapter_title") or "")[:120],
                     "text": txt,
                     "note": " ".join(str(h.get("note") or "").split())[:2000],
@@ -336,8 +373,8 @@ class EbookRoutesMixin:
                     continue
                 clean_bm.append({
                     "id": str(b.get("id") or secrets.token_hex(6))[:32],
-                    "chapter": max(0, int(b.get("chapter") or 0)),
-                    "ratio": max(0.0, min(1.0, float(b.get("ratio") or 0.0))),
+                    "chapter": _safe_nonneg_int(b.get("chapter")),
+                    "ratio": _safe_ratio(b.get("ratio")),
                     "label": " ".join(str(b.get("label") or "").split())[:160],
                     "created_at": str(b.get("created_at") or "")[:40],
                 })

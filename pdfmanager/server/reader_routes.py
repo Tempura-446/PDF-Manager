@@ -36,7 +36,6 @@ import threading
 _SAFE_OPEN_CACHE = collections.OrderedDict()
 _SAFE_OPEN_LOCK = threading.Lock()
 _SAFE_OPEN_MAX = 4
-_COMPANION_SYNC_LOCK = threading.Lock()
 def _get_safe_open_cached(cache_key, path):
     from pdfmanager import risks
 

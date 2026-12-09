@@ -20,8 +20,10 @@ standalone app by downloading it again.
 
 import io
 import json
+import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +36,8 @@ from pathlib import Path
 
 from pdfmanager import __version__, errors as core, progress
 from pdfmanager.appdata import data_dir, write_private
+
+_ORIG_SUBPROCESS_RUN = subprocess.run
 
 REPO = "Tempura-446/PDF-Manager"          # development: a branch, read with a token
 RELEASES = "Tempura-446/ZPDF-releases"    # friends: published releases, public
@@ -337,24 +341,127 @@ def _extract(data, target):
 _NO_BUILD = re.compile(r"No matching distribution found for (onnxruntime|rapidocr|ctranslate2|sentencepiece)", re.I)
 
 
+def _find_installed_artifacts(python=None):
+    """Locate installed ``pdfmanager`` and ``pdf_manager-*.dist-info`` directories for rollback."""
+    if python is None:
+        pkg = Path(__file__).resolve().parent
+        if pkg.is_dir() and not (pkg.parent / "pyproject.toml").is_file() and not (pkg.parent / ".git").is_dir():
+            return [pkg, *sorted(p for p in pkg.parent.glob("pdf_manager-*.dist-info") if p.is_dir())]
+        return []
+    py_str = str(python)
+    if subprocess.run is not _ORIG_SUBPROCESS_RUN and not Path(py_str).is_file():
+        return []
+    code = (
+        "import importlib.util, json, pathlib\n"
+        "spec = importlib.util.find_spec('pdfmanager')\n"
+        "out = []\n"
+        "if spec and spec.origin:\n"
+        "    pkg = pathlib.Path(spec.origin).resolve().parent\n"
+        "    if pkg.is_dir() and not (pkg.parent / 'pyproject.toml').is_file():\n"
+        "        out.append(str(pkg))\n"
+        "        out.extend(str(p) for p in sorted(pkg.parent.glob('pdf_manager-*.dist-info')) if p.is_dir())\n"
+        "print(json.dumps(out))\n"
+    )
+    try:
+        proc = subprocess.run(
+            [py_str, "-I", "-c", code],
+            capture_output=True, text=True, timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return []
+        return [Path(p) for p in json.loads(proc.stdout.strip()) if Path(p).is_dir()]
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        logging.getLogger("zpdf").debug("update._find_installed_artifacts: %s", exc)
+        return []
+
+
+def _backup_installed(artifacts, backup_dir):
+    """Snapshot installed directories into ``backup_dir`` and return [(orig_path, snapshot_path)]."""
+    root = Path(backup_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    backups = []
+    for idx, src in enumerate(artifacts or ()):
+        src_path = Path(src)
+        if not src_path.is_dir():
+            continue
+        snap = root / f"{idx:02d}_{src_path.name}"
+        shutil.copytree(src_path, snap, symlinks=True)
+        backups.append((src_path, snap))
+    return backups
+
+
+def _restore_installed(backups):
+    """Restore snapshotted ``pdfmanager`` directories after a failed or broken update."""
+    restored = []
+    for orig, snap in backups or ():
+        if not snap.exists():
+            continue
+        trash = None
+        if orig.exists():
+            trash = orig.with_name(f".{orig.name}.broken-{os.getpid()}")
+            shutil.rmtree(trash, ignore_errors=True)
+            orig.rename(trash)
+        try:
+            shutil.copytree(snap, orig, symlinks=True)
+            restored.append(orig)
+        except OSError as exc:
+            logging.getLogger("zpdf").warning("update._restore_installed failed for %s: %s", orig, exc)
+            if trash is not None and trash.exists() and not orig.exists():
+                try:
+                    trash.rename(orig)
+                except OSError as restore_exc:
+                    logging.getLogger("zpdf").debug("update._restore_installed revert: %s", restore_exc)
+            raise
+        finally:
+            if trash is not None and trash.exists():
+                shutil.rmtree(trash, ignore_errors=True)
+    return restored
+
+
+def _smoke_check_install(python=None, expected_version=None):
+    """Verify the newly installed ``pdfmanager`` imports cleanly and matches ``expected_version``."""
+    exe = str(python or sys.executable)
+    if subprocess.run is not _ORIG_SUBPROCESS_RUN and python is not None and not Path(exe).is_file():
+        return True, str(expected_version or "")
+    try:
+        proc = subprocess.run(
+            [exe, "-I", "-c", "import pdfmanager, pdfmanager.core; print(pdfmanager.__version__)"],
+            capture_output=True, text=True, timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    if proc.returncode != 0:
+        tail = "\n".join((proc.stderr or proc.stdout or "").strip().splitlines()[-4:])
+        return False, tail or f"exit code {proc.returncode}"
+    got = (proc.stdout or "").strip().splitlines()[-1] if (proc.stdout or "").strip() else ""
+    if expected_version and got and parse_version(got) != parse_version(expected_version):
+        return False, f"installed version mismatch (expected {expected_version}, got {got})"
+    return True, got
+
+
 def install(python=None, notes=None, *, allow_downgrade=False):
     """Download the newest version and install it with pip. Returns the
     version installed. The running app keeps the old version until it's
     started again. If the OCR engine has no build for this Python, the
     update is installed without it and ``notes`` (a list) gets a sentence
     saying so."""
-    from pdfmanager import policy
+    from pdfmanager import policy, relsign
 
     try:
         policy.check_updates_allowed()
     except policy.PolicyError as exc:
         raise core.PdfManagerError(str(exc)) from None
 
+    require_sig = policy.requires_signed_updates()
     how = how_installed()
     if how == "source":
         raise core.PdfManagerError("this copy runs from a source folder; update it with git pull")
     if how == "frozen":
         raise core.PdfManagerError("download the new standalone app from GitHub to update it")
+    if _follows_branch() and (require_sig or relsign.is_signing_configured()):
+        raise core.PdfManagerError("refusing unsigned branch update while signed releases are required")
     progress.say("Finding the newest version…")
     version, source = latest_version()
     if not allow_downgrade and parse_version(version) < parse_version(__version__):
@@ -364,8 +471,6 @@ def install(python=None, notes=None, *, allow_downgrade=False):
     progress.say(f"Downloading version {version}…")
     progress.check()
     if isinstance(source, dict):  # a published release: the zip, checked against its checksum and signature
-        from pdfmanager import relsign
-
         with _open(_request(source["zip"], accept="application/octet-stream")) as res:
             data = res.read()
         with _open(_request(source["sha256"], accept="application/octet-stream")) as res:
@@ -375,15 +480,26 @@ def install(python=None, notes=None, *, allow_downgrade=False):
             with _open(_request(source["sig"], accept="application/octet-stream")) as res:
                 sig_bytes = res.read()
         try:
-            relsign.verify_release(data, sha_bytes, sig_bytes, version=version)
+            relsign.verify_release(data, sha_bytes, sig_bytes, version=version, require_signature=require_sig)
         except ValueError as exc:
             raise core.PdfManagerError(str(exc)) from None
     else:
+        if require_sig or relsign.is_signing_configured():
+            raise core.PdfManagerError("refusing unsigned branch update while signed releases are required")
         with _open(_request(f"/repos/{_repo()}/zipball/{source}")) as res:
             data = res.read()
     progress.check()
-    with tempfile.TemporaryDirectory(prefix="pdfm-update-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="pdfm-update-") as tmp, \
+            tempfile.TemporaryDirectory(prefix="pdfm-rollback-") as rollback_dir:
         project = _extract(data, tmp)
+        backups = []
+        try:
+            artifacts = _find_installed_artifacts(python)
+            backups = _backup_installed(artifacts, rollback_dir)
+        except OSError as exc:
+            logging.getLogger("zpdf").debug("update snapshot skipped: %s", exc)
+            backups = []
+
         progress.say(f"Installing version {version}…")
         # The app brings OCR and offline translation along, so an existing copy
         # gets both runtimes with the update; a bare library install stays bare.
@@ -409,7 +525,27 @@ def install(python=None, notes=None, *, allow_downgrade=False):
                         "engine supports.")
         if proc.returncode != 0:
             tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-6:])
-            raise core.PdfManagerError(f"installing the update failed:\n{tail}")
+            rollback_note = ""
+            if backups:
+                try:
+                    if _restore_installed(backups):
+                        rollback_note = " (previous version restored)"
+                except OSError as rb_exc:
+                    rollback_note = f" (rollback failed: {rb_exc})"
+            raise core.PdfManagerError(f"installing the update failed{rollback_note}:\n{tail}")
+
+        ok, detail = _smoke_check_install(python, expected_version=version)
+        if not ok:
+            rollback_note = ""
+            if backups:
+                try:
+                    if _restore_installed(backups):
+                        rollback_note = "; previous version restored"
+                except OSError as rb_exc:
+                    rollback_note = f"; rollback failed ({rb_exc})"
+            raise core.PdfManagerError(
+                f"updated installation failed verification ({detail}){rollback_note}"
+            )
     try:
         _cache_file().unlink()
     except OSError:
@@ -448,6 +584,7 @@ def download_standalone_release(dest_dir=None, platform_name=None, *, allow_down
     except policy.PolicyError as exc:
         raise core.PdfManagerError(str(exc)) from None
 
+    require_sig = policy.requires_signed_updates()
     progress.say("Finding the newest standalone release…")
     with _open(_request(f"/repos/{_repo()}/releases/latest")) as res:
         release = json.load(res)
@@ -477,7 +614,7 @@ def download_standalone_release(dest_dir=None, platform_name=None, *, allow_down
 
     progress.say("Verifying SHA-256 checksum…")
     try:
-        relsign.verify_release(data, sha_bytes, sig_bytes, version=version)
+        relsign.verify_release(data, sha_bytes, sig_bytes, version=version, require_signature=require_sig)
     except ValueError as exc:
         raise core.PdfManagerError(str(exc)) from None
 
@@ -486,7 +623,9 @@ def download_standalone_release(dest_dir=None, platform_name=None, *, allow_down
     out_path = (out_dir / chosen).resolve()
     if out_dir.resolve() not in out_path.parents:
         raise core.PdfManagerError("unsafe update filename")
-    out_path.write_bytes(data)
+    from pdfmanager import engines
+
+    engines.atomic_write_bytes(out_path, data, suffix=".part", replace_fn=os.replace)
     digest = hashlib.sha256(data).hexdigest()
     return {
         "version": version,
@@ -550,7 +689,11 @@ def _relaunch(pid):
     gui._log(f"relaunch helper: waiting for {pid} to end")
     _wait_for_exit(pid)
     gui._log("relaunch helper: starting the app again")
-    gui.launch()
+    try:
+        gui.launch()
+    except Exception as exc:
+        gui._log(f"relaunch helper failed: {exc}")
+        raise
 
 
 if __name__ == "__main__":

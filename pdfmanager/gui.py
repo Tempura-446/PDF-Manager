@@ -90,6 +90,7 @@ from pdfmanager.server.reader_routes import ReaderRoutesMixin
 from pdfmanager.server.scan_watch_routes import (
     ScanWatchRoutesMixin, _settings_for_page, _shell_menu_available,
 )
+from pdfmanager.server.system_routes import SystemRoutesMixin
 from pdfmanager.server.tool_routes import ToolRoutesMixin
 
 # One run's uploads. Parsing a form upload takes several times its size in
@@ -128,7 +129,9 @@ def _load_gui_html():
         return text
 
 
-class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRoutesMixin, HandlerBase):
+class Handler(
+    SystemRoutesMixin, ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRoutesMixin, HandlerBase,
+):
     # pywebview's JavaScript bridge needs eval(); only allowed in the desktop window.
 
     _LAN_GET_EXACT = frozenset({
@@ -156,6 +159,198 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
         "/api/ebook/to-epub", "/api/ebook/annotations",
     })
     _LAN_POST_PREFIXES = ("/api/job/", "/api/form/")
+
+    _GET_STATIC_ALIASES = {
+        "/manifest.webmanifest": "manifest.webmanifest",
+        "/sw.js": "sw.js",
+        "/mobile-drop": "mobile-drop.html",
+    }
+    _GET_EXACT_ROUTES = {
+        "/api/operations": "_get_operations",
+        "/api/recipes": "_get_recipes",
+        "/api/recent": "_recent",
+        "/api/sessions": "_sessions_list",
+        "/api/companion/info": "_get_companion_info",
+        "/api/companion/qr": "_get_companion_qr",
+        "/api/companion/files": "_companion_files",
+        "/api/companion/library": "_companion_library",
+        "/api/companion/library/download": "_companion_library_download",
+        "/api/companion/sync": "_companion_sync_get",
+        "/api/events": "_events",
+        "/api/watch": "_watch_list",
+        "/api/filing/rules": "_filing_rules_get",
+        "/api/watch/news": "_get_watch_news",
+        "/api/i18n": "_i18n_get",
+        "/api/i18n/catalog": "_i18n_catalog",
+        "/api/shellmenu": "_get_shellmenu",
+        "/api/settings": "_get_settings",
+        "/api/models/status": "_get_models_status",
+        "/api/library": "_get_library_list",
+        "/api/library/progress": "_get_library_progress",
+        "/api/library/search": "_get_library_search",
+        "/api/library/index/status": "_library_index_status",
+        "/api/ebook/annotations": "_get_ebook_annotations",
+        "/api/tts/status": "_tts_status",
+        "/api/render/page": "_get_turbo_render_page",
+        "/api/render/text": "_get_turbo_render_text",
+        "/api/render/find": "_get_turbo_render_find",
+        "/api/stamps": "_get_stamps",
+        "/api/update": "_get_update",
+        "/api/diagnostics": "_get_diagnostics",
+        "/api/health": "_get_health",
+        "/api/licence": "_get_licence",
+        "/api/notices": "_get_notices",
+        "/api/audit": "_get_audit",
+        "/api/policy": "_get_policy",
+        "/api/debug/stacks": "_get_debug_stacks",
+    }
+    _GET_PREFIX_ROUTES = (
+        ("/api/file/", "_open_file"),
+        ("/api/job/", "_get_job"),
+        ("/api/facts/", "_get_facts"),
+        ("/api/scan/", "_get_scan"),
+        ("/api/action/", "_action"),
+        ("/api/library/book/", "_library_book_details"),
+        ("/api/ebook/asset/", "_ebook_asset"),
+        ("/api/library/thumb/", "_library_thumb"),
+    )
+    _POST_EXACT_ROUTES = {
+        "/api/ping": "_post_ping",
+        "/api/unsaved": "_unsaved",
+        "/api/run": "_run",
+        "/api/inspect": "_inspect",
+        "/api/facts": "_facts",
+        "/api/preview": "_post_preview",
+        "/api/keep": "_keep",
+        "/api/quantities": "_quantities",
+        "/api/markup/describe": "_markup_describe",
+        "/api/markup": "_markup",
+        "/api/images/list": "_images_list",
+        "/api/images/edit": "_images_edit",
+        "/api/scales": "_scales",
+        "/api/layers": "_layers",
+        "/api/layers/save": "_post_layers_save",
+        "/api/layers/flatten": "_post_layers_flatten",
+        "/api/unsave": "_post_unsave",
+        "/api/reveal": "_post_reveal",
+        "/api/outline": "_outline",
+        "/api/redact/find": "_redact_find",
+        "/api/redact/apply": "_redact_apply",
+        "/api/password/strength": "_post_password_strength",
+        "/api/form/fields": "_form_fields",
+        "/api/form/detect": "_form_detect",
+        "/api/form/fillable": "_form_fillable",
+        "/api/form/add": "_form_add",
+        "/api/form/edit": "_form_edit",
+        "/api/form/copy": "_form_copy",
+        "/api/form/table": "_form_table",
+        "/api/form/reorder": "_form_reorder",
+        "/api/form/keep-defaults": "_form_keep_defaults",
+        "/api/form/check": "_form_check",
+        "/api/form/clear": "_form_clear",
+        "/api/form/export": "_form_export",
+        "/api/form/import": "_form_import",
+        "/api/drawing/open": "_drawing_open",
+        "/api/cbz/open": "_cbz_open",
+        "/api/epub/open": "_epub_open",
+        "/api/cbr/open": "_cbr_open",
+        "/api/images/open": "_images_open",
+        "/api/library/folder": "_library_folder",
+        "/api/library/open": "_library_open",
+        "/api/library/neighbors": "_library_neighbors",
+        "/api/library/progress": "_library_progress_save",
+        "/api/library/progress/clear": "_library_progress_clear",
+        "/api/library/index/rebuild": "_post_library_index_rebuild",
+        "/api/library/favorite": "_library_favorite",
+        "/api/library/status": "_library_status",
+        "/api/library/tags": "_library_tags",
+        "/api/library/auto-tag": "_library_auto_tag",
+        "/api/library/ask": "_library_ask",
+        "/api/ebook/structure": "_ebook_structure",
+        "/api/ebook/export-pdf": "_ebook_export_pdf",
+        "/api/ebook/to-epub": "_ebook_to_epub",
+        "/api/ebook/annotations": "_ebook_annotations_save",
+        "/api/translate/manga-batch": "_translate_manga_batch",
+        "/api/companion/drop": "_companion_drop",
+        "/api/companion/sync": "_companion_sync_post",
+        "/api/redline": "_redline_pdf",
+        "/api/study/export": "_study_export",
+        "/api/export/kb-bundle": "_kb_bundle_export",
+        "/api/tts/page-text": "_tts_page_text",
+        "/api/tts/speak": "_tts_speak",
+        "/api/comments/summary": "_post_comments_summary",
+        "/api/comments/markdown": "_post_comments_markdown",
+        "/api/comments/export": "_post_comments_export",
+        "/api/comments/import": "_post_comments_import",
+        "/api/text/edit": "_text_edit",
+        "/api/text/fonts": "_text_fonts",
+        "/api/text/runs": "_text_runs",
+        "/api/ocr/unsure": "_ocr_unsure",
+        "/api/ocr/words": "_ocr_words",
+        "/api/ocr/fix": "_ocr_fix",
+        "/api/ocr/replace": "_ocr_replace",
+        "/api/sessions": "_sessions_save",
+        "/api/sessions/delete": "_sessions_delete",
+        "/api/pages/arrange": "_arrange",
+        "/api/sign/cert": "_sign_cert",
+        "/api/sign/verify": "_sign_verify",
+        "/api/accessibility/check": "_access_check",
+        "/api/preflight/check": "_preflight_check",
+        "/api/preflight/fix": "_preflight_fix",
+        "/api/preflight/preview": "_preflight_preview",
+        "/api/preflight/inkmap": "_preflight_inkmap",
+        "/api/crop": "_crop",
+        "/api/reader/compare": "_reader_compare",
+        "/api/attachments/update": "_attachments_update",
+        "/api/translate/page": "_translate_page",
+        "/api/translate/manga-page": "_translate_manga_page",
+        "/api/translate/manga-page/apply": "_apply_manga_page",
+        "/api/ai/ask": "_ai_ask",
+        "/api/ai/summarize": "_ai_summarize",
+        "/api/ai/extract": "_ai_extract",
+        "/api/ai/vlm-ocr": "_ai_vlm_ocr",
+        "/api/text/rescue-ocr": "_text_rescue_ocr",
+        "/api/convert/universal": "_open_universal_upload",
+        "/api/models/download": "_post_models_download",
+        "/api/models/delete": "_post_models_delete",
+        "/api/settings": "_save_settings",
+        "/api/stamps": "_post_stamps",
+        "/api/quit": "_post_quit",
+        "/api/history/clear": "_post_history_clear",
+        "/api/filing/rules": "_filing_rules_save",
+        "/api/filing/preview": "_filing_preview",
+        "/api/watch/add": "_post_watch_add",
+        "/api/watch/pause": "_post_watch_pause",
+        "/api/watch/remove": "_post_watch_remove",
+        "/api/i18n/language": "_i18n_set_language",
+        "/api/i18n/pack/install": "_i18n_pack_install",
+        "/api/i18n/packs/install": "_i18n_pack_install",
+        "/api/i18n/pack/remove": "_i18n_pack_remove",
+        "/api/i18n/packs/remove": "_i18n_pack_remove",
+        "/api/i18n/pack/download": "_i18n_pack_download",
+        "/api/i18n/packs/download": "_i18n_pack_download",
+        "/api/translate/test": "_translate_test",
+        "/api/translate/unload": "_translate_unload",
+        "/api/shellmenu": "_post_shellmenu",
+        "/api/update/check": "_post_update_check",
+        "/api/update/install": "_post_update_install",
+        "/api/update/download-standalone": "_post_update_download_standalone",
+        "/api/update/restart": "_post_update_restart",
+        "/api/search/fast": "_fast_doc_search",
+        "/api/recipes/save": "_post_recipes_save",
+        "/api/recipes/delete": "_post_recipes_delete",
+        "/api/folder": "_post_folder",
+        "/api/logs/open": "_post_logs_open",
+        "/api/recent/forget": "_post_recent_forget",
+        "/api/recent/failed": "_post_recent_failed",
+        "/api/recent/restore": "_post_recent_restore",
+    }
+    _POST_NO_BODY = frozenset({"/api/translate/unload"})
+    _POST_PREFIX_ROUTES = (
+        ("/api/save/", "_save_in_place"),
+        ("/api/scan/", "_scan_post"),
+        ("/api/job/", "_post_job"),
+    )
 
     def _lan_route_allowed(self, method: str, path: str) -> bool:
         """Enforce loopback-only privilege separation for Desktop admin routes.
@@ -188,200 +383,21 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
     def _do_get(self):
         path = self.path.split("?", 1)[0]
         if path == "/":
-            page = _load_gui_html()
-            return self._send(HTTPStatus.OK, page, "text/html; charset=utf-8",
-                              {"Content-Security-Policy": _page_csp(self.allow_eval),
-                               "X-Frame-Options": "DENY"})
+            return self._serve_root_page()
         if path.startswith("/static/"):
             return self._static(path[len("/static/"):])
-        if path == "/manifest.webmanifest":
-            return self._static("manifest.webmanifest")
-        if path == "/sw.js":
-            return self._static("sw.js")
-        if path == "/mobile-drop":
-            return self._static("mobile-drop.html")
+        static_alias = self._GET_STATIC_ALIASES.get(path)
+        if static_alias is not None:
+            return self._static(static_alias)
         if not self._token_ok():
             return self._error(HTTPStatus.FORBIDDEN, "missing or wrong token")
-        if path == "/api/operations":
-            return self._send(HTTPStatus.OK, {"operations": OPERATIONS, "version": __version__})
-        if path == "/api/recipes":
-            return self._send(HTTPStatus.OK, {"recipes": list(recipes.load_all().values()),
-                                              "step_ops": list(recipes.STEP_OPS)})
-        if path.startswith("/api/file/"):
-            return self._open_file(path[len("/api/file/"):])
-        if path.startswith("/api/job/"):
-            return self._job(path, "GET")
-        if path.startswith("/api/facts/"):
-            target = self.opened.get(path[len("/api/facts/"):]) if self.opened is not None else None
-            if target is None or not target.is_file():
-                return self._error(HTTPStatus.NOT_FOUND, "that file is no longer available")
-            found = filefacts.remembered(target)
-            made_by = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("made_by", [None])[0]
-            return self._send(HTTPStatus.OK, {**found, "suggestions": filefacts.suggestions(found, made_by)})
-        if path == "/api/recent":
-            return self._recent()
-        if path == "/api/sessions":
-            return self._sessions_list()
-        if path in ("/api/companion/info", "/api/companion/qr"):
-            import socket
-
-            port = self.server.server_address[1]
-            lan_on = bool(getattr(self, "lan_enabled", False))
-            # Never reflect an untrusted Host header into pairing URLs / QR codes.
-            lan_ip = _detect_lan_ip() if lan_on else ""
-            host = f"{lan_ip}:{port}" if lan_ip else f"127.0.0.1:{port}"
-            pc_name = socket.gethostname().strip() or "ZPDF Desktop"
-            name_q = urllib.parse.quote(pc_name, safe="")
-            mobile_drop_url = f"http://{host}/mobile-drop#token={self.token}&name={name_q}"
-            if path == "/api/companion/qr":
-                from pdfmanager import qrcode_svg
-
-                svg = qrcode_svg.make_qr_svg(mobile_drop_url)
-                return self._send(HTTPStatus.OK, svg.encode("utf-8"), "image/svg+xml; charset=utf-8",
-                                  {"Cache-Control": "no-store"})
-            return self._send(HTTPStatus.OK, {
-                "lan_enabled": lan_on,
-                "name": pc_name,
-                "url": f"http://{host}/#token={self.token}",
-                "mobile_drop_url": mobile_drop_url,
-                "qr_url": "/api/companion/qr",
-                "version": __version__,
-                "pwa_manifest": "/manifest.webmanifest",
-            })
-        if path == "/api/companion/files":
-            return self._companion_files()
-        if path == "/api/companion/library":
-            return self._companion_library()
-        if path == "/api/companion/library/download":
-            return self._companion_library_download()
-        if path == "/api/companion/sync":
-            return self._companion_sync_get()
-        if path.startswith("/api/scan/"):
-            try:
-                return self._scan_get(path[len("/api/scan/"):])
-            except EXPECTED_ERRORS as exc:
-                return self._error(HTTPStatus.BAD_REQUEST, str(exc))
-        if path == "/api/events":
-            return self._events()
-        if path.startswith("/api/action/"):
-            return self._action(path[len("/api/action/"):])
-        if path == "/api/watch":
-            return self._watch_list()
-        if path == "/api/filing/rules":
-            return self._filing_rules_get()
-        if path == "/api/watch/news":
-            query = urllib.parse.parse_qs(self.path.partition("?")[2])
-            try:
-                after = int(query.get("after", ["0"])[0])
-            except ValueError:
-                after = 0
-            news, last = self.watcher.news_after(after)
-            # A result can be opened in the reader from its toast.
-            news = [{**item, "id": self.opened.add(item["result"])
-                     if item["result"] and Path(item["result"]).is_file() else None} for item in news]
-            return self._send(HTTPStatus.OK, {"news": news, "last": last})
-        if path == "/api/i18n":
-            return self._i18n_get()
-        if path == "/api/i18n/catalog":
-            return self._i18n_catalog()
-        if path == "/api/shellmenu":
-            from pdfmanager import winsetup
-
-            available = _shell_menu_available()
-            return self._send(HTTPStatus.OK, {"available": available,
-                                              "on": available and winsetup.context_menu_registered()})
-        if path == "/api/settings":
-            return self._send(HTTPStatus.OK, _settings_for_page(type(self).instance_mode))
-        if path == "/api/models/status":
-            from pdfmanager import models_manager
-
-            return self._send(HTTPStatus.OK, {"models": models_manager.list_models()})
-        if path == "/api/library":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            q = qs.get("q", [""])[0]
-            tag = qs.get("tag", [""])[0]
-            fav = qs.get("favorite", [""])[0].lower() in ("1", "true", "yes")
-            fmt = qs.get("fmt", [""])[0]
-            status = qs.get("status", [""])[0]
-            sort = qs.get("sort", ["natural"])[0]
-            return self._library_list(query=q, tag=tag, favorite_only=fav, fmt=fmt, status=status, sort=sort)
-        if path.startswith("/api/library/book/"):
-            return self._library_book_details(path.split("/api/library/book/", 1)[1])
-        if path == "/api/library/progress":
-            fid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("file_id", [""])[0]
-            return self._library_progress_get(file_id=fid)
-        if path == "/api/library/search":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            return self._library_search(query=qs.get("q", [""])[0], limit=qs.get("limit", ["50"])[0])
-        if path == "/api/library/index/status":
-            return self._library_index_status()
-        if path.startswith("/api/ebook/asset/"):
-            return self._ebook_asset(path[len("/api/ebook/asset/"):])
-        if path == "/api/ebook/annotations":
-            bid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("book_id", [""])[0]
-            return self._ebook_annotations_get(bid)
-        if path == "/api/tts/status":
-            return self._tts_status()
-        if path == "/api/render/page":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            return self._turbo_render_page(
-                file_id=qs.get("id", [""])[0],
-                page=qs.get("page", ["1"])[0],
-                dpi=qs.get("dpi", ["144"])[0],
-                fmt=qs.get("fmt", ["webp"])[0],
-                rotation=qs.get("rotation", ["0"])[0],
-                prefetch=qs.get("prefetch", ["1"])[0],
-                clip=qs.get("clip", [""])[0],
-            )
-        if path == "/api/render/text":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            return self._turbo_render_text(
-                file_id=qs.get("id", [""])[0],
-                page=qs.get("page", ["1"])[0],
-                q=qs.get("q", [""])[0],
-                rotation=qs.get("rotation", ["0"])[0],
-            )
-        if path == "/api/render/find":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            return self._turbo_render_find(
-                file_id=qs.get("id", [""])[0],
-                page=qs.get("page", ["1"])[0],
-                q=qs.get("q", [""])[0],
-                direction=qs.get("dir", ["1"])[0],
-            )
-        if path.startswith("/api/library/thumb/"):
-            return self._library_thumb(path.split("/api/library/thumb/", 1)[1])
-        if path == "/api/stamps":  # the stamps of your own (stamps.py)
-            from pdfmanager import stamps
-
-            return self._send(HTTPStatus.OK, {"stamps": stamps.saved(), "most": stamps.MOST})
-        if path == "/api/update":
-            return self._send(HTTPStatus.OK, {**update.check(), "can_restart": self._can_restart()})
-        if path == "/api/diagnostics":
-            return self._send(HTTPStatus.OK, applog.diagnostics(), "text/plain; charset=utf-8")
-        if path == "/api/health":
-            from pdfmanager import doctor
-
-            return self._send(HTTPStatus.OK, doctor.health_report())
-        if path == "/api/licence":
-            from pdfmanager import notices
-
-            return self._send(HTTPStatus.OK, notices.licence_text(), "text/plain; charset=utf-8")
-        if path == "/api/notices":
-            from pdfmanager import notices
-
-            return self._send(HTTPStatus.OK, notices.third_party_notices(), "text/plain; charset=utf-8")
-        if path == "/api/audit":
-            from pdfmanager import auditlog
-
-            return self._send(HTTPStatus.OK, {"entries": auditlog.read_entries(limit=100), "integrity": auditlog.verify_chain()})
-        if path == "/api/policy":
-            from pdfmanager import policy
-
-            return self._send(HTTPStatus.OK, {"policies": policy.snapshot()})
-        if path == "/api/debug/stacks" and os.environ.get("PDFM_LOG"):
-            return self._send(HTTPStatus.OK, _thread_stacks(), "text/plain; charset=utf-8")
-        self._error(HTTPStatus.NOT_FOUND, "not found")
+        method_name = self._GET_EXACT_ROUTES.get(path)
+        if method_name is not None:
+            return getattr(self, method_name)()
+        for prefix, method_name in self._GET_PREFIX_ROUTES:
+            if path.startswith(prefix):
+                return getattr(self, method_name)(path[len(prefix):])
+        return self._error(HTTPStatus.NOT_FOUND, "not found")
 
 
 
@@ -391,379 +407,47 @@ class Handler(ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRout
 
 
 
+
+    def _post_instance(self):
+        body = self._read_post_body(1_000_000)
+        if body is None:
+            return None
+        try:
+            return self._instance(body)
+        except (ValueError, UserError, AttributeError):
+            return self._error(HTTPStatus.BAD_REQUEST, "bad request")
 
     def do_POST(self):
         if not self._host_ok():
             return self._error(HTTPStatus.FORBIDDEN, "bad host")
         req_path = self.path.split("?", 1)[0]
         if not self._lan_route_allowed("POST", req_path):
-            try:
-                unread = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                unread = 0
-            if 0 < unread <= 1_000_000:
-                self.rfile.read(unread)
+            self._drain_small_body()
             return self._error(HTTPStatus.FORBIDDEN, "this action is only available from this computer")
         if req_path == "/api/bye":
             return self._bye()
         if req_path == "/api/instance":
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                return self._error(HTTPStatus.BAD_REQUEST, "invalid Content-Length")
-            if length < 0:
-                return self._error(HTTPStatus.BAD_REQUEST, "invalid Content-Length")
-            if length > 1_000_000:
-                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "too large")
-            try:
-                return self._instance(self.rfile.read(length))
-            except (ValueError, UserError, AttributeError):
-                return self._error(HTTPStatus.BAD_REQUEST, "bad request")
+            return self._post_instance()
         if not self._token_ok():
             # (A small body is read and dropped first: answering while it's
             # still being sent can reach the sender as a broken connection
             # instead of this refusal, as Windows does.)
-            try:
-                unread = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                unread = 0
-            if 0 < unread <= 1_000_000:
-                self.rfile.read(unread)
+            self._drain_small_body()
             return self._error(HTTPStatus.FORBIDDEN, "missing or wrong token")
+        body = self._read_post_body(MAX_UPLOAD)
+        if body is None:
+            return None
+        return self._dispatch_post(req_path, body)
+
+    def _dispatch_post(self, path: str, body: bytes):
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            return self._error(HTTPStatus.BAD_REQUEST, "invalid Content-Length")
-        if length < 0:
-            return self._error(HTTPStatus.BAD_REQUEST, "invalid Content-Length")
-        if length > MAX_UPLOAD:
-            return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                               f"upload too large ({MAX_UPLOAD // 2**20} MB max)")
-        body = self.rfile.read(length)
-        path = self.path.split("?", 1)[0]
-        try:
-            if path == "/api/ping":  # sent regularly while the page is open
-                return self._send(HTTPStatus.OK, {"ok": True})
-            if path == "/api/unsaved":  # the reader's unsaved tabs changed (see UnsavedWork)
-                return self._unsaved(body)
-            if path == "/api/run":
-                return self._run(body)
-            if path == "/api/inspect":
-                return self._inspect(body)
-            if path == "/api/facts":
-                return self._facts(body)
-            if path == "/api/preview":
-                fields, uploads = _parse_multipart(self.headers.get("Content-Type", ""), body)
-                if not uploads:
-                    raise UserError("no file")
-                op = fields.pop("op", "")
-                password = fields.pop("password", "") or None
-                png = preview_operation(op, uploads[0][2], uploads[0][1], fields, password)
-                return self._send(HTTPStatus.OK, png, "image/png")
-            if path == "/api/keep":
-                return self._keep(body)
-            if path == "/api/quantities":
-                return self._quantities(body)
-            if path == "/api/markup/describe":
-                return self._markup_describe(body)
-            if path == "/api/markup":
-                return self._markup(body)
-            if path == "/api/images/list":
-                return self._images_list(body)
-            if path == "/api/images/edit":
-                return self._images_edit(body)
-            if path == "/api/scales":
-                return self._scales(body)
-            if path == "/api/layers":
-                return self._layers(body)
-            if path in ("/api/layers/save", "/api/layers/flatten"):
-                return self._layers_change(path.rsplit("/", 1)[1], body)
-            if path.startswith("/api/save/"):
-                return self._save_in_place(path[len("/api/save/"):], body)
-            if path == "/api/unsave":  # Undo after Save wrote over a file
-                return self._unsave(json.loads(body or b"{}"))
-            if path == "/api/reveal":
-                return self._reveal(json.loads(body or b"{}"))
-            if path == "/api/outline":
-                return self._outline(body)
-            if path == "/api/redact/find":
-                return self._redact_find(body)
-            # -- true redaction --
-            if path == "/api/redact/apply":
-                return self._redact_apply(body)
-            # -- end of true redaction --
-            if path == "/api/password/strength":
-                # How hard a password being typed is to guess (worked out here, on this computer).
-                data = json.loads(body or b"{}")
-                return self._send(HTTPStatus.OK, protection.strength(str(data.get("password") or "")[:500]))
-            if path == "/api/form/fields":
-                return self._form_fields(body)
-            if path == "/api/form/detect":
-                return self._form_detect(body)
-            if path == "/api/form/fillable":
-                return self._form_fillable(body)
-            if path == "/api/form/add":
-                return self._form_add(body)
-            if path == "/api/form/edit":
-                return self._form_edit(body)
-            if path == "/api/form/copy":
-                return self._form_copy(body)
-            if path == "/api/form/table":
-                return self._form_table(body)
-            if path == "/api/form/reorder":
-                return self._form_reorder(body)
-            if path == "/api/form/keep-defaults":
-                return self._form_keep_defaults(body)
-            if path == "/api/form/check":
-                return self._form_check(body)
-            if path == "/api/form/clear":
-                return self._form_clear(body)
-            if path == "/api/form/export":
-                return self._form_export(body)
-            if path == "/api/form/import":
-                return self._form_import(body)
-            if path == "/api/drawing/open":
-                return self._drawing_open(body)
-            if path == "/api/cbz/open":
-                return self._cbz_open(body)
-            if path == "/api/epub/open":
-                return self._epub_open(body)
-            if path == "/api/cbr/open":
-                return self._cbr_open(body)
-            if path == "/api/images/open":
-                return self._images_open(body)
-            if path == "/api/library/folder":
-                return self._library_folder(body)
-            if path == "/api/library/open":
-                return self._library_open(body)
-            if path == "/api/library/neighbors":
-                return self._library_neighbors(body)
-            if path == "/api/library/progress":
-                return self._library_progress_save(body)
-            if path == "/api/library/progress/clear":
-                return self._library_progress_clear(body)
-            if path == "/api/library/index/rebuild":
-                return self._library_index_rebuild()
-            if path == "/api/library/favorite":
-                return self._library_favorite(body)
-            if path == "/api/library/status":
-                return self._library_status(body)
-            if path == "/api/library/tags":
-                return self._library_tags(body)
-            if path == "/api/library/auto-tag":
-                return self._library_auto_tag(body)
-            if path == "/api/library/ask":
-                return self._library_ask(body)
-            if path == "/api/ebook/structure":
-                return self._ebook_structure(body)
-            if path == "/api/ebook/export-pdf":
-                return self._ebook_export_pdf(body)
-            if path == "/api/ebook/to-epub":
-                return self._ebook_to_epub(body)
-            if path == "/api/ebook/annotations":
-                return self._ebook_annotations_save(body)
-            if path == "/api/translate/manga-batch":
-                return self._translate_manga_batch(body)
-            if path == "/api/companion/drop":
-                return self._companion_drop(body)
-            if path == "/api/companion/sync":
-                return self._companion_sync_post(body)
-            if path == "/api/redline":
-                return self._redline_pdf(body)
-            if path == "/api/study/export":
-                return self._study_export(body)
-            if path == "/api/export/kb-bundle":
-                return self._kb_bundle_export(body)
-            if path == "/api/tts/page-text":
-                return self._tts_page_text(body)
-            if path == "/api/tts/speak":
-                return self._tts_speak(body)
-            if path in ("/api/comments/summary", "/api/comments/markdown", "/api/comments/export", "/api/comments/import"):
-                return self._comments(path.rsplit("/", 1)[1], body)
-            if path == "/api/text/edit":
-                return self._text_edit(body)
-            # -- text reflow --
-            if path == "/api/text/fonts":
-                return self._text_fonts(body)
-            if path == "/api/text/runs":
-                return self._text_runs(body)
-            # -- end of text reflow --
-            if path == "/api/ocr/unsure":
-                return self._ocr_unsure(body)
-            if path == "/api/ocr/words":
-                return self._ocr_words(body)
-            if path == "/api/ocr/fix":
-                return self._ocr_fix(body)
-            if path == "/api/ocr/replace":
-                return self._ocr_replace(body)
-            if path == "/api/sessions":
-                return self._sessions_save(body)
-            if path == "/api/sessions/delete":
-                return self._sessions_delete(body)
-            if path == "/api/pages/arrange":
-                return self._arrange(body)
-            if path == "/api/sign/cert":
-                return self._sign_cert(body)
-            if path == "/api/sign/verify":
-                return self._sign_verify(body)
-            if path.startswith("/api/scan/"):
-                return self._scan_post(path[len("/api/scan/"):], body)
-            if path == "/api/accessibility/check":  # -- accessibility --
-                return self._access_check(body)
-            if path == "/api/preflight/check":
-                return self._preflight_check(body)
-            if path == "/api/preflight/fix":
-                return self._preflight_fix(body)
-            if path == "/api/preflight/preview":
-                return self._preflight_preview(body)
-            if path == "/api/preflight/inkmap":
-                return self._preflight_inkmap(body)
-            if path == "/api/crop":
-                return self._crop(body)
-            if path == "/api/reader/compare":
-                return self._reader_compare(body)
-            if path == "/api/attachments/update":
-                return self._attachments_update(body)
-            if path == "/api/translate/page":
-                return self._translate_page(body)
-            if path == "/api/translate/manga-page":
-                return self._translate_manga_page(body)
-            if path == "/api/translate/manga-page/apply":
-                return self._apply_manga_page(body)
-            if path == "/api/ai/ask":
-                return self._ai_ask(body)
-            if path == "/api/ai/summarize":
-                return self._ai_summarize(body)
-            if path == "/api/ai/extract":
-                return self._ai_extract(body)
-            if path == "/api/ai/vlm-ocr":
-                return self._ai_vlm_ocr(body)
-            if path == "/api/text/rescue-ocr":
-                return self._text_rescue_ocr(body)
-            if path == "/api/convert/universal":
-                return self._open_universal_upload(body)
-            if path == "/api/models/download":
-                from pdfmanager import models_manager
-
-                pack_id = str(json.loads(body or b"{}").get("id") or "").strip()
-                return self._job_or_now(lambda: {"json": models_manager.download_model(pack_id)})
-            if path == "/api/models/delete":
-                from pdfmanager import models_manager
-
-                pack_id = str(json.loads(body or b"{}").get("id") or "").strip()
-                return self._send(HTTPStatus.OK, models_manager.delete_model(pack_id))
-            if path == "/api/settings":
-                return self._save_settings(body)
-            if path == "/api/stamps":
-                from pdfmanager import stamps
-
-                return self._send(HTTPStatus.OK, {"stamps": stamps.save(json.loads(body or b"{}").get("stamps")),
-                                                  "most": stamps.MOST})
-            if path == "/api/quit":  # Settings: quit for good, also while folders are watched
-                behind = type(self).background
-                if behind is None:
-                    raise UserError("close the window to quit ZPDF")
-                threading.Timer(0.4, behind.quit).start()  # once this answer has been sent
-                return self._send(HTTPStatus.OK, {"quitting": True})
-            if path == "/api/history/clear":
-                return self._send(HTTPStatus.OK, {"cleared": privacy.clear_history(),
-                                                  **_settings_for_page(type(self).instance_mode)})
-            if path == "/api/filing/rules":
-                return self._filing_rules_save(body)
-            if path == "/api/filing/preview":
-                return self._filing_preview(body)
-            if path in ("/api/watch/add", "/api/watch/pause", "/api/watch/remove"):
-                data = json.loads(body or b"{}")
-                if path == "/api/watch/add":
-                    do = {"recipe": data["recipe"]} if data.get("recipe") else {"tool": data.get("tool")}
-                    self.watcher.add(data.get("folder"), do, data.get("results") or "done",
-                                     data.get("originals") or "keep", images=_bool(data.get("images")),
-                                     batch=_bool(data.get("batch")), auto_file=_bool(data.get("auto_file")))
-                elif path == "/api/watch/pause":
-                    self.watcher.set_paused(str(data.get("id")), data.get("paused"))
-                else:
-                    self.watcher.remove(str(data.get("id")))
-                return self._watch_list()
-            if path == "/api/i18n/language":
-                return self._i18n_set_language(body)
-            if path in ("/api/i18n/pack/install", "/api/i18n/packs/install"):
-                return self._i18n_pack_install(body)
-            if path in ("/api/i18n/pack/remove", "/api/i18n/packs/remove"):
-                return self._i18n_pack_remove(body)
-            if path in ("/api/i18n/pack/download", "/api/i18n/packs/download"):
-                return self._i18n_pack_download(body)
-            if path == "/api/translate/test":
-                return self._translate_test(body)
-            if path == "/api/translate/unload":
-                return self._translate_unload()
-            if path == "/api/shellmenu":
-                from pdfmanager import winsetup
-
-                if not _shell_menu_available():
-                    raise UserError("the right-click menu is only for ZPDF installed on Windows with its installer")
-                on = winsetup.set_context_menu(bool(json.loads(body or b"{}").get("on")))
-                return self._send(HTTPStatus.OK, {"available": True, "on": on})
-            if path == "/api/update/check":
-                return self._send(HTTPStatus.OK, {**update.check(force=True),
-                                                  "can_restart": self._can_restart()})
-            if path == "/api/update/install":
-                def install():
-                    notes = []
-                    return {"json": {"version": update.install(notes=notes), "note": " ".join(notes)}}
-
-                return self._job_or_now(install)
-            if path == "/api/update/download-standalone":
-                def dl_standalone():
-                    return {"json": update.download_standalone_release()}
-
-                return self._job_or_now(dl_standalone)
-            if path == "/api/update/restart":
-                return self._restart()
-            if path == "/api/search/fast":
-                return self._fast_doc_search(body)
-            if path == "/api/recipes/save":
-                data = json.loads(body or b"{}")
-                saved = recipes.save(data.get("name"), data.get("steps"))
-                return self._send(HTTPStatus.OK, {"recipe": saved,
-                                                  "recipes": list(recipes.load_all().values())})
-            if path == "/api/recipes/delete":
-                recipes.delete(json.loads(body or b"{}").get("name"))
-                return self._send(HTTPStatus.OK, {"recipes": list(recipes.load_all().values())})
-            if path == "/api/folder":
-                data = json.loads(body or b"{}")
-
-                def folder_job():
-                    result = run_folder_operation(data.get("op"), data.get("options") or {},
-                                                  bool(data.get("apply")))
-                    # Search results can be opened in the reader.
-                    for match in result.get("matches", []):
-                        match["id"] = self.opened.add(match["path"])
-                    return {"json": result}
-
-                return self._job_or_now(folder_job)
-            if path.startswith("/api/job/"):
-                return self._job(path, "POST")
-            if path == "/api/logs/open":
-                applog.open_folder()
-                return self._send(HTTPStatus.OK, {"ok": True})
-            if path == "/api/recent/forget":
-                data = json.loads(body or b"{}")
-                removed = RecentFiles.forget(data.get("path") if not data.get("all") else None)
-                return self._send(HTTPStatus.OK, {"ok": True, "removed": removed})
-            if path == "/api/recent/failed":  # the reader couldn't open it
-                data = json.loads(body or b"{}")
-                target = self.opened.get(str(data.get("id", ""))) if self.opened is not None else None
-                if target is None:
-                    raise UserError("that file is no longer available")
-                # (A file protected for particular people isn't one that failed:
-                # it opens with a Digital ID.)
-                if not certcrypt.is_for_people(target):
-                    RecentFiles.failed(target)
-                return self._send(HTTPStatus.OK, {"ok": True})
-            if path == "/api/recent/restore":  # Undo after a forget
-                items = json.loads(body or b"{}").get("items")
-                RecentFiles.restore(items if isinstance(items, list) else [])
-                return self._send(HTTPStatus.OK, {"ok": True})
+            method_name = self._POST_EXACT_ROUTES.get(path)
+            if method_name is not None:
+                fn = getattr(self, method_name)
+                return fn() if path in self._POST_NO_BODY else fn(body)
+            for prefix, method_name in self._POST_PREFIX_ROUTES:
+                if path.startswith(prefix):
+                    return getattr(self, method_name)(path[len(prefix):], body)
             return self._error(HTTPStatus.NOT_FOUND, "not found")
         except EXPECTED_ERRORS as exc:
             return self._error(HTTPStatus.BAD_REQUEST, str(exc))

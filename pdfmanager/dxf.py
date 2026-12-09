@@ -803,17 +803,34 @@ def _pdf_escape(text: str) -> str:
     )
 
 
+MAX_RENDER_ENTITIES = 250_000
+MAX_POLY_POINTS = 100_000
+
+
 def _iter_render_entities(layout):
-    """Yield flat drawable entities, expanding INSERT and DIMENSION blocks."""
+    """Yield flat drawable entities, expanding INSERT and DIMENSION blocks with DoS caps."""
+    from pdfmanager import progress
+
+    emitted = 0
     for ent in layout:
+        if emitted % 1000 == 0:
+            progress.check()
         dxftype = ent.dxftype()
         if dxftype in ("INSERT", "DIMENSION"):
             try:
                 for virt in ent.virtual_entities():
+                    emitted += 1
+                    if emitted > MAX_RENDER_ENTITIES:
+                        raise core.PdfManagerError("DXF drawing has too many entities to render safely")
                     yield virt
+            except core.PdfManagerError:
+                raise
             except Exception:
                 continue
         else:
+            emitted += 1
+            if emitted > MAX_RENDER_ENTITIES:
+                raise core.PdfManagerError("DXF drawing has too many entities to render safely")
             yield ent
 
 
@@ -825,6 +842,8 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
 
     def touch(x, y):
         nonlocal min_x, min_y, max_x, max_y
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return False
         if x < min_x:
             min_x = x
         if x > max_x:
@@ -833,6 +852,17 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
             min_y = y
         if y > max_y:
             max_y = y
+        return True
+
+    def clean_pts(raw_pts, limit=MAX_POLY_POINTS):
+        pts = []
+        for idx, pt in enumerate(raw_pts):
+            if idx >= limit:
+                break
+            x, y = float(pt[0]), float(pt[1])
+            if math.isfinite(x) and math.isfinite(y):
+                pts.append((x, y))
+        return pts
 
     for ent in _iter_render_entities(layout):
         t = ent.dxftype()
@@ -843,31 +873,32 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
 
         if t == "LINE":
             s, e = ent.dxf.start, ent.dxf.end
-            touch(s.x, s.y)
-            touch(e.x, e.y)
-            bucket.append(("poly", [(s.x, s.y), (e.x, e.y)], False, rgb, lw))
+            if touch(float(s.x), float(s.y)) and touch(float(e.x), float(e.y)):
+                bucket.append(("poly", [(float(s.x), float(s.y)), (float(e.x), float(e.y))], False, rgb, lw))
         elif t == "LWPOLYLINE":
             if getattr(ent, "has_arc", False):
                 try:
                     from ezdxf import path as ezdxf_path
 
-                    pts = [(float(p.x), float(p.y)) for p in ezdxf_path.make_path(ent).flattening(0.05)]
+                    pts = clean_pts((float(p.x), float(p.y)) for p in ezdxf_path.make_path(ent).flattening(0.05))
                 except Exception:
-                    pts = [(p[0], p[1]) for p in ent.get_points("xy")]
+                    pts = clean_pts(ent.get_points("xy"))
             else:
-                pts = [(p[0], p[1]) for p in ent.get_points("xy")]
+                pts = clean_pts(ent.get_points("xy"))
             if len(pts) >= 2:
                 for x, y in pts:
                     touch(x, y)
                 bucket.append(("poly", pts, bool(ent.closed), rgb, lw))
         elif t == "POLYLINE":
-            pts = [(v.dxf.location.x, v.dxf.location.y) for v in ent.vertices]
+            pts = clean_pts((v.dxf.location.x, v.dxf.location.y) for v in ent.vertices)
             if len(pts) >= 2:
                 for x, y in pts:
                     touch(x, y)
                 bucket.append(("poly", pts, bool(ent.is_closed), rgb, lw))
         elif t == "CIRCLE":
             c, r = ent.dxf.center, float(ent.dxf.radius)
+            if not (math.isfinite(c.x) and math.isfinite(c.y) and math.isfinite(r) and 0 < r <= 1e9):
+                continue
             touch(c.x - r, c.y - r)
             touch(c.x + r, c.y + r)
             steps = max(48, min(144, int(round(r * 2.0))))
@@ -876,18 +907,22 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
         elif t == "ARC":
             c, r = ent.dxf.center, float(ent.dxf.radius)
             a0, a1 = float(ent.dxf.start_angle), float(ent.dxf.end_angle)
+            if not (math.isfinite(c.x) and math.isfinite(c.y) and math.isfinite(r) and 0 < r <= 1e9
+                    and math.isfinite(a0) and math.isfinite(a1)):
+                continue
             sweep = (a1 - a0) % 360.0 or 360.0
-            steps = max(12, int(math.ceil(sweep / 5.0)))
+            steps = max(12, min(720, int(math.ceil(sweep / 5.0))))
             pts = []
             for i in range(steps + 1):
                 ang = math.radians(a0 + sweep * i / steps)
                 x, y = c.x + r * math.cos(ang), c.y + r * math.sin(ang)
-                touch(x, y)
-                pts.append((x, y))
-            bucket.append(("poly", pts, False, rgb, lw))
+                if touch(x, y):
+                    pts.append((x, y))
+            if len(pts) >= 2:
+                bucket.append(("poly", pts, False, rgb, lw))
         elif t == "ELLIPSE":
             try:
-                pts = [(p.x, p.y) for p in ent.flattening(0.02)]
+                pts = clean_pts((p.x, p.y) for p in ent.flattening(0.02))
                 if len(pts) >= 2:
                     for x, y in pts:
                         touch(x, y)
@@ -896,7 +931,7 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
                 logging.getLogger("zpdf").debug("dxf._collect_dxf_geometry: %s", _exc)
         elif t == "SPLINE":
             try:
-                pts = [(p.x, p.y) for p in ent.flattening(0.02)]
+                pts = clean_pts((p.x, p.y) for p in ent.flattening(0.02))
                 if len(pts) >= 2:
                     for x, y in pts:
                         touch(x, y)
@@ -904,22 +939,25 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
             except Exception as _exc:
                 logging.getLogger("zpdf").debug("dxf._collect_dxf_geometry: %s", _exc)
         elif t in ("SOLID", "3DFACE"):
-            pts = [(ent.dxf.vtx0.x, ent.dxf.vtx0.y), (ent.dxf.vtx1.x, ent.dxf.vtx1.y),
-                   (ent.dxf.vtx2.x, ent.dxf.vtx2.y), (ent.dxf.vtx3.x, ent.dxf.vtx3.y)]
-            for x, y in pts:
-                touch(x, y)
-            bucket.append(("fill", pts, rgb))
+            pts = clean_pts([(ent.dxf.vtx0.x, ent.dxf.vtx0.y), (ent.dxf.vtx1.x, ent.dxf.vtx1.y),
+                             (ent.dxf.vtx2.x, ent.dxf.vtx2.y), (ent.dxf.vtx3.x, ent.dxf.vtx3.y)])
+            if len(pts) >= 3:
+                for x, y in pts:
+                    touch(x, y)
+                bucket.append(("fill", pts, rgb))
         elif t == "HATCH":
             for path in ent.paths:
                 pts = []
                 if hasattr(path, "vertices"):
-                    pts = [(v[0], v[1]) for v in path.vertices]
+                    pts = clean_pts((v[0], v[1]) for v in path.vertices)
                 elif hasattr(path, "edges"):
+                    raw_edges = []
                     for edge in path.edges:
                         if hasattr(edge, "start"):
-                            pts.append((edge.start[0], edge.start[1]))
+                            raw_edges.append((edge.start[0], edge.start[1]))
                         if hasattr(edge, "end"):
-                            pts.append((edge.end[0], edge.end[1]))
+                            raw_edges.append((edge.end[0], edge.end[1]))
+                    pts = clean_pts(raw_edges)
                 if len(pts) >= 3:
                     for x, y in pts:
                         touch(x, y)
@@ -929,7 +967,7 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
             h = float(ent.dxf.get("height", 2.5) or 2.5)
             rot = float(ent.dxf.get("rotation", 0.0) or 0.0)
             txt = _decode_cad_text(str(ent.dxf.get("text", "") or ""))
-            if txt:
+            if txt and math.isfinite(ins.x) and math.isfinite(ins.y) and math.isfinite(h) and math.isfinite(rot):
                 touch(ins.x, ins.y)
                 touch(ins.x + len(txt) * h * 0.6, ins.y + h)
                 bucket.append(("text", (ins.x, ins.y), h, rot, txt, rgb))
@@ -938,7 +976,7 @@ def _collect_dxf_geometry(layout, doc, monochrome: bool):
             h = float(ent.dxf.get("char_height", 2.5) or 2.5)
             rot = float(ent.dxf.get("rotation", 0.0) or 0.0)
             txt = ent.plain_text()
-            if txt:
+            if txt and math.isfinite(ins.x) and math.isfinite(ins.y) and math.isfinite(h) and math.isfinite(rot):
                 touch(ins.x, ins.y)
                 touch(ins.x + max(len(line) for line in txt.splitlines()) * h * 0.6, ins.y + h)
                 for li, line in enumerate(txt.splitlines()):
