@@ -111,7 +111,7 @@ def open_pdf(path, password=None):
         if forpeople.is_for_people(path):
             raise PdfPasswordError(f"{path} {forpeople.NOT_READABLE}") from None
         raise PdfPasswordError(f"{path} is protected in a way ZPDF can't open") from None
-    except PyPdfError as exc:
+    except (PyPdfError, OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:
         reader = _mended(path, password)
         if reader is None:
             raise PdfCorruptError(f"{path} is not a readable PDF ({exc})") from None
@@ -120,11 +120,23 @@ def open_pdf(path, password=None):
         # opens with an empty password, also when a password meant for another
         # file of the batch was given.
         for candidate in dict.fromkeys([password or "", ""]):
-            if reader.decrypt(candidate):
-                return reader
-        if password is None:
-            raise PdfPasswordError(f"{path} is encrypted; supply a password")
-        raise PdfPasswordError(f"wrong password for {path}")
+            try:
+                ok = reader.decrypt(candidate)
+            except (PyPdfError, OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+                raise PdfCorruptError(f"{path} has a damaged encryption header ({exc})") from None
+            if ok:
+                break
+        else:
+            if password is None:
+                raise PdfPasswordError(f"{path} is encrypted; supply a password")
+            raise PdfPasswordError(f"wrong password for {path}")
+    try:
+        len(reader.pages)
+    except (PyPdfError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:
+        mended = _mended(path, password)
+        if mended is not None:
+            return mended
+        raise PdfCorruptError(f"{path} is not a readable PDF ({exc})") from None
     return reader
 
 
@@ -222,42 +234,60 @@ class PdfiumDocument:
         return self._page_count
 
     def page_size(self, index: int) -> tuple[float, float]:
+        import pypdfium2 as pdfium
+
         lock = getattr(sys.modules.get("pdfmanager.core"), "PDFIUM_LOCK", PDFIUM_LOCK)
         show_fn = getattr(sys.modules.get("pdfmanager.core"), "show_whole_page", show_whole_page)
         with lock:
-            page = show_fn(self._doc[index])
+            page = None
             try:
+                page = show_fn(self._doc[index])
                 w, h = page.get_size()
                 return float(w), float(h)
+            except pdfium.PdfiumError as exc:
+                raise PdfEngineError(f"{self.path} page {index + 1} can't be rendered ({exc})") from None
             finally:
-                page.close()
+                if page is not None:
+                    page.close()
 
     def render_page(self, index: int, dpi: float = 150.0, *, max_pixels: int | None = None):
+        import pypdfium2 as pdfium
+
         lock = getattr(sys.modules.get("pdfmanager.core"), "PDFIUM_LOCK", PDFIUM_LOCK)
         show_fn = getattr(sys.modules.get("pdfmanager.core"), "show_whole_page", show_whole_page)
         scale_fn = getattr(sys.modules.get("pdfmanager.core"), "render_scale", render_scale)
         with lock:
-            page = show_fn(self._doc[index])
+            page = None
             try:
+                page = show_fn(self._doc[index])
                 scale = scale_fn(page, dpi / 72, limit=max_pixels)
                 image = page.render(scale=scale).to_pil()
                 return image, scale
+            except pdfium.PdfiumError as exc:
+                raise PdfEngineError(f"{self.path} page {index + 1} can't be rendered ({exc})") from None
             finally:
-                page.close()
+                if page is not None:
+                    page.close()
 
     def extract_page_text(self, index: int) -> str:
+        import pypdfium2 as pdfium
+
         lock = getattr(sys.modules.get("pdfmanager.core"), "PDFIUM_LOCK", PDFIUM_LOCK)
         show_fn = getattr(sys.modules.get("pdfmanager.core"), "show_whole_page", show_whole_page)
         with lock:
-            page = show_fn(self._doc[index])
+            page = None
             textpage = None
             try:
+                page = show_fn(self._doc[index])
                 textpage = page.get_textpage()
                 return textpage.get_text_range() or ""
+            except pdfium.PdfiumError as exc:
+                raise PdfEngineError(f"{self.path} page {index + 1} text extraction failed ({exc})") from None
             finally:
                 if textpage is not None:
                     textpage.close()
-                page.close()
+                if page is not None:
+                    page.close()
 
 
 @contextlib.contextmanager

@@ -99,14 +99,21 @@ def clone_document(reader):
     through hundreds of pages is deeper than Python allows. The pages'
     annotations are copied after the rest, when their target pages are
     already known."""
+    from pypdf.errors import PyPdfError
+
     detached = []
     for i, page in enumerate(reader.pages):
+        if page.indirect_reference is None:
+            raise PdfCorruptError("PDF has a malformed page tree (page without indirect reference)")
         stored = reader.get_object(page.indirect_reference)  # the object pypdf copies from
         if isinstance(stored, DictionaryObject) and "/Annots" in stored:
             detached.append((i, stored, stored.raw_get("/Annots")))
             del stored["/Annots"]
     try:
-        writer = PdfWriter(clone_from=reader)
+        try:
+            writer = PdfWriter(clone_from=reader)
+        except (PyPdfError, AttributeError, KeyError, TypeError, IndexError, ValueError, RecursionError) as exc:
+            raise PdfCorruptError(f"PDF is too damaged to copy ({exc})") from None
     finally:
         for _, stored, annots in detached:
             stored[NameObject("/Annots")] = annots
@@ -237,9 +244,14 @@ def info(path, password=None):
 
 
 def extract_text(path, output=None, pages=None, password=None):
+    from pypdf.errors import PyPdfError
+
     reader = open_pdf(path, password)
     indices = parse_page_ranges(pages, len(reader.pages)) if pages else range(len(reader.pages))
-    text = "\n\f\n".join(reader.pages[i].extract_text() or "" for i in indices)
+    try:
+        text = "\n\f\n".join(reader.pages[i].extract_text() or "" for i in indices)
+    except (PyPdfError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError, RuntimeError) as exc:
+        raise PdfCorruptError(f"{path} has unreadable page content ({exc})") from None
     if output:
         Path(output).write_text(text, encoding="utf-8")
     return text
