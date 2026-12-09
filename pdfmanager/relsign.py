@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 # RELEASE_SIGNING_KEY Actions secret), never in the repository.
 RELEASE_PUBLIC_KEY = """\
 -----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEADucndvgRx6FnazRBtqyFGVQZD8adDJwDWnFKEkZImmw=
+MCowBQYDK2VwAyEA6yHHFR5xJyrxNA5vsnfLnTJPS39K7eI1fJIGxiNSqeM=
 -----END PUBLIC KEY-----
 """
 
