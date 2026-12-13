@@ -1195,13 +1195,15 @@ def _no_autofill(window):
         window.events.before_show += before_show
     except AttributeError as exc:  # pywebview before 5 has no before_show event
         _log(f"launch: no before_show event for autofill: {exc!r}")
-    for ev_name, low in (("minimized", True), ("restored", False)):
-        ev = getattr(window.events, ev_name, None)
-        if ev is not None:
-            try:
-                ev += (lambda *_a, _low=low: _set_webview2_memory_level(window, _low))
-            except Exception as exc:  # noqa: BLE001
-                _log(f"launch: couldn't bind WebView2 {ev_name} memory hook: {exc!r}")
+    events = getattr(window, "events", None)
+    if events is not None:
+        for ev_name, low in (("minimized", True), ("restored", False)):
+            ev = getattr(events, ev_name, None)
+            if ev is not None:
+                try:
+                    ev += (lambda *_a, _low=low: _set_webview2_memory_level(window, _low))
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"launch: couldn't bind WebView2 {ev_name} memory hook: {exc!r}")
 
 
 def _configure_webview2_memory_env() -> None:

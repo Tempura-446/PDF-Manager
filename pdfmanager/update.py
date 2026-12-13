@@ -18,8 +18,8 @@ install). A copy running from a git checkout is updated with git, and the
 standalone app by downloading it again.
 """
 
-import http.client
 import io
+from http.client import HTTPException as _HttpException
 import json
 import logging
 import os
@@ -403,7 +403,7 @@ def _open(req):
             err = _http_error_to_update_error(exc)
             _record_status(http_code=exc.code, error=str(err))
             raise err from None
-        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        except (urllib.error.URLError, OSError, _HttpException) as exc:
             reason = getattr(exc, "reason", exc)
             err = core.PdfManagerError(f"can't reach GitHub ({reason})")
             _record_status(error=str(err))
@@ -446,7 +446,7 @@ def _open(req):
             _record_status(ssl_mode=ssl_mode, http_code=exc.code, error=str(err))
             _LOG.warning("update._open HTTP %s for %s: %s", exc.code, full_url, err)
             raise err from None
-        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        except (urllib.error.URLError, OSError, _HttpException) as exc:
             last_exc = exc
             if _is_strict_x509_error(exc):
                 if prefer_truststore and ssl_mode.startswith("truststore"):
@@ -637,7 +637,7 @@ def _fetch_latest_release():
         new_etag = ((headers.get("ETag") or headers.get("etag")) if headers else None) or cached_etag
         return rel["version"], rel["assets"], new_etag
     except core.PdfManagerError as primary_exc:
-        if "no release of ZPDF is published" in str(primary_exc) and repo.lower() != RELEASES.lower():
+        if "no release of ZPDF is published" in str(primary_exc):
             raise
         try:
             return _latest_release_web(repo)
@@ -944,7 +944,7 @@ def _download_bytes(path_or_url: str, *, accept: str = "application/octet-stream
             return bytes(buf)
         except core.PdfManagerError:
             raise
-        except (http.client.HTTPException, OSError, urllib.error.URLError) as exc:
+        except (_HttpException, OSError, urllib.error.URLError) as exc:
             last_err = exc
             if attempt == 0:
                 time.sleep(0.5)

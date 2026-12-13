@@ -10,6 +10,7 @@ import ssl
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from email.message import Message
 from pathlib import Path
@@ -229,12 +230,13 @@ def test_fetch_latest_release_browser_url_304_and_web_fallback(
 
     def fake_urlopen(req: urllib.request.Request, timeout: int = 20) -> _Resp:
         url = req.full_url
-        if mode["step"] == "ok" and url.endswith("/releases/latest") and "api.github.com" in url:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        if mode["step"] == "ok" and url.endswith("/releases/latest") and host == "api.github.com":
             return _Resp(json.dumps(release_json).encode(), headers={"ETag": '"v999-etag"'}, url=url)
-        if mode["step"] == "304" and url.endswith("/releases/latest") and "api.github.com" in url:
+        if mode["step"] == "304" and url.endswith("/releases/latest") and host == "api.github.com":
             assert req.get_header("If-none-match") == '"v999-etag"'
             raise urllib.error.HTTPError(url, 304, "Not Modified", Message(), None)
-        if mode["step"] == "web" and "api.github.com" in url:
+        if mode["step"] == "web" and host == "api.github.com":
             raise urllib.error.HTTPError(url, 403, "rate limit exceeded", Message(), None)
         if url == "https://github.com/Tempura-446/ZPDF-releases/releases/latest":
             return _Resp(b"<html></html>", url="https://github.com/Tempura-446/ZPDF-releases/releases/tag/v9.9.10")
