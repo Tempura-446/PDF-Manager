@@ -4,6 +4,14 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.1.4
+
+Native Vector & C++ PDFium Print Engine, High-DPI Lossless Browser Printing & Fit-to-Page Fixes:
+
+- **Native Vector & C++ PDFium Desktop Print Engine (`printing.py`, `server/print_routes.py`, `gui.py`, `reader-save.js`, `reader.css`)**: Added localhost-only OS printer discovery and native vector printing (`/api/print/printers`, `/api/print/native`, excluded from LAN exposure). On Windows, prints directly via Win32 GDI + C++ PDFium `FPDF_RenderPage` (`FPDF_PRINTING`) with 32-bpp `StretchDIBits` fallback, hardware `GetDeviceCaps` printable margins, per-page `ResetDCW` orientation switching, and optional native `PrintDlgW` system dialog; on macOS and Linux, spools lossless vector PDFs via CUPS `lp` with copies, duplex, color/grayscale, fit/shrink/actual scaling, margins, and orientation. Upgraded the Print Options dialog with an OS Destination selector, Native Vector Engine badge, Copies/Two-sided/Color controls, and Browser Print Preview / Save as PDF fallback.
+- **High-DPI Lossless Browser Printing & Fit-to-Page Fixes (`reader-save.js`, `reader.css`)**: Raised default print resolution from 150 DPI to 300 DPI (with 150/300/450/600 DPI presets and automatic lossless PNG encoding at `>= 300` DPI), raised canvas bounds (`10240 px` / `50 MP`), added a bounded image decode pixel budget (`DECODE_PIXEL_BUDGET`) and exact `Math.round` canvas sizing, replaced `100vw/100vh` with percentage page-box CSS layout (`width: 100%; height: 100%`), added Fit to page / Shrink oversized / Actual size (100%) sizing modes with Printer-safe (`6 mm`) / None / Standard (`12.7 mm`) margins, and added named `@page` rules for mixed portrait/landscape documents.
+- **Android High-DPI & Lossless Partial-Range Printing (`DocumentEngine.kt`, `PdfPrintDocumentAdapter.kt`, `OfflinePdfActivity.kt`)**: Added lossless PDFBox vector subsetting (`copyPrintablePdfPagesTo`) for partial ranges, `renderPageForPrint` (`RENDER_MODE_FOR_PRINT`, 300–600 DPI up to `5100 px` / `26 MP` with OOM retry and `Paint.FILTER_BITMAP_FLAG`), 300 DPI default `PrintAttributes.Resolution`, and `minMargins`-aware fit-to-page layout (`computeFitToPageLayout`).
+
 ## 3.1.3
 
 WebView2/PDF.js GPU Memory Reduction & Resilient Update Fetching:

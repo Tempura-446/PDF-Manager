@@ -37,6 +37,7 @@ import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 data class TocEntry(
     val title: String,
@@ -65,10 +66,13 @@ interface OfflineDocument : Closeable {
     val formatBadge: String
     val pageCount: Int
     fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean = false, rotationDeg: Int = 0): Bitmap?
+    fun renderPageForPrint(index: Int, targetWidthPx: Int, rotationDeg: Int = 0): Bitmap? =
+        renderPage(index, targetWidthPx, cropMargins = false, rotationDeg = rotationDeg)
     fun extractPageText(index: Int): String = ""
     fun getTableOfContents(): List<TocEntry> = emptyList()
     fun searchText(query: String, maxHits: Int = 80): List<SearchHit> = emptyList()
     fun copyPrintablePdfTo(out: java.io.OutputStream): Boolean = false
+    fun copyPrintablePdfPagesTo(pageIndices: List<Int>, out: java.io.OutputStream): Boolean = false
     fun trimMemory() {}
 }
 
@@ -299,6 +303,51 @@ class PdfOfflineDocument private constructor(
         return transformed
     }
 
+    override fun renderPageForPrint(index: Int, targetWidthPx: Int, rotationDeg: Int): Bitmap? {
+        val raw = synchronized(renderLock) {
+            if (closed || index !in 0 until renderer.pageCount) return null
+            val page = renderer.openPage(index)
+            try {
+                val safeW = targetWidthPx.coerceIn(300, 5100)
+                val pw = max(1, page.width).toFloat()
+                val ph = max(1, page.height).toFloat()
+                val maxDim = 7020f
+                val maxPixels = 26_000_000.0
+                val baseScale = min(
+                    min(safeW.toFloat() / pw, maxDim / max(pw, ph)),
+                    sqrt(maxPixels / (pw.toDouble() * ph.toDouble())).toFloat(),
+                )
+                fun renderAt(scale: Float): Bitmap {
+                    val bmpW = max(1, (pw * scale).toInt())
+                    val bmpH = max(1, (ph * scale).toInt())
+                    val out = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                    try {
+                        out.eraseColor(Color.WHITE)
+                        page.render(out, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                        return out
+                    } catch (e: Throwable) {
+                        if (!out.isRecycled) out.recycle()
+                        throw e
+                    }
+                }
+                try {
+                    renderAt(baseScale)
+                } catch (_: OutOfMemoryError) {
+                    try {
+                        renderAt(baseScale * 0.7f)
+                    } catch (_: OutOfMemoryError) {
+                        null
+                    }
+                }
+            } finally {
+                page.close()
+            }
+        } ?: return null
+        val transformed = applyTransformations(raw, cropMargins = false, rotationDeg = rotationDeg)
+        if (transformed !== raw) raw.recycle()
+        return transformed
+    }
+
     private fun ensurePdDocLocked(): PDDocument? {
         if (closed) return null
         if (pdDoc != null) return pdDoc
@@ -419,6 +468,32 @@ class PdfOfflineDocument private constructor(
             }
             out.flush()
             true
+        }
+    }
+
+    override fun copyPrintablePdfPagesTo(pageIndices: List<Int>, out: java.io.OutputStream): Boolean {
+        if (closed || !cacheFile.isFile || pageIndices.isEmpty()) return false
+        return synchronized(renderLock) {
+            if (closed || !cacheFile.isFile) return@synchronized false
+            try {
+                DocumentOpener.ensurePdfBox(appContext)
+                PDDocument.load(cacheFile).use { src ->
+                    PDDocument().use { dst ->
+                        val count = src.numberOfPages
+                        for (idx in pageIndices) {
+                            if (idx in 0 until count) {
+                                dst.importPage(src.getPage(idx))
+                            }
+                        }
+                        if (dst.numberOfPages <= 0) return@synchronized false
+                        dst.save(out)
+                        out.flush()
+                        true
+                    }
+                }
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 

@@ -4,6 +4,7 @@ package com.tempura446.zpdf
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -13,9 +14,12 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.pdf.PrintedPdfDocument
+import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal fun isAllPagesSelected(pages: Array<PageRange>?, totalPages: Int): Boolean {
     if (pages == null || pages.isEmpty()) return true
@@ -39,9 +43,77 @@ internal fun expandPageRanges(pages: Array<PageRange>?, totalPages: Int): List<I
     return out.toList()
 }
 
+internal fun computePrintTargetDpi(horizontalDpi: Int?, verticalDpi: Int?): Int =
+    max(horizontalDpi ?: 0, verticalDpi ?: 0).let { if (it <= 0) 300 else it }.coerceIn(300, 600)
+
+internal fun computePrintRenderWidthPx(
+    mediaWidthMils: Int?,
+    dpi: Int,
+    leftMarginMils: Int = 0,
+    rightMarginMils: Int = 0,
+): Int {
+    val safeWidthMils = (mediaWidthMils ?: 8500).coerceAtLeast(3000)
+    val maxMarginMils = safeWidthMils * 0.25f
+    val leftMils = leftMarginMils.coerceAtLeast(0).toFloat().coerceAtMost(maxMarginMils)
+    val rightMils = rightMarginMils.coerceAtLeast(0).toFloat().coerceAtMost(maxMarginMils)
+    val printableIn = ((safeWidthMils - leftMils - rightMils) / 1000f).coerceAtLeast(1f)
+    return (printableIn * dpi.coerceIn(300, 600)).roundToInt().coerceIn(2400, 5100)
+}
+
+internal data class PrintFitLayout(
+    val pageWidthPt: Int,
+    val pageHeightPt: Int,
+    val contentLeftPt: Float,
+    val contentTopPt: Float,
+    val contentWidthPt: Float,
+    val contentHeightPt: Float,
+    val scale: Float,
+    val translateX: Float,
+    val translateY: Float,
+)
+
+internal fun computeFitToPageLayout(
+    pageWidthPt: Int,
+    pageHeightPt: Int,
+    leftMarginPt: Float,
+    topMarginPt: Float,
+    rightMarginPt: Float,
+    bottomMarginPt: Float,
+    bmpWidth: Int,
+    bmpHeight: Int,
+): PrintFitLayout {
+    val safePageW = pageWidthPt.coerceAtLeast(300)
+    val safePageH = pageHeightPt.coerceAtLeast(300)
+    val left = leftMarginPt.coerceAtLeast(0f).coerceAtMost(safePageW * 0.25f)
+    val right = rightMarginPt.coerceAtLeast(0f).coerceAtMost(safePageW * 0.25f)
+    val top = topMarginPt.coerceAtLeast(0f).coerceAtMost(safePageH * 0.25f)
+    val bottom = bottomMarginPt.coerceAtLeast(0f).coerceAtMost(safePageH * 0.25f)
+    val contentW = (safePageW - left - right).coerceAtLeast(1f)
+    val contentH = (safePageH - top - bottom).coerceAtLeast(1f)
+    val scale = if (bmpWidth > 0 && bmpHeight > 0) {
+        min(contentW / bmpWidth.toFloat(), contentH / bmpHeight.toFloat())
+    } else {
+        1f
+    }
+    val tx = left + (contentW - bmpWidth * scale) / 2f
+    val ty = top + (contentH - bmpHeight * scale) / 2f
+    return PrintFitLayout(
+        pageWidthPt = safePageW,
+        pageHeightPt = safePageH,
+        contentLeftPt = left,
+        contentTopPt = top,
+        contentWidthPt = contentW,
+        contentHeightPt = contentH,
+        scale = scale,
+        translateX = tx,
+        translateY = ty,
+    )
+}
+
 /**
- * Native Android [PrintDocumentAdapter] supporting direct streaming of unlocked PDFs
- * and high-DPI rendered output for partial ranges, CBZ comics, images, EPUBs, and text/Markdown.
+ * Native Android [PrintDocumentAdapter] supporting direct streaming of unlocked PDFs,
+ * lossless PDF page subsetting for partial ranges, and high-DPI (300–600 DPI)
+ * fit-to-page rendered output for CBZ comics, images, EPUBs, and text/Markdown.
  */
 class PdfPrintDocumentAdapter(
     private val context: Context,
@@ -112,6 +184,47 @@ class PdfPrintDocumentAdapter(
                     callback.onWriteCancelled()
                     return@execute
                 }
+
+                if (doc is PdfOfflineDocument) {
+                    val baos = ByteArrayOutputStream()
+                    val subsetOk = if (cancellationSignal?.isCanceled != true) {
+                        doc.copyPrintablePdfPagesTo(selectedIndices, baos)
+                    } else {
+                        false
+                    }
+                    if (cancellationSignal?.isCanceled == true) {
+                        callback.onWriteCancelled()
+                        return@execute
+                    }
+                    if (subsetOk && baos.size() > 0) {
+                        FileOutputStream(destination.fileDescriptor).use { out ->
+                            baos.writeTo(out)
+                            out.flush()
+                        }
+                        callback.onWriteFinished(pages)
+                        return@execute
+                    }
+                }
+
+                val targetDpi = computePrintTargetDpi(
+                    printAttrs.resolution?.horizontalDpi,
+                    printAttrs.resolution?.verticalDpi,
+                )
+                val minMargins = printAttrs.minMargins
+                val targetWidthPx = computePrintRenderWidthPx(
+                    printAttrs.mediaSize?.widthMils,
+                    targetDpi,
+                    minMargins?.leftMils ?: 0,
+                    minMargins?.rightMils ?: 0,
+                )
+                val pageW = printAttrs.mediaSize?.widthMils?.let { (it * 72f / 1000f).roundToInt() }?.coerceAtLeast(300) ?: 612
+                val pageH = printAttrs.mediaSize?.heightMils?.let { (it * 72f / 1000f).roundToInt() }?.coerceAtLeast(300) ?: 792
+                val leftPt = (minMargins?.leftMils ?: 0) * 72f / 1000f
+                val topPt = (minMargins?.topMils ?: 0) * 72f / 1000f
+                val rightPt = (minMargins?.rightMils ?: 0) * 72f / 1000f
+                val bottomPt = (minMargins?.bottomMils ?: 0) * 72f / 1000f
+                val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
                 val pdfDoc = PrintedPdfDocument(context, printAttrs)
                 try {
                     for ((outIdx, pageIdx) in selectedIndices.withIndex()) {
@@ -120,29 +233,33 @@ class PdfPrintDocumentAdapter(
                             return@execute
                         }
                         val bmp = synchronized(docLock) {
-                            doc.renderPage(pageIdx, 1650, cropMargins = false, rotationDeg = 0)
+                            doc.renderPageForPrint(pageIdx, targetWidthPx, rotationDeg = 0)
                         }
                         try {
+                            val layout = computeFitToPageLayout(
+                                pageWidthPt = pageW,
+                                pageHeightPt = pageH,
+                                leftMarginPt = leftPt,
+                                topMarginPt = topPt,
+                                rightMarginPt = rightPt,
+                                bottomMarginPt = bottomPt,
+                                bmpWidth = bmp?.width ?: 0,
+                                bmpHeight = bmp?.height ?: 0,
+                            )
                             val pageInfo = PdfDocument.PageInfo.Builder(
-                                printAttrs.mediaSize?.widthMils?.let { (it * 72f / 1000f).toInt() }?.coerceAtLeast(300) ?: 612,
-                                printAttrs.mediaSize?.heightMils?.let { (it * 72f / 1000f).toInt() }?.coerceAtLeast(300) ?: 792,
+                                layout.pageWidthPt,
+                                layout.pageHeightPt,
                                 outIdx,
                             ).create()
                             val pdfPage = pdfDoc.startPage(pageInfo)
                             val canvas = pdfPage.canvas
                             canvas.drawColor(Color.WHITE)
                             if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
-                                val scale = min(
-                                    canvas.width.toFloat() / bmp.width.toFloat(),
-                                    canvas.height.toFloat() / bmp.height.toFloat(),
-                                )
-                                val dx = (canvas.width - bmp.width * scale) / 2f
-                                val dy = (canvas.height - bmp.height * scale) / 2f
                                 val m = Matrix().apply {
-                                    postScale(scale, scale)
-                                    postTranslate(dx, dy)
+                                    postScale(layout.scale, layout.scale)
+                                    postTranslate(layout.translateX, layout.translateY)
                                 }
-                                canvas.drawBitmap(bmp, m, null)
+                                canvas.drawBitmap(bmp, m, bitmapPaint)
                             }
                             pdfDoc.finishPage(pdfPage)
                         } finally {

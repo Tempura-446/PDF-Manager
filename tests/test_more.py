@@ -1589,18 +1589,18 @@ console.log(JSON.stringify(out));
 
 def test_printing_puts_each_page_on_one_sheet():
     """The reader prints each page as a picture: one sheet each, fitted
-    inside it, with breaks between pages only. (A picture at the full width,
-    a break after every page, printed a blank sheet after each page.)"""
+    inside it, with breaks between pages only. Percentage sizing avoids vw/vh
+    mismatch on mixed portrait/landscape sheets."""
     root = Path(__file__).resolve().parents[1] / "pdfmanager" / "static"
     css = (root / "reader.css").read_text(encoding="utf-8")
     js = (root / "reader-save.js").read_text(encoding="utf-8")
     rules = css[css.index("@media print"):]
     rules = rules[:rules.index("\n}\n")]
-    assert ".rd-print-page { width: 100vw; height: 100vh;" in rules
+    assert ".rd-print-page {" in rules and "width: 100%; height: 100%;" in rules
     assert ".rd-print-page + .rd-print-page { break-before: page;" in rules
     assert "max-width: 100%; max-height: 100%" in rules and "object-fit: contain" in rules
     assert "break-after: page" not in rules
-    assert 'el("div", { class: "rd-print-page" }, el("img"' in js
+    assert "rd-print-page" in js and 'el("img"' in js
 
 
 # -- 0.8.2: faster writing and reading of pictures, safer blank pages ------------
