@@ -188,6 +188,9 @@ export class RegionEditor {
     this.boxes = {}; this.matches = {}; this.kinds = {}; this.existing = {}; this.selected = -1; this.selectedOld = -1;
     const task = this.task;
     this.task = null;
+    try { this.renderTask?.cancel?.(); } catch (_) {}
+    this.renderTask = null;
+    try { if (this.canvas) { this.canvas.width = 0; this.canvas.height = 0; } } catch (_) {}
     await destroyTask(task);
     this.#state("empty");
   }
@@ -294,6 +297,7 @@ export class RegionEditor {
     this.renderTask = page.render({ canvas, viewport: this.viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null });
     const task = this.renderTask;
     try { await task.promise; } catch (e) { if (e?.name !== "RenderingCancelledException") throw e; }
+    finally { try { page.cleanup?.(); } catch (_) {} }
     if (this.renderTask === task) this.renderTask = null;
     this.#draw();
   }

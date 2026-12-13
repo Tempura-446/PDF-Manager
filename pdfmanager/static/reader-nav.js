@@ -9,7 +9,7 @@ import { el, ICON, pdfjs, store, svg, viewer } from "./readerkit.js";
 // Thumbnails (see #buildThumbs): the list's padding above its first row; what a
 // row is taller than its picture (its padding, the gap and the page number:
 // see .rd-thumb in reader.css); how many drawn thumbnails are kept.
-const THUMB_PAD = 8, THUMB_EXTRA = 44, THUMBS_KEPT = 150;
+const THUMB_PAD = 8, THUMB_EXTRA = 44, THUMBS_KEPT = 36;
 const pagesText = (pages) => pages.length === 1 ? `Page ${pages[0]}` : `${pages.length} pages`;
 
 /** Reader's navigation, sidebar and page tools, as a class it extends. */
@@ -113,6 +113,7 @@ export const ReaderNav = (Base) => class extends Base {
     this.sidebar.hidden = !open;
     this.sidebarBtn.setAttribute("aria-pressed", String(open));
     if (open) { this._updatePage(); this._showThumbs(); }
+    else { this._clearThumbCanvases?.(); }
   }
   _showTab(which) {
     for (const [name, tab, panel] of [["thumbs", this.thumbsTab, this.thumbsPanel], ["outline", this.outlineTab, this.outlinePanel],
@@ -379,7 +380,8 @@ export const ReaderNav = (Base) => class extends Base {
         const page = await doc.getPage(n);
         const rotation = (page.rotate + this.pdfViewer.pagesRotation) % 360;
         const vp = page.getViewport({ scale: 1, rotation });
-        const scale = (128 * (window.devicePixelRatio || 1)) / vp.width;
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const scale = Math.min((128 * dpr) / vp.width, (256 * dpr) / Math.max(1, vp.height));
         const viewport = page.getViewport({ scale, rotation });
         const canvas = el("canvas", { width: Math.ceil(viewport.width), height: Math.ceil(viewport.height) });
         await page.render({ canvas, viewport, annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,

@@ -50,7 +50,8 @@ async function openSettings() {
   $("set-token").value = "";
   $("set-token-state").textContent = s.token_set ? "· saved" : "";
   $("set-token-clear").hidden = !s.token_set;
-  updateStatus("set-status", "");
+  if (updateInfo?.error) updateStatus("set-status", `Last update check failed: ${updateInfo.error}`, true);
+  else updateStatus("set-status", "");
   updateStatus("lang-status", "");
   updateStatus("watch-status", "");
   updateStatus("filing-status", "");
@@ -652,15 +653,22 @@ $("set-token-clear").addEventListener("click", async () => {
   catch (err) { updateStatus("set-status", err.message, true); }
 });
 $("set-check-now").addEventListener("click", async () => {
+  const btn = $("set-check-now");
+  btn.disabled = true;
   updateStatus("set-status", "Checking…");
   try {
     await saveSettings();
     const info = await jsonApi("/api/update/check", {});
     showUpdate(info);
-    if (info.error) updateStatus("set-status", "Couldn't check: " + info.error, true);
+    if (info.error) updateStatus("set-status", `Couldn't check: ${info.error} (Try again later or open Logs below for details.)`, true);
     else if (info.available) updateStatus("set-status", `Version ${info.latest} is available: use the Update button at the bottom of the rail.`);
-    else updateStatus("set-status", `You have the newest version (${info.latest}).`);
-  } catch (err) { updateStatus("set-status", err.message, true); }
+    else if (info.latest) updateStatus("set-status", `You have the newest version (${info.latest}).`);
+    else updateStatus("set-status", `Update check finished (installed: ${info.current || "current"}).`);
+  } catch (err) {
+    updateStatus("set-status", err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 $("update-btn").addEventListener("click", () => {

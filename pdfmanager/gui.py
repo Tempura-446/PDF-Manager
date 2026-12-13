@@ -1021,6 +1021,7 @@ def run_desktop(port=0, open_paths=(), action=None, hidden=False, lan=False):
     handler = server.RequestHandlerClass
     api = DesktopApi(handler.results, handler.opened)
     _register_instance(server, "desktop")
+    _configure_webview2_memory_env()
     try:
         import webview
 
@@ -1175,6 +1176,8 @@ def _no_autofill(window):
                 settings = sender.CoreWebView2.Settings
                 settings.IsPasswordAutosaveEnabled = False
                 settings.IsGeneralAutofillEnabled = False
+                if getattr(window, "minimized", False):
+                    _set_webview2_memory_level(window, True)
         except Exception as exc:  # noqa: BLE001 - an older WebView2 lacks these settings
             _log(f"launch: couldn't turn off password saving and autofill: {exc!r}")
 
@@ -1192,6 +1195,64 @@ def _no_autofill(window):
         window.events.before_show += before_show
     except AttributeError as exc:  # pywebview before 5 has no before_show event
         _log(f"launch: no before_show event for autofill: {exc!r}")
+    for ev_name, low in (("minimized", True), ("restored", False)):
+        ev = getattr(window.events, ev_name, None)
+        if ev is not None:
+            try:
+                ev += (lambda *_a, _low=low: _set_webview2_memory_level(window, _low))
+            except Exception as exc:  # noqa: BLE001
+                _log(f"launch: couldn't bind WebView2 {ev_name} memory hook: {exc!r}")
+
+
+def _configure_webview2_memory_env() -> None:
+    """Bound WebView2 GPU tile and MSAA surface memory on Windows before webview init."""
+    if sys.platform != "win32":
+        return
+    existing = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+    parts = existing.split()
+    for flag in (
+        "--force-gpu-mem-available-mb=256",
+        "--gpu-rasterization-msaa-sample-count=0",
+    ):
+        key = flag.split("=", 1)[0]
+        if not any(tok == flag or tok.startswith(key + "=") for tok in parts):
+            parts.append(flag)
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(parts)
+
+
+def _set_webview2_memory_level(window: object, low: bool) -> None:
+    """Switch WebView2 CoreWebView2.MemoryUsageTargetLevel between Low and Normal."""
+    if sys.platform != "win32":
+        return
+    control = getattr(getattr(getattr(window, "native", None), "browser", None), "webview", None)
+    if control is None:
+        return
+
+    def _apply() -> None:
+        try:
+            core = getattr(control, "CoreWebView2", None)
+            if core is None or not hasattr(core, "MemoryUsageTargetLevel"):
+                return
+            enum_cls = type(core.MemoryUsageTargetLevel)
+            target_name = "Low" if low else "Normal"
+            if hasattr(enum_cls, target_name):
+                core.MemoryUsageTargetLevel = getattr(enum_cls, target_name)
+            elif isinstance(core.MemoryUsageTargetLevel, int):
+                core.MemoryUsageTargetLevel = 1 if low else 0
+            else:
+                from System import Enum
+                core.MemoryUsageTargetLevel = Enum.ToObject(enum_cls, 1 if low else 0)
+        except Exception as exc:  # noqa: BLE001 - older WebView2 runtime lacks MemoryUsageTargetLevel
+            _log(f"launch: couldn't set WebView2 MemoryUsageTargetLevel(low={low}): {exc!r}")
+
+    try:
+        if getattr(control, "InvokeRequired", False):
+            from System import Action
+            control.BeginInvoke(Action(_apply))
+            return
+    except Exception as exc:  # noqa: BLE001
+        _log(f"launch: WebView2 InvokeRequired check skipped: {exc!r}")
+    _apply()
 
 
 SAVE_TYPES = {".pdf": "PDF files (*.pdf)", ".zip": "ZIP archives (*.zip)", ".docx": "Word documents (*.docx)",

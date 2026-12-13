@@ -84,8 +84,15 @@ export class Overlay {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await other.render({ canvasContext: ctx, viewport: other.getViewport({ scale, rotation }), annotationMode: 0 }).promise;
-    if (this.drawing.get(view) !== ticket || !page.width) return;
+    try {
+      await other.render({ canvasContext: ctx, viewport: other.getViewport({ scale, rotation }), annotationMode: 0 }).promise;
+    } finally {
+      try { other.cleanup?.(); } catch (_) {}
+    }
+    if (this.drawing.get(view) !== ticket || !page.width) {
+      try { ctx.canvas.width = 0; ctx.canvas.height = 0; } catch (_) {}
+      return;
+    }
     const mine = page.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, page.width, page.height).data;
     const out = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const theirs = out.data;
@@ -107,6 +114,11 @@ export class Overlay {
   }
 
   clear(view, notes = true) {
-    view?.div?.querySelectorAll(notes ? ".rd-overlay, .rd-overlay-note" : ".rd-overlay").forEach((n) => n.remove());
+    view?.div?.querySelectorAll(notes ? ".rd-overlay, .rd-overlay-note" : ".rd-overlay").forEach((n) => {
+      if (n.tagName === "CANVAS") {
+        try { n.width = 0; n.height = 0; } catch (_) {}
+      }
+      n.remove();
+    });
   }
 }

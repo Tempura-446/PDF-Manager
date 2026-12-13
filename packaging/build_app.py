@@ -74,6 +74,8 @@ def main():
         "--collect-submodules", "pyhanko",
         "--collect-data", "pyhanko",
         "--collect-submodules", "pyhanko_certvalidator",
+        "--collect-data", "certifi",
+        "--collect-submodules", "truststore",
         # OCR's built-in engine: the models ship inside rapidocr as data files,
         # and onnxruntime keeps its shared libraries beside its Python files.
         "--collect-all", "rapidocr",

@@ -259,6 +259,9 @@ export const Signing = (Base) => class extends Base {
     x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m); x1 = Math.min(width - 1, x1 + m); y1 = Math.min(height - 1, y1 + m);
     out.width = Math.max(1, x1 - x0 + 1); out.height = Math.max(1, y1 - y0 + 1);
     out.getContext("2d").drawImage(canvas, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
-    return new Promise((resolve) => out.toBlob(resolve, "image/png"));
+    return new Promise((resolve) => out.toBlob((blob) => {
+      try { out.width = 0; out.height = 0; } catch (_) {}
+      resolve(blob);
+    }, "image/png"));
   }
 };

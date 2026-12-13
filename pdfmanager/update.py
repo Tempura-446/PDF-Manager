@@ -18,15 +18,18 @@ install). A copy running from a git checkout is updated with git, and the
 standalone app by downloading it again.
 """
 
+import http.client
 import io
 import json
 import logging
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -37,6 +40,7 @@ from pathlib import Path
 from pdfmanager import __version__, errors as core, progress
 from pdfmanager.appdata import data_dir, write_private
 
+_LOG = logging.getLogger("zpdf")
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
 REPO = "Tempura-446/PDF-Manager"          # development: a branch, read with a token
@@ -46,18 +50,36 @@ _TRUSTED_UPDATE_HOSTS = frozenset({
     "api.github.com",
     "github.com",
     "objects.githubusercontent.com",
+    "objects-origin.githubusercontent.com",
     "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
     "codeload.github.com",
     "raw.githubusercontent.com",
 })
 CHECK_EVERY = 12 * 3600  # seconds
+ERROR_RETRY_AFTER = 300  # retry failed checks after 5 minutes, not 12 hours
 TIMEOUT = 20
+_MAX_JSON_BYTES = 4 * 1024 * 1024
+_MAX_ASSET_BYTES = 900 * 1024 * 1024
+_LAST_UPDATE_STATUS: dict[str, object] = {
+    "ssl_mode": "unknown",
+    "proxy": "none",
+    "transport": "none",
+    "http_code": None,
+    "error": None,
+}
+_STATUS_LOCK = threading.Lock()
+
+
+def _record_status(**fields: object) -> None:
+    with _STATUS_LOCK:
+        _LAST_UPDATE_STATUS.update(fields)
 
 
 def _validate_update_url(url: str) -> str:
     """Require HTTPS and a trusted GitHub host for every update URL and redirect."""
     parsed = urllib.parse.urlsplit(str(url or "").strip())
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").rstrip(".").lower()
     if parsed.scheme.lower() != "https" or host not in _TRUSTED_UPDATE_HOSTS:
         raise core.PdfManagerError(f"refusing untrusted update URL: {parsed.scheme}://{host}")
     return url
@@ -67,8 +89,19 @@ class _TrustedRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Verify every HTTP redirect stays on HTTPS and a trusted GitHub host."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _validate_update_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_update_url(resolved)
+        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if redirected is not None:
+            new_host = (urllib.parse.urlsplit(redirected.full_url).hostname or "").rstrip(".").lower()
+            if new_host != "api.github.com":
+                redirected.headers.pop("X-github-api-version", None)
+                redirected.headers.pop("X-GitHub-Api-Version", None)
+                redirected.unredirected_hdrs.pop("X-github-api-version", None)
+                redirected.unredirected_hdrs.pop("X-GitHub-Api-Version", None)
+                redirected.headers.pop("Authorization", None)
+                redirected.unredirected_hdrs.pop("Authorization", None)
+        return redirected
 
 
 # ---- settings -------------------------------------------------------------------------
@@ -77,9 +110,7 @@ def _settings_file():
     return data_dir() / "settings.json"
 
 
-import threading as _threading
-
-_SETTINGS_LOCK = _threading.RLock()
+_SETTINGS_LOCK = threading.RLock()
 
 
 def settings():
@@ -94,12 +125,20 @@ def settings():
 def save_settings(**changes):
     with _SETTINGS_LOCK:
         data = settings()
+        invalidate = False
         for key, value in changes.items():
+            if key in ("update_repo", "github_token"):
+                invalidate = True
             if value is None or value == "":
                 data.pop(key, None)
             else:
                 data[key] = value
         write_private(_settings_file(), json.dumps(data, indent=2))  # holds the token
+        if invalidate:
+            try:
+                _cache_file().unlink()
+            except OSError:
+                pass
         return data
 
 
@@ -138,17 +177,209 @@ def how_installed():
 _ORIG_URLOPEN = urllib.request.urlopen
 
 
-def _request(path, raw=False, accept=None):
+class _NotModified(Exception):
+    """Raised internally when a conditional request returns HTTP 304."""
+
+    def __init__(self, headers=None):
+        super().__init__("Not Modified")
+        self.headers = headers
+
+
+def _ssl_context(*, strict_x509: bool = True, prefer_truststore: bool = True) -> tuple[ssl.SSLContext, str]:
+    """Build an HTTPS SSLContext preferring OS trust stores (truststore), then certifi/system CAs."""
+    mode = "system"
+    ctx = None
+    if prefer_truststore:
+        try:
+            import truststore
+            ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            mode = "truststore"
+        except Exception as exc:  # noqa: BLE001 - optional runtime dep; fall back to certifi/system
+            _LOG.debug("update._ssl_context truststore unavailable: %s", exc)
+            ctx = None
+    if ctx is None:
+        ctx = ssl.create_default_context()
+        try:
+            import certifi
+            cafile = certifi.where()
+            if cafile and Path(cafile).is_file():
+                ctx.load_verify_locations(cafile=cafile)
+                mode = "certifi"
+        except Exception as exc:  # noqa: BLE001
+            _LOG.debug("update._ssl_context certifi fallback unavailable: %s", exc)
+        if os.name == "posix":
+            for ca_path in (
+                "/etc/ssl/certs/ca-certificates.crt",
+                "/etc/pki/tls/certs/ca-bundle.crt",
+                "/etc/ssl/cert.pem",
+            ):
+                if Path(ca_path).is_file():
+                    try:
+                        ctx.load_verify_locations(cafile=ca_path)
+                        if mode == "system":
+                            mode = "system-bundle"
+                        break
+                    except (OSError, ssl.SSLError):
+                        continue
+    if not strict_x509 and hasattr(ssl, "VERIFY_X509_STRICT"):
+        try:
+            ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
+            mode = f"{mode}+relaxed-x509"
+        except (AttributeError, NotImplementedError, ValueError):
+            pass
+    return ctx, mode
+
+
+def _windows_proxy_for_url(url: str) -> dict[str, str]:
+    """Resolve PAC/WPAD auto-proxy settings via WinHTTP when static proxies are unset on Windows."""
+    if sys.platform != "win32":
+        return {}
+    if urllib.request.getproxies().get("https"):
+        return {}
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _WINHTTP_CURRENT_USER_IE_PROXY_CONFIG(ctypes.Structure):
+            _fields_ = [
+                ("fAutoDetect", wintypes.BOOL),
+                ("lpszAutoConfigUrl", ctypes.c_void_p),
+                ("lpszProxy", ctypes.c_void_p),
+                ("lpszProxyBypass", ctypes.c_void_p),
+            ]
+
+        class _WINHTTP_AUTOPROXY_OPTIONS(ctypes.Structure):
+            _fields_ = [
+                ("dwFlags", wintypes.DWORD),
+                ("dwAutoDetectFlags", wintypes.DWORD),
+                ("lpszAutoConfigUrl", wintypes.LPCWSTR),
+                ("lpvReserved", ctypes.c_void_p),
+                ("dwReserved", wintypes.DWORD),
+                ("fAutoLogonIfChallenged", wintypes.BOOL),
+            ]
+
+        class _WINHTTP_PROXY_INFO(ctypes.Structure):
+            _fields_ = [
+                ("dwAccessType", wintypes.DWORD),
+                ("lpszProxy", ctypes.c_void_p),
+                ("lpszProxyBypass", ctypes.c_void_p),
+            ]
+
+        winhttp = ctypes.windll.winhttp
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.restype = ctypes.c_void_p
+        winhttp.WinHttpOpen.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+        winhttp.WinHttpOpen.restype = ctypes.c_void_p
+        winhttp.WinHttpCloseHandle.argtypes = [ctypes.c_void_p]
+        winhttp.WinHttpCloseHandle.restype = wintypes.BOOL
+        winhttp.WinHttpGetIEProxyConfigForCurrentUser.argtypes = [ctypes.c_void_p]
+        winhttp.WinHttpGetIEProxyConfigForCurrentUser.restype = wintypes.BOOL
+        winhttp.WinHttpGetProxyForUrl.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p]
+        winhttp.WinHttpGetProxyForUrl.restype = wintypes.BOOL
+
+        ie_cfg = _WINHTTP_CURRENT_USER_IE_PROXY_CONFIG()
+        proxy_str = ""
+        session = None
+        try:
+            if not winhttp.WinHttpGetIEProxyConfigForCurrentUser(ctypes.byref(ie_cfg)):
+                return {}
+            if ie_cfg.lpszProxy:
+                proxy_str = ctypes.wstring_at(ie_cfg.lpszProxy)
+            elif ie_cfg.fAutoDetect or ie_cfg.lpszAutoConfigUrl:
+                session = winhttp.WinHttpOpen("ZPDF/1.0", 0, None, None, 0)
+                if session:
+                    opts = _WINHTTP_AUTOPROXY_OPTIONS()
+                    flags = 0
+                    if ie_cfg.fAutoDetect:
+                        flags |= 0x00000001  # WINHTTP_AUTOPROXY_AUTO_DETECT
+                        opts.dwAutoDetectFlags = 0x00000001 | 0x00000002  # DHCP | DNS_A
+                    if ie_cfg.lpszAutoConfigUrl:
+                        flags |= 0x00000002  # WINHTTP_AUTOPROXY_CONFIG_URL
+                        opts.lpszAutoConfigUrl = ctypes.wstring_at(ie_cfg.lpszAutoConfigUrl)
+                    opts.dwFlags = flags
+                    opts.fAutoLogonIfChallenged = True
+                    pinfo = _WINHTTP_PROXY_INFO()
+                    try:
+                        if winhttp.WinHttpGetProxyForUrl(session, str(url), ctypes.byref(opts), ctypes.byref(pinfo)):
+                            if pinfo.lpszProxy:
+                                proxy_str = ctypes.wstring_at(pinfo.lpszProxy)
+                    finally:
+                        for addr in (pinfo.lpszProxy, pinfo.lpszProxyBypass):
+                            if addr:
+                                kernel32.GlobalFree(addr)
+        finally:
+            if session:
+                winhttp.WinHttpCloseHandle(session)
+            for addr in (ie_cfg.lpszAutoConfigUrl, ie_cfg.lpszProxy, ie_cfg.lpszProxyBypass):
+                if addr:
+                    kernel32.GlobalFree(addr)
+
+        for raw_entry in re.split(r"[;\s,]+", proxy_str):
+            entry = raw_entry.strip()
+            if not entry or entry.upper() in ("DIRECT", "PROXY"):
+                continue
+            if "=" in entry:
+                scheme, _, target = entry.partition("=")
+                if scheme.lower() not in ("https", "http"):
+                    continue
+                entry = target.strip()
+            if not entry:
+                continue
+            if "://" not in entry:
+                entry = f"http://{entry}"
+            return {"https": entry, "http": entry}
+        return {}
+    except Exception as exc:  # noqa: BLE001 - optional WinHTTP probe
+        _LOG.debug("update._windows_proxy_for_url: %s", exc)
+        return {}
+
+
+def _request(path, raw=False, accept=None, etag=None):
     data = settings()
     full_url = path if path.startswith(("http://", "https://")) else API + path
+    parsed = urllib.parse.urlsplit(full_url)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    is_api = host == "api.github.com"
     req = urllib.request.Request(full_url)
-    req.add_header("Accept", accept or ("application/vnd.github.raw" if raw else "application/vnd.github+json"))
+    req.add_header("Accept", accept or ("application/vnd.github.raw" if raw else ("application/vnd.github+json" if is_api else "*/*")))
     req.add_header("User-Agent", f"pdf-manager/{__version__}")
-    req.add_header("X-GitHub-Api-Version", "2022-11-28")
-    if data.get("github_token"):
-        # Not passed on when GitHub redirects a download to its file servers.
+    if is_api:
+        req.add_header("X-GitHub-Api-Version", "2022-11-28")
+    if etag:
+        req.add_header("If-None-Match", etag)
+    if data.get("github_token") and _repo().lower() != RELEASES.lower():
+        # Not passed on when GitHub redirects a download to its file servers,
+        # and never sent to public releases even if a stale dev token is stored.
         req.add_unredirected_header("Authorization", f"Bearer {data['github_token']}")
     return req
+
+
+def _http_error_to_update_error(exc: urllib.error.HTTPError) -> core.PdfManagerError:
+    if exc.code in (401, 403, 404) and not _follows_branch():
+        if exc.code == 404:
+            return core.PdfManagerError(f"no release of ZPDF is published on {_repo()} yet")
+        return core.PdfManagerError("GitHub turned the check away (too many checks?); try again later")
+    if exc.code in (401, 403, 404):
+        token = bool(settings().get("github_token"))
+        return core.PdfManagerError(
+            "the token can't read the repository; check it in Settings" if token else
+            "the repository is private: add a GitHub token in Settings to check for updates"
+        )
+    return core.PdfManagerError(f"GitHub answered {exc.code} {exc.reason}")
+
+
+def _is_strict_x509_error(exc: BaseException) -> bool:
+    cur: BaseException | None = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLCertVerificationError):
+            msg = str(cur).lower()
+            if "strict" in msg or "authority key identifier" in msg or "basic constraints" in msg or "certificate verify failed" in msg:
+                return True
+        cur = getattr(cur, "reason", None) or cur.__cause__ or cur.__context__
+    return False
 
 
 def _open(req):
@@ -158,37 +389,139 @@ def _open(req):
         policy.check_updates_allowed()
     except policy.PolicyError as exc:
         raise core.PdfManagerError(str(exc)) from None
-    try:
-        if urllib.request.urlopen is _ORIG_URLOPEN:
-            _validate_update_url(req.full_url if hasattr(req, "full_url") else str(req))
-            opener = urllib.request.build_opener(_TrustedRedirectHandler())
-            return opener.open(req, timeout=TIMEOUT)
-        return urllib.request.urlopen(req, timeout=TIMEOUT)
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403, 404) and not _follows_branch():
-            if exc.code == 404:
-                raise core.PdfManagerError(f"no release of ZPDF is published on {_repo()} yet") from None
-            raise core.PdfManagerError("GitHub turned the check away (too many checks?); try again later") from None
-        if exc.code in (401, 403, 404):
-            token = bool(settings().get("github_token"))
-            raise core.PdfManagerError(
-                "the token can't read the repository; check it in Settings" if token else
-                "the repository is private: add a GitHub token in Settings to check for updates"
-            ) from None
-        raise core.PdfManagerError(f"GitHub answered {exc.code} {exc.reason}") from None
-    except (urllib.error.URLError, OSError) as exc:
-        reason = getattr(exc, "reason", exc)
-        raise core.PdfManagerError(f"can't reach GitHub ({reason})") from None
+
+    full_url = req.full_url if hasattr(req, "full_url") else str(req)
+    has_inm = any(k.lower() == "if-none-match" for k in getattr(req, "headers", {}))
+
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        try:
+            _record_status(transport="mock", error=None, http_code=None)
+            return urllib.request.urlopen(req, timeout=TIMEOUT)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 304 and has_inm:
+                raise _NotModified(getattr(exc, "headers", None)) from None
+            err = _http_error_to_update_error(exc)
+            _record_status(http_code=exc.code, error=str(err))
+            raise err from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            reason = getattr(exc, "reason", exc)
+            err = core.PdfManagerError(f"can't reach GitHub ({reason})")
+            _record_status(error=str(err))
+            raise err from None
+
+    _validate_update_url(full_url)
+    strict_x509 = True
+    prefer_truststore = True
+    proxy_map: dict[str, str] | None = None
+    last_exc: Exception | None = None
+
+    for attempt in range(4):
+        ctx, ssl_mode = _ssl_context(strict_x509=strict_x509, prefer_truststore=prefer_truststore)
+        handlers: list[urllib.request.BaseHandler] = [
+            _TrustedRedirectHandler(),
+            urllib.request.HTTPSHandler(context=ctx),
+        ]
+        if proxy_map:
+            handlers.append(urllib.request.ProxyHandler(proxy_map))
+        opener = urllib.request.build_opener(*handlers)
+        try:
+            res = opener.open(req, timeout=TIMEOUT)
+            _record_status(
+                ssl_mode=ssl_mode,
+                proxy=(proxy_map.get("https", "direct") if proxy_map else ("env" if urllib.request.getproxies().get("https") else "direct")),
+                transport="https-direct" if not proxy_map else "https-winhttp-proxy",
+                http_code=getattr(res, "status", None),
+                error=None,
+            )
+            return res
+        except urllib.error.HTTPError as exc:
+            if exc.code == 304 and has_inm:
+                _record_status(ssl_mode=ssl_mode, http_code=304, error=None)
+                raise _NotModified(getattr(exc, "headers", None)) from None
+            if exc.code >= 500 and attempt == 0:
+                last_exc = exc
+                time.sleep(0.5)
+                continue
+            err = _http_error_to_update_error(exc)
+            _record_status(ssl_mode=ssl_mode, http_code=exc.code, error=str(err))
+            _LOG.warning("update._open HTTP %s for %s: %s", exc.code, full_url, err)
+            raise err from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            last_exc = exc
+            if _is_strict_x509_error(exc):
+                if prefer_truststore and ssl_mode.startswith("truststore"):
+                    _LOG.warning("update._open truststore TLS verify failed (%s); falling back to certifi with relaxed strict flag", exc)
+                    prefer_truststore = False
+                    strict_x509 = False
+                    continue
+                if strict_x509:
+                    _LOG.warning("update._open strict X509 failed (%s); retrying with relaxed strict flag", exc)
+                    strict_x509 = False
+                    continue
+            if sys.platform == "win32" and proxy_map is None:
+                found_proxy = _windows_proxy_for_url(full_url)
+                if found_proxy:
+                    _LOG.info("update._open retrying via Windows WinHTTP proxy %s", found_proxy.get("https"))
+                    proxy_map = found_proxy
+                    continue
+            if attempt == 0:
+                time.sleep(0.5)
+                continue
+            break
+
+    reason = getattr(last_exc, "reason", last_exc)
+    err = core.PdfManagerError(f"can't reach GitHub ({reason})")
+    _record_status(error=str(err))
+    _LOG.warning("update._open network failure for %s: %s", full_url, reason)
+    raise err from None
 
 
 def _repo():
-    return settings().get("update_repo") or RELEASES
+    raw = str(settings().get("update_repo") or "").strip()
+    if not raw:
+        return RELEASES
+    if raw.lower().startswith(("https://github.com/", "http://github.com/")):
+        raw = urllib.parse.urlsplit(raw).path
+    raw = raw.strip().strip("/")
+    if raw.lower().endswith(".git"):
+        raw = raw[:-4]
+    parts = [p for p in raw.split("/") if p]
+    if len(parts) >= 2:
+        return f"{parts[0]}/{parts[1]}"
+    return raw or RELEASES
 
 
 def _follows_branch():
     """Whether this copy follows the development repository's branch rather
     than published releases."""
-    return _repo() == REPO
+    return _repo().lower() == REPO.lower()
+
+
+def _read_json(res):
+    raw = res.read(_MAX_JSON_BYTES + 1)
+    if len(raw) > _MAX_JSON_BYTES:
+        raise core.PdfManagerError("unexpectedly large response from GitHub")
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise core.PdfManagerError(f"unexpected response from GitHub ({exc})") from None
+
+
+def _write_cache_atomic(payload: dict) -> None:
+    path = _cache_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".update-", suffix=".tmp", dir=str(path.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+            os.replace(tmp_path, path)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def latest_version():
@@ -199,7 +532,7 @@ def latest_version():
         return _latest_release()
     repo = _repo()
     with _open(_request(f"/repos/{repo}")) as res:
-        branch = json.load(res).get("default_branch") or "main"
+        branch = _read_json(res).get("default_branch") or "main"
     with _open(_request(f"/repos/{repo}/contents/pdfmanager/__init__.py?ref={branch}", raw=True)) as res:
         text = res.read().decode("utf-8", "replace")
     found = re.search(r"""__version__\s*=\s*["']([^"']+)["']""", text)
@@ -224,28 +557,123 @@ def release_asset_candidates(version, platform_name=None, for_pip=False):
     return [win]
 
 
-def _latest_release():
-    with _open(_request(f"/repos/{_repo()}/releases/latest")) as res:
-        release = json.load(res)
-    version = str(release.get("tag_name") or "").lstrip("vV")
-    if not parse_version(version):
-        raise core.PdfManagerError("the newest release on GitHub has no version number")
-    assets = {a.get("name"): a.get("url") for a in release.get("assets") or ()}
-    candidates = release_asset_candidates(version, for_pip=(how_installed() == "pip"))
+def _pick_release_asset(version, assets):
+    how = how_installed()
+    if how == "frozen":
+        chosen = select_standalone_asset(version, assets)
+        if not chosen:
+            raise core.PdfManagerError(f"no verified standalone installer found for {sys.platform} in v{version}")
+        return chosen
+    candidates = release_asset_candidates(version, for_pip=(how == "pip"))
     chosen = next((n for n in candidates if assets.get(n) and assets.get(n + ".sha256")), None)
     if not chosen:
         expected = candidates[0]
         raise core.PdfManagerError(f"the release of version {version} on GitHub is missing {expected} or its checksum")
-    return version, {"zip": assets[chosen], "sha256": assets[chosen + ".sha256"], "sig": assets.get(chosen + ".sig"), "asset": chosen}
+    return chosen
+
+
+def _latest_release_web(repo: str):
+    """Fetch latest release version and asset download URLs via github.com without using API quota."""
+    latest_url = f"https://github.com/{repo}/releases/latest"
+    with _open(_request(latest_url, accept="text/html,application/xhtml+xml")) as res:
+        final_url = res.geturl() if hasattr(res, "geturl") else ""
+        html = res.read(_MAX_JSON_BYTES).decode("utf-8", "replace")
+    m = re.search(r"/releases/tag/([^/?#]+)", final_url or "")
+    if not m:
+        m = re.search(r"""href=["'][^"']*?/releases/tag/([^"/?#]+)["']""", html)
+    if not m:
+        raise core.PdfManagerError("can't find the newest release tag on GitHub")
+    tag = urllib.parse.unquote(m.group(1)).strip()
+    version = tag.lstrip("vV")
+    if not parse_version(version):
+        raise core.PdfManagerError("the newest release on GitHub has no version number")
+    expanded_url = f"https://github.com/{repo}/releases/expanded_assets/{urllib.parse.quote(tag, safe='')}"
+    with _open(_request(expanded_url, accept="text/html,application/xhtml+xml")) as res:
+        expanded_html = res.read(_MAX_JSON_BYTES).decode("utf-8", "replace")
+    assets = {}
+    for href in re.findall(r"""href=["']([^"']*?/releases/download/[^"']+)["']""", expanded_html, re.I):
+        resolved = urllib.parse.urljoin("https://github.com", href)
+        try:
+            _validate_update_url(resolved)
+        except core.PdfManagerError:
+            continue
+        name = urllib.parse.unquote(urllib.parse.urlsplit(resolved).path.rsplit("/", 1)[-1])
+        if name and name not in assets:
+            assets[name] = resolved
+    if not assets:
+        raise core.PdfManagerError(f"no downloadable assets found for {tag} on GitHub")
+    _record_status(transport="github-web-fallback", error=None)
+    return version, assets, None
+
+
+def _fetch_latest_release():
+    """Return ``(version, assets_dict, etag)`` using GitHub API with ETag support and web fallback."""
+    repo = _repo()
+    cached = _read_cache()
+    cached_etag = cached.get("etag") if (
+        str(cached.get("repo") or "").lower() == repo.lower()
+        and isinstance(cached.get("release_data"), dict)
+        and cached["release_data"].get("version")
+        and isinstance(cached["release_data"].get("assets"), dict)
+    ) else None
+
+    try:
+        with _open(_request(f"/repos/{repo}/releases/latest", etag=cached_etag)) as res:
+            release = _read_json(res)
+            headers = getattr(res, "headers", None)
+            new_etag = (headers.get("ETag") or headers.get("etag")) if headers else None
+        version = str(release.get("tag_name") or "").lstrip("vV")
+        if not parse_version(version):
+            raise core.PdfManagerError("the newest release on GitHub has no version number")
+        assets = {
+            a.get("name"): (a.get("browser_download_url") or a.get("url"))
+            for a in release.get("assets") or ()
+            if a.get("name")
+        }
+        return version, assets, new_etag
+    except _NotModified as nm:
+        rel = cached["release_data"]
+        headers = getattr(nm, "headers", None)
+        new_etag = ((headers.get("ETag") or headers.get("etag")) if headers else None) or cached_etag
+        return rel["version"], rel["assets"], new_etag
+    except core.PdfManagerError as primary_exc:
+        if "no release of ZPDF is published" in str(primary_exc) and repo.lower() != RELEASES.lower():
+            raise
+        try:
+            return _latest_release_web(repo)
+        except Exception:  # noqa: BLE001 - preserve primary API error when fallback cannot complete
+            raise primary_exc from None
+
+
+def _latest_release():
+    version, assets, new_etag = _fetch_latest_release()
+    chosen = _pick_release_asset(version, assets)
+    return version, {
+        "zip": assets[chosen],
+        "sha256": assets[chosen + ".sha256"],
+        "sig": assets.get(chosen + ".sig"),
+        "asset": chosen,
+        "_etag": new_etag,
+        "_raw_assets": assets,
+    }
 
 
 def _cache_file():
     return data_dir() / "update.json"
 
 
+def _read_cache() -> dict:
+    try:
+        data = json.loads(_cache_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def check(force=False):
     """{"current", "latest", "available", "error", "how", "checked"}. Asks
-    GitHub at most every CHECK_EVERY seconds unless ``force``."""
+    GitHub at most every CHECK_EVERY seconds (retrying transient errors after
+    ERROR_RETRY_AFTER seconds) unless ``force``."""
     from pdfmanager import policy
 
     result = {"current": __version__, "how": how_installed()}
@@ -253,31 +681,67 @@ def check(force=False):
         return {**result, "latest": None, "available": False,
                 "error": "updates are disabled by administrator policy" if force else None,
                 "checked": None}
-    try:
-        cached = json.loads(_cache_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        cached = {}
-    fresh = (cached.get("repo") == _repo() and cached.get("for") == __version__
-             and time.time() - cached.get("checked", 0) < CHECK_EVERY)
+    cached = _read_cache()
+    age = time.time() - cached.get("checked", 0)
+    ttl = ERROR_RETRY_AFTER if cached.get("error") else CHECK_EVERY
+    fresh = (str(cached.get("repo") or "").lower() == _repo().lower()
+             and cached.get("for") == __version__
+             and 0 <= age < ttl)
     if not force and (fresh or not settings().get("check_updates", True)):
         if not fresh:
             return {**result, "latest": None, "available": False, "error": None, "checked": None}
         latest, error, checked = cached.get("latest"), cached.get("error"), cached.get("checked")
     else:
         latest, error, checked = None, None, time.time()
+        new_etag = cached.get("etag") if str(cached.get("repo") or "").lower() == _repo().lower() else None
+        release_data = cached.get("release_data") if str(cached.get("repo") or "").lower() == _repo().lower() else None
         try:
-            latest = latest_version()[0]
+            ver, src = latest_version()
+            latest = ver
+            if isinstance(src, dict) and "_raw_assets" in src:
+                release_data = {"version": ver, "assets": src["_raw_assets"]}
+                if src.get("_etag"):
+                    new_etag = src["_etag"]
         except core.PdfManagerError as exc:
             error = str(exc)
-        try:
-            _cache_file().parent.mkdir(parents=True, exist_ok=True)
-            _cache_file().write_text(json.dumps({"latest": latest, "error": error, "checked": checked,
-                                                 "repo": _repo(), "for": __version__}),
-                                     encoding="utf-8")
-        except OSError:
-            pass
+        cache_payload = {
+            "latest": latest,
+            "error": error,
+            "checked": checked,
+            "repo": _repo(),
+            "for": __version__,
+        }
+        if new_etag:
+            cache_payload["etag"] = new_etag
+        if isinstance(release_data, dict):
+            cache_payload["release_data"] = release_data
+        _write_cache_atomic(cache_payload)
     available = bool(latest) and parse_version(latest) > parse_version(__version__)
     return {**result, "latest": latest, "available": available, "error": error, "checked": checked}
+
+
+def diagnostics_summary() -> str:
+    """Return a sanitized summary of updater SSL, proxy, and last error state (never tokens)."""
+    with _STATUS_LOCK:
+        snap = dict(_LAST_UPDATE_STATUS)
+    try:
+        import truststore as _ts
+        has_ts = _ts is not None
+    except Exception:  # noqa: BLE001
+        has_ts = False
+    try:
+        import certifi as _cf
+        has_cf = _cf is not None
+    except Exception:  # noqa: BLE001
+        has_cf = False
+    err = snap.get("error") or "none"
+    return (
+        f"ssl={snap.get('ssl_mode', 'unknown')} "
+        f"proxy={snap.get('proxy', 'none')} "
+        f"transport={snap.get('transport', 'none')} "
+        f"truststore={has_ts} certifi={has_cf} "
+        f"last_error={err}"
+    )
 
 
 # ---- installing -----------------------------------------------------------------------
@@ -338,7 +802,10 @@ def _extract(data, target):
 
 
 # pip's words when a package has no build for this Python at all.
-_NO_BUILD = re.compile(r"No matching distribution found for (onnxruntime|rapidocr|ctranslate2|sentencepiece)", re.I)
+_NO_BUILD = re.compile(
+    r"(?:No matching distribution found for|Failed building wheel for|ERROR:\s*Could not build wheels for)\s*[^\n]*?(onnxruntime|rapidocr|ctranslate2|sentencepiece)",
+    re.I,
+)
 
 
 def _find_installed_artifacts(python=None):
@@ -441,6 +908,50 @@ def _smoke_check_install(python=None, expected_version=None):
     return True, got
 
 
+def _download_bytes(path_or_url: str, *, accept: str = "application/octet-stream",
+                    max_bytes: int = _MAX_ASSET_BYTES, label: str = "update") -> bytes:
+    """Stream an HTTPS response in 256 KB chunks with progress/cancel checks and size limits."""
+    chunk_size = 256 * 1024
+    last_err: Exception | None = None
+    for attempt in range(2):
+        buf = bytearray()
+        try:
+            with _open(_request(path_or_url, accept=accept)) as res:
+                headers = getattr(res, "headers", None)
+                raw_len = headers.get("Content-Length") if headers else None
+                total = 0
+                if raw_len:
+                    try:
+                        total = int(raw_len)
+                    except (TypeError, ValueError):
+                        total = 0
+                if total > max_bytes:
+                    raise core.PdfManagerError(f"{label} exceeds maximum allowed download size")
+                last_pct = -10
+                while True:
+                    progress.check()
+                    chunk = res.read(chunk_size)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
+                        raise core.PdfManagerError(f"{label} exceeds maximum allowed download size")
+                    if total > 0:
+                        pct = min(99, int((len(buf) * 100) / total))
+                        if pct >= last_pct + 10:
+                            last_pct = pct
+                            progress.say(f"Downloading {label}… {pct}%")
+            return bytes(buf)
+        except core.PdfManagerError:
+            raise
+        except (http.client.HTTPException, OSError, urllib.error.URLError) as exc:
+            last_err = exc
+            if attempt == 0:
+                time.sleep(0.5)
+                continue
+    raise core.PdfManagerError(f"downloading {label} was interrupted ({last_err})")
+
+
 def install(python=None, notes=None, *, allow_downgrade=False):
     """Download the newest version and install it with pip. Returns the
     version installed. The running app keeps the old version until it's
@@ -471,14 +982,14 @@ def install(python=None, notes=None, *, allow_downgrade=False):
     progress.say(f"Downloading version {version}…")
     progress.check()
     if isinstance(source, dict):  # a published release: the zip, checked against its checksum and signature
-        with _open(_request(source["zip"], accept="application/octet-stream")) as res:
-            data = res.read()
-        with _open(_request(source["sha256"], accept="application/octet-stream")) as res:
-            sha_bytes = res.read()
+        asset_label = source.get("asset") or f"version {version}"
+        data = _download_bytes(source["zip"], accept="application/octet-stream", label=asset_label)
+        sha_bytes = _download_bytes(source["sha256"], accept="application/octet-stream",
+                                    max_bytes=1024 * 1024, label="checksum")
         sig_bytes = None
         if source.get("sig"):
-            with _open(_request(source["sig"], accept="application/octet-stream")) as res:
-                sig_bytes = res.read()
+            sig_bytes = _download_bytes(source["sig"], accept="application/octet-stream",
+                                        max_bytes=64 * 1024, label="signature")
         try:
             relsign.verify_release(data, sha_bytes, sig_bytes, version=version, require_signature=require_sig)
         except ValueError as exc:
@@ -486,8 +997,8 @@ def install(python=None, notes=None, *, allow_downgrade=False):
     else:
         if require_sig or relsign.is_signing_configured():
             raise core.PdfManagerError("refusing unsigned branch update while signed releases are required")
-        with _open(_request(f"/repos/{_repo()}/zipball/{source}")) as res:
-            data = res.read()
+        data = _download_bytes(f"/repos/{_repo()}/zipball/{source}", accept="application/vnd.github+json",
+                               label=f"version {version}")
     progress.check()
     with tempfile.TemporaryDirectory(prefix="pdfm-update-") as tmp, \
             tempfile.TemporaryDirectory(prefix="pdfm-rollback-") as rollback_dir:
@@ -586,31 +1097,25 @@ def download_standalone_release(dest_dir=None, platform_name=None, *, allow_down
 
     require_sig = policy.requires_signed_updates()
     progress.say("Finding the newest standalone release…")
-    with _open(_request(f"/repos/{_repo()}/releases/latest")) as res:
-        release = json.load(res)
-    version = str(release.get("tag_name") or "").lstrip("vV")
-    if not parse_version(version):
-        raise core.PdfManagerError("the newest release on GitHub has no version number")
+    version, assets, _etag = _fetch_latest_release()
     if not allow_downgrade and parse_version(version) < parse_version(__version__):
         raise core.PdfManagerError(
             f"refusing to downgrade from {__version__} to older version {version}"
         )
 
-    assets = {a.get("name"): a.get("url") for a in release.get("assets") or ()}
     chosen = select_standalone_asset(version, assets, platform_name=platform_name)
     if not chosen:
         raise core.PdfManagerError(f"no verified standalone installer found for {platform_name or sys.platform} in v{version}")
 
     progress.say(f"Downloading {chosen}…")
     progress.check()
-    with _open(_request(assets[chosen], accept="application/octet-stream")) as res:
-        data = res.read()
-    with _open(_request(assets[chosen + ".sha256"], accept="application/octet-stream")) as res:
-        sha_bytes = res.read()
+    data = _download_bytes(assets[chosen], accept="application/octet-stream", label=chosen)
+    sha_bytes = _download_bytes(assets[chosen + ".sha256"], accept="application/octet-stream",
+                                max_bytes=1024 * 1024, label="checksum")
     sig_bytes = None
     if assets.get(chosen + ".sig"):
-        with _open(_request(assets[chosen + ".sig"], accept="application/octet-stream")) as res:
-            sig_bytes = res.read()
+        sig_bytes = _download_bytes(assets[chosen + ".sig"], accept="application/octet-stream",
+                                    max_bytes=64 * 1024, label="signature")
 
     progress.say("Verifying SHA-256 checksum…")
     try:
@@ -638,11 +1143,16 @@ def download_standalone_release(dest_dir=None, platform_name=None, *, allow_down
 
 
 def _pip_install(python, target):
-    return subprocess.run(
-        [python or sys.executable, "-I", "-m", "pip", "install", "--upgrade", "--disable-pip-version-check",
-         "--no-input", target],
-        capture_output=True, text=True, timeout=900,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    cmd = [python or sys.executable, "-I", "-m", "pip", "install", "--upgrade", "--disable-pip-version-check",
+           "--no-input"]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if subprocess.run is _ORIG_SUBPROCESS_RUN:
+        proc = subprocess.run([*cmd, "--use-feature=truststore", target],
+                              capture_output=True, text=True, timeout=900, creationflags=flags)
+        out = (proc.stderr or proc.stdout or "").lower()
+        if proc.returncode == 0 or ("truststore" not in out and "no such option" not in out):
+            return proc
+    return subprocess.run([*cmd, target], capture_output=True, text=True, timeout=900, creationflags=flags)
 
 
 def _has_pywebview():

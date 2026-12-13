@@ -427,9 +427,10 @@ export const TextEditing = (Base) => class extends Base {
    *  in the box ``r`` (same letters, same shapes). */
   /** Whether a space typed in this look draws nothing. */
   #spaceIsBlank(look) {
+    let canvas = null;
     try {
       const size = Math.max(12, Math.min(48, Math.round(look.size)));
-      const canvas = document.createElement("canvas");
+      canvas = document.createElement("canvas");
       canvas.width = size * 3; canvas.height = size * 2;
       const c = canvas.getContext("2d", { willReadFrequently: true });
       c.fillStyle = "#fff";
@@ -442,6 +443,8 @@ export const TextEditing = (Base) => class extends Base {
       return true;
     } catch (e) {
       return true;  // can't be checked: as before
+    } finally {
+      if (canvas) { try { canvas.width = 0; canvas.height = 0; } catch (_) {} }
     }
   }
 
@@ -456,13 +459,18 @@ export const TextEditing = (Base) => class extends Base {
       const page = canvas.getContext("2d").getImageData(x0, y0, w, h).data;
       const off = document.createElement("canvas");
       off.width = w; off.height = h;
-      const c = off.getContext("2d", { willReadFrequently: true });
-      const spacing = this.#fitSpacing(text, look, r.width);
-      c.font = `${look.style || ""} ${look.weight || ""} ${look.size * k}px ${look.family}`;
-      if ("letterSpacing" in c) c.letterSpacing = `${(spacing.letter || 0) * k}px`;
-      if ("wordSpacing" in c) c.wordSpacing = `${(spacing.word || 0) * k}px`;
-      c.fillText(text, (look.left - cr.left) * k - x0, (look.baseline - cr.top) * k - y0);
-      const ours = c.getImageData(0, 0, w, h).data;
+      let ours;
+      try {
+        const c = off.getContext("2d", { willReadFrequently: true });
+        const spacing = this.#fitSpacing(text, look, r.width);
+        c.font = `${look.style || ""} ${look.weight || ""} ${look.size * k}px ${look.family}`;
+        if ("letterSpacing" in c) c.letterSpacing = `${(spacing.letter || 0) * k}px`;
+        if ("wordSpacing" in c) c.wordSpacing = `${(spacing.word || 0) * k}px`;
+        c.fillText(text, (look.left - cr.left) * k - x0, (look.baseline - cr.top) * k - y0);
+        ours = c.getImageData(0, 0, w, h).data;
+      } finally {
+        try { off.width = 0; off.height = 0; } catch (_) {}
+      }
       const lum = (d, i) => d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
       let bg = 0;
       for (let x = 0; x < w; x++) bg += lum(page, x * 4) + lum(page, ((h - 1) * w + x) * 4);

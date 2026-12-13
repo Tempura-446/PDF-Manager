@@ -275,8 +275,13 @@ export const Layering = (Base) => class extends Base {
     let traces = l.traces.get(n);
     if (!traces) {
       try {
-        const ops = await (await doc.getPage(n)).getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE });
-        traces = [markedContent(ops, pdfjs.OPS, true), markedContent(ops, pdfjs.OPS, false)];
+        const page = await doc.getPage(n);
+        try {
+          const ops = await page.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE });
+          traces = [markedContent(ops, pdfjs.OPS, true), markedContent(ops, pdfjs.OPS, false)];
+        } finally {
+          try { page.cleanup?.(); } catch (_) {}
+        }
       } catch (e) { traces = [[], []]; }
       if (l !== this.layers) return;
       l.traces.set(n, traces);

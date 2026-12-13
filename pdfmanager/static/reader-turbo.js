@@ -231,6 +231,7 @@ export const ReaderTurbo = (Base) => class extends Base {
       onMouseMove,
       onMouseUp,
     };
+    this._trimAllReaderMemory?.(true);
     this.root.append(overlay);
     overlay.focus();
     this._renderTurboPage(startPage);
@@ -245,6 +246,15 @@ export const ReaderTurbo = (Base) => class extends Base {
     window.removeEventListener("resize", t.onResize);
     window.removeEventListener("mousemove", t.onMouseMove);
     window.removeEventListener("mouseup", t.onMouseUp);
+    if (t.img) {
+      t.img.removeAttribute?.("src");
+    }
+    if (t._evictedSrcUrls) {
+      for (const u of t._evictedSrcUrls) {
+        try { URL.revokeObjectURL(u); } catch (_) {}
+      }
+      t._evictedSrcUrls.clear();
+    }
     if (t.cache) {
       for (const entry of t.cache.values()) {
         try { URL.revokeObjectURL(entry.url); } catch (_) {}
@@ -252,6 +262,7 @@ export const ReaderTurbo = (Base) => class extends Base {
       t.cache.clear();
     }
     t.overlay?.remove();
+    if (this.doc && this.pdfViewer?.pdfDocument) this.pdfViewer.update?.();
     const syncPage = t.page;
     this._turbo = null;
     if (this.doc && syncPage && syncPage !== this.currentPage) {
@@ -340,12 +351,23 @@ export const ReaderTurbo = (Base) => class extends Base {
       t.cache.delete(key);
     }
     t.cache.set(key, entry);
-    while (t.cache.size > 24) {
+    t._evictedSrcUrls = t._evictedSrcUrls || new Set();
+    while (t.cache.size > 10) {
       const oldestKey = t.cache.keys().next().value;
       const oldest = t.cache.get(oldestKey);
       t.cache.delete(oldestKey);
-      if (oldest && t.img.src !== oldest.url) {
-        try { URL.revokeObjectURL(oldest.url); } catch (_) {}
+      if (oldest) {
+        if (t.img?.src === oldest.url) {
+          t._evictedSrcUrls.add(oldest.url);
+        } else {
+          try { URL.revokeObjectURL(oldest.url); } catch (_) {}
+        }
+      }
+    }
+    for (const u of t._evictedSrcUrls) {
+      if (t.img?.src !== u) {
+        try { URL.revokeObjectURL(u); } catch (_) {}
+        t._evictedSrcUrls.delete(u);
       }
     }
   }

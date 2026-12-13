@@ -40,6 +40,8 @@ _PREFETCH_PENDING: set[tuple[str, int, int, str, int]] = set()
 _PREFETCH_STARTED = False
 
 _VALID_ROTATIONS = {0, 90, 180, 270}
+_MAX_TURBO_DIM = 4096
+_MAX_TURBO_PIXELS = 12_000_000
 
 
 def _normalize_rotation(rotation: int) -> int:
@@ -300,12 +302,23 @@ def render_page_info(
         idx = min(req_page, total_pages) - 1
         page = doc[idx]
         try:
+            pw, ph = page.get_size()
+            if rot in (90, 270):
+                pw, ph = ph, pw
+            crop_w = pw * (norm_clip[2] - norm_clip[0]) if norm_clip is not None else pw
+            crop_h = ph * (norm_clip[3] - norm_clip[1]) if norm_clip is not None else ph
             scale = clamped_dpi / 72.0
-            render_kwargs = {"scale": scale, "rotation": rot}
+            rw = max(1.0, crop_w * scale)
+            rh = max(1.0, crop_h * scale)
+            dim_cap = min(
+                1.0,
+                _MAX_TURBO_DIM / max(rw, rh),
+                (_MAX_TURBO_PIXELS / (rw * rh)) ** 0.5,
+            )
+            if dim_cap < 1.0:
+                scale *= dim_cap
+            render_kwargs: dict[str, object] = {"scale": scale, "rotation": rot}
             if norm_clip is not None:
-                pw, ph = page.get_size()
-                if rot in (90, 270):
-                    pw, ph = ph, pw
                 cx0, cy0, cx1, cy1 = norm_clip
                 # pypdfium2 crop=(left, bottom, right, top) in PDF points removed from each edge
                 render_kwargs["crop"] = (cx0 * pw, (1.0 - cy1) * ph, (1.0 - cx1) * pw, cy0 * ph)

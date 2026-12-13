@@ -227,6 +227,7 @@ def diagnostics():
         f"Python {platform.python_version()} ({platform.architecture()[0]})",
         *_engines(),
         "Updates: " + ", ".join(f"{k}={v}" for k, v in settings.items() if k != "how"),
+        f"Update diagnostics: {update.diagnostics_summary()}",
         f"Data folder: {data_dir()}",
         "",
         f"Last {DIAGNOSTIC_LINES} lines of the log:",

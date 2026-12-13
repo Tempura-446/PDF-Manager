@@ -29,12 +29,38 @@ class UpdateCheckerTest {
     @Test
     fun trustedUpdateUrlAllowlist() {
         assertTrue(UpdateChecker.isTrustedUpdateUrl("https://github.com/Tempura-446/ZPDF-releases/releases/download/v3.0.0/ZPDF-3.0.0-android.apk"))
+        assertTrue(UpdateChecker.isTrustedUpdateUrl("https://github.com./Tempura-446/ZPDF-releases/releases/latest"))
         assertTrue(UpdateChecker.isTrustedUpdateUrl("https://api.github.com/repos/Tempura-446/ZPDF-releases/releases/latest"))
         assertTrue(UpdateChecker.isTrustedUpdateUrl("https://objects.githubusercontent.com/github-production-release-asset/123.apk"))
+        assertTrue(UpdateChecker.isTrustedUpdateUrl("https://objects-origin.githubusercontent.com/github-production-release-asset/123.apk"))
+        assertTrue(UpdateChecker.isTrustedUpdateUrl("https://github-releases.githubusercontent.com/123/ZPDF-3.1.2-android.apk"))
         assertFalse(UpdateChecker.isTrustedUpdateUrl("http://github.com/Tempura-446/ZPDF-releases/releases/latest"))
         assertFalse(UpdateChecker.isTrustedUpdateUrl("https://evil.example.com/ZPDF.apk"))
         assertFalse(UpdateChecker.isTrustedUpdateUrl("https://github.com.evil.org/ZPDF.apk"))
         assertFalse(UpdateChecker.isTrustedUpdateUrl(""))
+    }
+
+    @Test
+    fun parseReleasesHtmlExtractsApkChecksumAndSig() {
+        val html = """
+            <div>
+              <a href="https://evil.example.com/Tempura-446/ZPDF-releases/releases/download/v9.9.9/evil.apk">evil</a>
+              <a href="/Tempura-446/ZPDF-releases/releases/download/v9.9.9/ZPDF-9.9.9-android.apk">apk</a>
+              <a href="/Tempura-446/ZPDF-releases/releases/download/v9.9.9/ZPDF-9.9.9-android.apk.sha256">sha</a>
+              <a href="https://github.com/Tempura-446/ZPDF-releases/releases/download/v9.9.9/ZPDF-9.9.9-android.apk.sig">sig</a>
+            </div>
+        """.trimIndent()
+        val info = UpdateChecker.parseReleasesHtmlForLatest(
+            cur = "3.1.2",
+            tag = "v9.9.9",
+            expandedHtml = html,
+            releasePageUrl = "https://github.com/Tempura-446/ZPDF-releases/releases/tag/v9.9.9",
+        )!!
+        assertEquals("9.9.9", info.latestVersion)
+        assertTrue(info.isUpdateAvailable)
+        assertEquals("https://github.com/Tempura-446/ZPDF-releases/releases/download/v9.9.9/ZPDF-9.9.9-android.apk", info.apkDownloadUrl)
+        assertEquals("https://github.com/Tempura-446/ZPDF-releases/releases/download/v9.9.9/ZPDF-9.9.9-android.apk.sha256", info.apkSha256Url)
+        assertEquals("https://github.com/Tempura-446/ZPDF-releases/releases/download/v9.9.9/ZPDF-9.9.9-android.apk.sig", info.apkSigUrl)
     }
     @Test
     fun ed25519Rfc8032VectorsAndZpdfEnvelope() {
