@@ -263,6 +263,9 @@ export const CheckOcrMode = (Base) => class extends Base {
 
   _closeCheckOcrPop() {
     if (this._ocrPop) {
+      for (const c of this._ocrPop.querySelectorAll("canvas")) {
+        try { c.width = 0; c.height = 0; } catch (_) {}
+      }
       this._ocrPop.remove();
       this._ocrPop = null;
     }

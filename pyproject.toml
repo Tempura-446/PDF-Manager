@@ -22,6 +22,9 @@ dependencies = [
     "openpyxl>=3.1",  # writes the workbook
     # PDF ↔ DXF (dxf.py)
     "ezdxf>=1.3",  # reads and writes CAD DXF drawings
+    # TLS trust & CA fallback for updater / HTTPS fetches across Windows/macOS/Linux
+    "certifi>=2024.0",
+    "truststore>=0.9",
 ]
 
 [project.optional-dependencies]

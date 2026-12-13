@@ -3,7 +3,32 @@
 // form field wiring, signature checks and revision compare.
 // A part of Reader (see ReaderRender below).
 
-import { BASE, DOC_OPTIONS, destroyTask, openDocument } from "./pdfjs.js";
+import { BASE, DOC_OPTIONS, VIEWER_MEMORY_OPTIONS, destroyTask, openDocument, trimPdfViewerMemory } from "./pdfjs.js";
+
+const _activeReaders = new Set();
+let _visTrimBound = false;
+
+function _ensureVisibilityTrim() {
+  if (_visTrimBound || typeof document === "undefined") return;
+  _visTrimBound = true;
+  document.addEventListener("visibilitychange", () => {
+    const hidden = document.visibilityState === "hidden";
+    for (const ref of _activeReaders) {
+      const reader = ref.deref();
+      if (!reader) {
+        _activeReaders.delete(ref);
+        continue;
+      }
+      if (hidden) {
+        reader._trimAllReaderMemory?.(true);
+      } else if (reader.doc) {
+        const overlayActive = !!(reader._turbo?.active || reader._ebState?.active);
+        if (!overlayActive && reader.pdfViewer?.pdfDocument) reader.pdfViewer.update?.();
+        if (reader.splitViewer?.pdfDocument) reader.splitViewer.update?.();
+      }
+    }
+  });
+}
 import * as files from "./files.js";
 import { Overlay } from "./overlay.js";
 import { el, ICON, pdfjs, store, svg, viewer, loadPdfjs, ZOOM_PRESETS } from "./readerkit.js";
@@ -551,6 +576,7 @@ export const ReaderRender = (Base) => class extends Base {
     const setScripted = this.scripting.setDocument.bind(this.scripting);
     this.scripting.setDocument = (doc) => setScripted(doc ? this._formScriptsOnly(doc) : doc).catch(() => {});
     this.pdfViewer = new viewer.PDFViewer({
+      ...VIEWER_MEMORY_OPTIONS,
       container: this.container, viewer: this.viewerEl, eventBus,
       linkService: this.linkService, findController: this.findController, scriptingManager: this.scripting,
       annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
@@ -558,6 +584,25 @@ export const ReaderRender = (Base) => class extends Base {
       annotationEditorHighlightColors: HIGHLIGHT_COLORS,
       imageResourcesPath: BASE + "web/images/",
     });
+    _activeReaders.add(new WeakRef(this));
+    _ensureVisibilityTrim();
+    this._trimViewerMemory = (aggressive = false, keepAdjacent = !aggressive) => {
+      trimPdfViewerMemory(this.pdfViewer, this.doc, { aggressive, keepAdjacent });
+    };
+    this._trimAllReaderMemory = (aggressive = false) => {
+      if (this._trimTimer) { clearTimeout(this._trimTimer); this._trimTimer = null; }
+      trimPdfViewerMemory(this.pdfViewer, this.doc, { aggressive, keepAdjacent: !aggressive });
+      if (this.splitViewer) {
+        trimPdfViewerMemory(this.splitViewer, this.splitDoc, { aggressive, keepAdjacent: !aggressive });
+      }
+      if (aggressive) this._clearThumbCanvases?.();
+    };
+    if (this.pdfViewer.renderingQueue) {
+      this.pdfViewer.renderingQueue.onIdle = () => {
+        trimPdfViewerMemory(this.pdfViewer, this.doc, { aggressive: false, keepAdjacent: false });
+        try { this.pdfViewer.cleanup?.(); } catch (_) {}
+      };
+    }
     this.linkService.setViewer(this.pdfViewer);
     this.scripting.setViewer(this.pdfViewer);
     // The window (or the sidebar) changes size: a zoom that fits the page
@@ -664,6 +709,17 @@ export const ReaderRender = (Base) => class extends Base {
       if (this.formMode) this._drawFormOverlays();
       if (this.checkOcrMode) this._drawCheckOcrOverlays(pageNumber);
       if (this.overlay) this.overlay.draw(this.pdfViewer.getPageView(pageNumber - 1), pageNumber).catch(() => {});
+      if (this._trimTimer) clearTimeout(this._trimTimer);
+      this._trimTimer = setTimeout(() => {
+        this._trimTimer = null;
+        this._trimViewerMemory?.(false, true);
+      }, 1500);
+    });
+    eventBus.on("pagesdestroy", () => {
+      if (this._trimTimer) {
+        clearTimeout(this._trimTimer);
+        this._trimTimer = null;
+      }
     });
     eventBus.on("scalechanging", ({ scale, presetValue }) => {
       const value = presetValue || String(scale);
@@ -692,6 +748,10 @@ export const ReaderRender = (Base) => class extends Base {
   }
 
   async _closeDocument() {
+    if (this._trimTimer) {
+      clearTimeout(this._trimTimer);
+      this._trimTimer = null;
+    }
     this.gaveWay = null;  // (no bar comes back for a document that is going)
     this._putAwayMeasures();  // (its list of measurements goes with it)
     this._closeLayers();

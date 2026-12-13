@@ -16,7 +16,15 @@ export const DOC_OPTIONS = {
   cMapUrl: BASE + "cmaps/", cMapPacked: true,
   standardFontDataUrl: BASE + "standard_fonts/", wasmUrl: BASE + "wasm/", iccUrl: BASE + "iccs/",
   isEvalSupported: false,
-  enableHWA: true,
+  enableHWA: false,
+  maxImageSize: 4096 * 4096,
+  canvasMaxAreaInBytes: 32 * 1024 * 1024,
+};
+
+export const VIEWER_MEMORY_OPTIONS = {
+  maxCanvasPixels: 12 * 1024 * 1024,
+  enableDetailCanvas: false,
+  enableHWA: false,
 };
 
 let loading = null;
@@ -63,7 +71,64 @@ export function destroyTask(task, wait = 10000) {
 function freshWorker() {
   const options = library?.GlobalWorkerOptions;
   if (!options?.workerPort) return;  // (pdf.js starts a worker per document then: nothing shared to hold up)
-  try { options.workerPort = new Worker(BASE + "build/pdf.worker.min.mjs", { type: "module" }); } catch (e) { /* the old one stays */ }
+  const prev = options.workerPort;
+  try {
+    options.workerPort = new Worker(BASE + "build/pdf.worker.min.mjs", { type: "module" });
+    if (prev && prev !== options.workerPort) {
+      try { prev.terminate?.(); } catch (_) {}
+    }
+  } catch (e) { /* the old one stays */ }
+}
+
+export function zeroCanvas(canvas) {
+  if (!canvas) return;
+  try { canvas.width = 0; canvas.height = 0; } catch (_) {}
+}
+
+export function trimPdfViewerMemory(pdfViewer, doc, { aggressive = false, keepAdjacent = true } = {}) {
+  if (pdfViewer) {
+    const keepIds = new Set();
+    if (!aggressive) {
+      const visibleIds = pdfViewer._getVisiblePages?.()?.ids;
+      if (visibleIds && visibleIds.size) {
+        for (const id of visibleIds) {
+          keepIds.add(id);
+          if (keepAdjacent) {
+            keepIds.add(id - 1);
+            keepIds.add(id + 1);
+          }
+        }
+      } else if (pdfViewer.currentPageNumber) {
+        keepIds.add(pdfViewer.currentPageNumber);
+        if (keepAdjacent) {
+          keepIds.add(pdfViewer.currentPageNumber - 1);
+          keepIds.add(pdfViewer.currentPageNumber + 1);
+        }
+      }
+    }
+    const candidates = new Set();
+    const cached = pdfViewer.getCachedPageViews?.();
+    if (cached) {
+      for (const pv of cached) candidates.add(pv);
+    }
+    if (Array.isArray(pdfViewer._pages)) {
+      for (const pv of pdfViewer._pages) {
+        if (pv && (pv.renderingState !== 0 || pv.canvas)) candidates.add(pv);
+      }
+    }
+    for (const pv of candidates) {
+      if (!pv || keepIds.has(pv.id)) continue;
+      if (!aggressive && pv.renderingState === 1) continue;
+      const canvases = pv.div ? [...pv.div.querySelectorAll("canvas")] : (pv.canvas ? [pv.canvas] : []);
+      try { pv.reset?.(); } catch (_) {}
+      for (const c of canvases) {
+        if (!c.isConnected || aggressive) zeroCanvas(c);
+      }
+    }
+  }
+  if (doc) {
+    try { doc.cleanup?.(!aggressive)?.catch?.(() => {}); } catch (_) {}
+  }
 }
 
 /** pdfjs.getDocument(), once every document being freed is gone. */

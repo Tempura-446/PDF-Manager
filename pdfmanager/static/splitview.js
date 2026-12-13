@@ -5,7 +5,7 @@
 // and keyboard pane switching (Ctrl+\, F6 / Ctrl+Shift+\).
 // A part of Reader (see SplitView below).
 
-import { BASE, DOC_OPTIONS, destroyTask, openDocument } from "./pdfjs.js";
+import { BASE, DOC_OPTIONS, VIEWER_MEMORY_OPTIONS, destroyTask, openDocument, trimPdfViewerMemory } from "./pdfjs.js";
 import { el, loadPdfjs, pdfjs, store, svg, viewer } from "./readerkit.js";
 
 const MIN_RATIO = 0.2;
@@ -359,14 +359,15 @@ export const SplitView = (Base) => class extends Base {
     const task = this.splitTask;
     this.splitDoc = null;
     this.splitTask = null;
+    if (this._splitTrimTimer) { clearTimeout(this._splitTrimTimer); this._splitTrimTimer = null; }
     if (this.splitViewer) {
       try { this.splitViewer.setDocument(null); } catch (e) { /* already torn down */ }
     }
     if (this.splitLinkService) {
       try { this.splitLinkService.setDocument(null); } catch (e) { /* already torn down */ }
     }
-    if (doc) await destroyTask(doc.loadingTask || task, false);
-    else if (task) await destroyTask(task, false);
+    if (doc) await destroyTask(doc.loadingTask || task);
+    else if (task) await destroyTask(task);
   }
 
   _ensureSplitViewer() {
@@ -375,6 +376,7 @@ export const SplitView = (Base) => class extends Base {
     this.splitEventBus = new EventBus();
     this.splitLinkService = new PDFLinkService({ eventBus: this.splitEventBus });
     this.splitViewer = new PDFViewer({
+      ...VIEWER_MEMORY_OPTIONS,
       container: this.splitContainer,
       viewer: this.splitViewerEl,
       eventBus: this.splitEventBus,
@@ -384,12 +386,25 @@ export const SplitView = (Base) => class extends Base {
       imageResourcesPath: BASE + "web/images/",
       removePageBorders: false,
     });
+    if (this.splitViewer.renderingQueue) {
+      this.splitViewer.renderingQueue.onIdle = () => {
+        trimPdfViewerMemory(this.splitViewer, this.splitDoc, { aggressive: false, keepAdjacent: false });
+        try { this.splitViewer.cleanup?.(); } catch (_) {}
+      };
+    }
     this.splitLinkService.setViewer(this.splitViewer);
     this.splitEventBus.on("pagechanging", () => this._updateSplitPageStatus());
     this.splitEventBus.on("pagerendered", ({ pageNumber }) => {
       if (this.splitOpen && this._splitDiffOn && this._splitDiff) {
         this._drawSplitDiffBoxes("right", pageNumber);
       }
+      if (this._splitTrimTimer) clearTimeout(this._splitTrimTimer);
+      this._splitTrimTimer = setTimeout(() => {
+        this._splitTrimTimer = null;
+        if (this.splitOpen && this.splitViewer) {
+          trimPdfViewerMemory(this.splitViewer, this.splitDoc, { aggressive: false, keepAdjacent: true });
+        }
+      }, 1500);
     });
     this.splitEventBus.on("pagesinit", () => {
       if (this.pdfViewer?.currentScaleValue) {
@@ -694,7 +709,7 @@ export const SplitView = (Base) => class extends Base {
       const raw = await this._bytesForSplitTab(tab);
       if (!raw || !this.splitOpen || loadId !== this._splitLoadId) return;
 
-      const task = openDocument(pdfjs, {
+      const task = await openDocument({
         ...DOC_OPTIONS,
         data: new Uint8Array(raw),
         password: tab.password || undefined,
@@ -702,7 +717,7 @@ export const SplitView = (Base) => class extends Base {
       this.splitTask = task;
       const doc = await task.promise;
       if (!this.splitOpen || loadId !== this._splitLoadId) {
-        await destroyTask(task, false);
+        await destroyTask(task);
         return;
       }
       this.splitDoc = doc;

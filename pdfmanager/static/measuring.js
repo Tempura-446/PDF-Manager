@@ -600,7 +600,8 @@ export const Measuring = (Base) => class extends Base {
     };
     snapReady
       .then(() => { if (!snap) throw new Error("snapping unavailable"); return doc.getPage(n); })
-      .then((page) => page.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE }))
+      .then((page) => page.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })
+        .finally(() => { try { page.cleanup?.(); } catch (_) {} }))
       .then((ops) => snap.buildFromOperatorList(ops, pdfjs.OPS))
       .then((geometry) => done(geometry, null), (e) => done(null, e));
     return null;

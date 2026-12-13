@@ -412,6 +412,7 @@ export const ReaderEbook = (Base) => class extends Base {
     this._ebToggleAa(false);
     this._ebFootnotePop.hidden = true;
     this._ebSelPop.hidden = true;
+    this._trimAllReaderMemory?.(true);
     this.ebookStage.hidden = false;
     this.container.setAttribute("aria-hidden", "true");
     this.container.inert = true;
@@ -494,6 +495,7 @@ export const ReaderEbook = (Base) => class extends Base {
     this.ebookStage.hidden = true;
     this.container.removeAttribute("aria-hidden");
     this.container.inert = false;
+    if (this.doc && this.pdfViewer?.pdfDocument) this.pdfViewer.update?.();
     if (this.ebookModeBtn) this.ebookModeBtn.setAttribute("aria-pressed", "false");
     this._ebToggleAa(false);
     this._ebFootnotePop.hidden = true;

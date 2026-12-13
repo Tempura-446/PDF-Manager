@@ -4,6 +4,13 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.1.3
+
+WebView2/PDF.js GPU Memory Reduction & Resilient Update Fetching:
+
+- **WebView2 & Reader Memory Reduction**: Disabled PDF.js OOP-R HWA canvases (`enableHWA: false`) and detail canvases (`enableDetailCanvas: false`), bounded canvas/image pixel budgets (`maxImageSize`, `canvasMaxAreaInBytes`, `maxCanvasPixels`), wired `renderingQueue.onIdle` (`doc.cleanup()`), debounced `pagerendered`, and `visibilitychange` memory trimming in `pdfjs.js`, `reader-render.js`, and `splitview.js`, reduced `THUMBS_KEPT` (`150` -> `36`) and cleared closed sidebar thumbnails in `reader-nav.js`, fixed splitview `openDocument` / `destroyTask` resource leaks, capped `turborender` whole-sheet blueprints (`<= 4096px`, `<= 12 MP`) while preserving zoomed tile DPI, capped Turbo caches (`24` -> `10`) and revoked evicted active `blob:` URLs, zeroed temporary canvases / called `page.cleanup()` across overlay/editor modules, and added Windows WebView2 GPU flags and `MemoryUsageTargetLevel` hooks in `gui.py`.
+- **Resilient Cross-Platform & Android Update Fetching**: Added `certifi` and `truststore` dependencies and PyInstaller collection (`pyproject.toml`, `requirements.txt`, `packaging/build_app.py`), OS trust-store / CA bundle / relaxed strict-X509 TLS fallback and WinHTTP PAC/WPAD proxy resolution in `update.py`, zero-API-quota `github.com/releases` HTML fallback and ETag `304 Not Modified` reuse across Desktop (`update.py`) and Android (`UpdateChecker.kt`), `browser_download_url` asset preference, frozen OS-specific standalone asset selection, 5-minute failed-check TTL with clock-jump protection, 256 KB chunked downloads with retry, `--use-feature=truststore` pip fallback, Settings UI error/button hardening (`settings.js`), and scrubbed update diagnostics (`applog.py`).
+
 ## 3.1.2
 
 Security Hardening, Ed25519 Signed Releases, Architecture, Reliability & Engineering Governance:

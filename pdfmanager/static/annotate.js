@@ -777,7 +777,14 @@ export const Annotating = (Base) => class extends Base {
     const items = [];
     for (let n = 1; n <= doc.numPages; n++) {
       let annots = [];
-      try { annots = await (await doc.getPage(n)).getAnnotations({ intent: "display" }); } catch (e) { /* skip the page */ }
+      try {
+        const page = await doc.getPage(n);
+        try {
+          annots = await page.getAnnotations({ intent: "display" });
+        } finally {
+          try { page.cleanup?.(); } catch (_) {}
+        }
+      } catch (e) { /* skip the page */ }
       if (seq !== this.commentsSeq || doc !== this.doc) return;
       for (const a of annots) {
         if (!KIND_NAMES[a.subtype] || a.replyType === "Group") continue;

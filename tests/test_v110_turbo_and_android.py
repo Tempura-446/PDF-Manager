@@ -224,7 +224,9 @@ def test_v110_frontend_and_android_wiring():
     ):
         assert sym in reader_js, f"Missing {sym} in reader.js"
     assert "closeTurboMode" in render_js
-    assert "enableHWA: true" in pdfjs_js
+    assert "enableHWA: false" in pdfjs_js
+    assert "maxImageSize" in pdfjs_js
+    assert "VIEWER_MEMORY_OPTIONS" in pdfjs_js
 
     android_dir = ROOT / "mobile" / "android" / "app" / "src" / "main"
     zpdf_pkg = android_dir / "java" / "com" / "tempura446" / "zpdf"
