@@ -78,11 +78,13 @@ no_implicit_optional = true
 files = [
     "pdfmanager/errors.py",
     "pdfmanager/engines.py",
+    "pdfmanager/printing.py",
     "pdfmanager/relsign.py",
     "pdfmanager/policy.py",
     "pdfmanager/auditlog.py",
     "pdfmanager/lan_beacon.py",
     "pdfmanager/server/operations/dispatch.py",
+    "pdfmanager/server/print_routes.py",
     "pdfmanager/server/system_routes.py",
     "pdfmanager/cli/parser.py",
     "pdfmanager/cli/commands_extra.py",

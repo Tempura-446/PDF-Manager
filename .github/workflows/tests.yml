@@ -134,7 +134,7 @@ jobs:
       - name: Install Playwright Chromium
         run: python -m playwright install --with-deps chromium
       - name: Run v3.0.0 Browser E2E and Screen Reader AXTree Suites
-        run: python -m pytest tests/test_e2e_v300_browser.py tests/test_screen_reader_a11y.py -v
+        run: python -m pytest tests/test_e2e_v300_browser.py tests/test_print_e2e_browser.py tests/test_screen_reader_a11y.py -v
 
   perf-thresholds:
     name: Performance Regression Gate

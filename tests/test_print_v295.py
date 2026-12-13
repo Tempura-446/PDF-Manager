@@ -7,6 +7,7 @@ import pathlib
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 STATIC = REPO_ROOT / "pdfmanager" / "static"
+ANDROID_SRC = REPO_ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "tempura446" / "zpdf"
 
 
 def test_print_button_in_reader_toolbar_and_state_wired():
@@ -29,24 +30,32 @@ def test_print_engine_bugs_fixed():
     # 2. Re-entrancy guard & blob URL cleanup helper
     assert "if (this._printing)" in save_js
     assert "_cleanupPrintDom(" in save_js
-    # 3. Canvas clamping, OffscreenCanvas + JPEG fast path, GPU release, and page.cleanup()
-    assert "const MAX_DIM = 4096;" in save_js
-    assert "const MAX_PIXELS = 12_000_000;" in save_js
+    # 3. High-DPI canvas caps, OffscreenCanvas + lossless PNG at >= 300 DPI + JPEG fallback, GPU release, page.cleanup()
+    assert "const MAX_DIM = 10240;" in save_js
+    assert "const MAX_PIXELS = 50_000_000;" in save_js
     assert "new OffscreenCanvas(1, 1)" in save_js
-    assert 'type: "image/jpeg", quality: 0.92' in save_js
+    assert 'toBlob("image/png")' in save_js
+    assert 'toBlob("image/jpeg", 0.92)' in save_js
     assert "page.cleanup()" in save_js
-    # 4. Pipelined prefetch, overlapping decode, DocumentFragment batch append, cancellable progress
+    # 4. Pipelined prefetch, budgeted decode, DocumentFragment batch append, cancellable progress
     assert "let nextPagePromise = doc.getPage(pageNums[0]);" in save_js
     assert "document.createDocumentFragment()" in save_js
     assert "activeRenderTask?.cancel()" in save_js
     assert "rd-print-progress" in save_js
-    # 5. View rotation applied to print viewport & mixed orientation support
+    assert "DECODE_PIXEL_BUDGET" in save_js
+    # 5. View rotation applied to print viewport & named @page mixed-orientation support
     assert "this.pdfViewer?.pagesRotation" in save_js
-    assert "sawLandscape && sawPortrait" in save_js
-    # 6. Print options dialog with page range parser & remembered settings
+    assert "@page rd-print-portrait" in save_js
+    assert "@page rd-print-landscape" in save_js
+    # 6. Print options dialog with page range parser, high-DPI presets (up to 600), fit modes, margins & remembered settings
     assert "_parsePrintPages(" in save_js
     assert "Include annotations & filled form fields" in save_js
     assert 'store.set("pdfm-print-dpi"' in save_js
+    assert 'store.set("pdfm-print-scale"' in save_js
+    assert 'store.set("pdfm-print-margin"' in save_js
+    assert 'value: "450"' in save_js
+    assert 'value: "600"' in save_js
+    assert 'store.get("pdfm-print-dpi", 300)' in save_js
 
 
 def test_print_css_forces_clean_white_sheet():
@@ -54,4 +63,29 @@ def test_print_css_forces_clean_white_sheet():
     assert "background: #fff !important;" in css
     assert "color-scheme: light !important;" in css
     assert ".rd-print-form" in css
+    assert ".rd-print-row" in css
     assert ".rd-print-progress" in css
+    assert ".rd-print-shrink" in css
+    assert ".rd-print-actual" in css
+    assert "html.rd-printing" in css
+    assert "print-color-adjust: exact;" in css
+
+
+def test_android_print_adapter_uses_high_dpi_and_margins():
+    engine_kt = (ANDROID_SRC / "DocumentEngine.kt").read_text(encoding="utf-8")
+    adapter_kt = (ANDROID_SRC / "PdfPrintDocumentAdapter.kt").read_text(encoding="utf-8")
+    activity_kt = (ANDROID_SRC / "OfflinePdfActivity.kt").read_text(encoding="utf-8")
+
+    assert "RENDER_MODE_FOR_PRINT" in engine_kt
+    assert "renderPageForPrint(" in engine_kt
+    assert "copyPrintablePdfPagesTo(" in engine_kt
+
+    assert "FILTER_BITMAP_FLAG" in adapter_kt
+    assert "computePrintRenderWidthPx(" in adapter_kt
+    assert "computeFitToPageLayout(" in adapter_kt
+    assert "copyPrintablePdfPagesTo(" in adapter_kt
+    assert "minMargins" in adapter_kt
+    assert "renderPageForPrint(" in adapter_kt
+
+    assert "300, 300" in activity_kt
+

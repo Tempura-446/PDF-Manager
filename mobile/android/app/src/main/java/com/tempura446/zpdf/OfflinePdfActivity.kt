@@ -1305,7 +1305,10 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         }
         val safeTitle = doc.title.ifBlank { "ZPDF Document" }
         val adapter = PdfPrintDocumentAdapter(this, doc, docLock, safeTitle)
-        printManager.print("ZPDF: $safeTitle", adapter, PrintAttributes.Builder().build())
+        val defaultAttrs = PrintAttributes.Builder()
+            .setResolution(PrintAttributes.Resolution("zpdf-high", "High (300 DPI)", 300, 300))
+            .build()
+        printManager.print("ZPDF: $safeTitle", adapter, defaultAttrs)
     }
 
     private fun shareCurrentDocument() {

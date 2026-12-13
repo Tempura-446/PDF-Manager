@@ -129,5 +129,35 @@ class DocumentEngineAndToolsRoboTest {
         assertTrue(isAllPagesSelected(arrayOf(PageRange(0, 4)), 5))
         assertFalse(isAllPagesSelected(arrayOf(PageRange(1, 2)), 5))
         assertEquals(listOf(1, 2, 4), expandPageRanges(arrayOf(PageRange(1, 2), PageRange(4, 4)), 6))
+
+        assertEquals(300, computePrintTargetDpi(null, null))
+        assertEquals(300, computePrintTargetDpi(150, 150))
+        assertEquals(600, computePrintTargetDpi(600, 600))
+        assertEquals(600, computePrintTargetDpi(1200, 1200))
+
+        assertEquals(2550, computePrintRenderWidthPx(8500, 300))
+        assertEquals(5100, computePrintRenderWidthPx(8500, 600))
+        assertEquals(2400, computePrintRenderWidthPx(8500, 300, leftMarginMils = 250, rightMarginMils = 250))
+
+        val fit = computeFitToPageLayout(
+            pageWidthPt = 612,
+            pageHeightPt = 792,
+            leftMarginPt = 18f,
+            topMarginPt = 18f,
+            rightMarginPt = 18f,
+            bottomMarginPt = 18f,
+            bmpWidth = 1200,
+            bmpHeight = 1800,
+        )
+        assertEquals(576f, fit.contentWidthPt, 0.1f)
+        assertEquals(756f, fit.contentHeightPt, 0.1f)
+        val drawnW = 1200f * fit.scale
+        val drawnH = 1800f * fit.scale
+        assertTrue(drawnW <= fit.contentWidthPt + 0.1f)
+        assertTrue(drawnH <= fit.contentHeightPt + 0.1f)
+        assertTrue(fit.translateX >= 18f - 0.1f)
+        assertTrue(fit.translateY >= 18f - 0.1f)
+        assertEquals(18f + (576f - drawnW) / 2f, fit.translateX, 0.1f)
+        assertEquals(18f + (756f - drawnH) / 2f, fit.translateY, 0.1f)
     }
 }

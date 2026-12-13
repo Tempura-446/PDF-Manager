@@ -86,6 +86,7 @@ textedit = lazy_module("pdfmanager.textedit")
 viewports = lazy_module("pdfmanager.viewports")
 watchfolders = lazy_module("pdfmanager.watchfolders")
 from pdfmanager.server.form_routes import FormRoutesMixin
+from pdfmanager.server.print_routes import PrintRoutesMixin
 from pdfmanager.server.reader_routes import ReaderRoutesMixin
 from pdfmanager.server.scan_watch_routes import (
     ScanWatchRoutesMixin, _settings_for_page, _shell_menu_available,
@@ -130,7 +131,8 @@ def _load_gui_html():
 
 
 class Handler(
-    SystemRoutesMixin, ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRoutesMixin, HandlerBase,
+    SystemRoutesMixin, ReaderRoutesMixin, FormRoutesMixin, ToolRoutesMixin, ScanWatchRoutesMixin,
+    PrintRoutesMixin, HandlerBase,
 ):
     # pywebview's JavaScript bridge needs eval(); only allowed in the desktop window.
 
@@ -203,6 +205,7 @@ class Handler(
         "/api/audit": "_get_audit",
         "/api/policy": "_get_policy",
         "/api/debug/stacks": "_get_debug_stacks",
+        "/api/print/printers": "_get_print_printers",
     }
     _GET_PREFIX_ROUTES = (
         ("/api/file/", "_open_file"),
@@ -344,6 +347,7 @@ class Handler(
         "/api/recent/forget": "_post_recent_forget",
         "/api/recent/failed": "_post_recent_failed",
         "/api/recent/restore": "_post_recent_restore",
+        "/api/print/native": "_post_print_native",
     }
     _POST_NO_BODY = frozenset({"/api/translate/unload"})
     _POST_PREFIX_ROUTES = (

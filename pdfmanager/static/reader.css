@@ -367,7 +367,20 @@
 .rd:fullscreen .rd-sidebar { display: none; }
 
 /* Printing: only the rendered pages, always on a clean white sheet. */
-.rd-print-form { display: flex; flex-direction: column; gap: 10px; min-width: min(360px, 80vw); }
+.rd-print-form { display: flex; flex-direction: column; gap: 10px; min-width: min(400px, 84vw); }
+.rd-print-form .rd-field { margin: 0; }
+.rd-print-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.rd-print-row-3 { display: grid; grid-template-columns: 80px 1fr 1fr; gap: 10px; }
+.rd-print-badge {
+  font-size: var(--fs-xs); font-weight: 500; color: var(--muted);
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 5px 8px; margin-top: -4px;
+}
+.rd-print-badge.is-native {
+  color: var(--accent, #e11d48);
+  border-color: color-mix(in srgb, var(--accent, #e11d48) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent, #e11d48) 8%, var(--surface));
+}
 .rd-print-hint { font-size: var(--fs-sm); color: var(--muted); margin-top: -4px; }
 .rd-print-hint.err { color: var(--err, #dc2626); }
 .rd-print-progress {
@@ -385,18 +398,37 @@
 #rd-print { display: none; }
 @media print {
   body.rd-printing > *:not(#rd-print) { display: none !important; }
-  html:has(body.rd-printing), body.rd-printing {
-    margin: 0 !important; padding: 0 !important; height: auto !important; min-height: 0 !important;
-    overflow: visible !important; background: #fff !important; color-scheme: light !important;
+  html.rd-printing, html:has(body.rd-printing), body.rd-printing {
+    margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important;
+    min-height: 0 !important; overflow: visible !important;
+    background: #fff !important; color-scheme: light !important;
   }
-  body.rd-printing #rd-print { display: block; background: #fff !important; }
-  /* Each page exactly one sheet, the picture fitted inside it: at the full
-     width, a page as tall as the paper (or taller) spilled a sliver onto a
-     sheet of its own, a blank page after every page. Breaks go between
-     pages only, never after the last. */
-  #rd-print .rd-print-page { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; overflow: hidden; break-inside: avoid; background: #fff !important; }
+  body.rd-printing #rd-print { display: block; width: 100%; height: 100%; background: #fff !important; }
+  /* Each page occupies one full sheet; percentage sizing tracks per-page
+     @page orientation (including mixed portrait/landscape) without vw/vh
+     overflow or blank sheets. Breaks go between pages only, never after the last. */
+  #rd-print .rd-print-page {
+    width: 100%; height: 100%; box-sizing: border-box;
+    padding: var(--rd-print-margin, 0);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; break-inside: avoid; page-break-inside: avoid;
+    background: #fff !important;
+  }
   #rd-print .rd-print-page + .rd-print-page { break-before: page; page-break-before: always; }
-  #rd-print img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; filter: none !important; }
+  #rd-print img {
+    display: block; width: 100%; height: 100%; max-width: 100%; max-height: 100%;
+    object-fit: contain; filter: none !important;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  #rd-print.rd-print-shrink img {
+    width: var(--rd-print-w, auto); height: var(--rd-print-h, auto);
+    max-width: 100%; max-height: 100%; object-fit: contain;
+  }
+  #rd-print.rd-print-actual .rd-print-page { padding: 0; }
+  #rd-print.rd-print-actual img {
+    width: var(--rd-print-w, auto); height: var(--rd-print-h, auto);
+    max-width: none; max-height: none; flex: 0 0 auto; object-fit: fill;
+  }
   @page { margin: 0; }
 }
 
@@ -417,6 +449,7 @@
   .rd-toolbar .rd-btn { min-width: 32px; padding: 0 6px; }
   .rd-toolbar .rd-zoominput, .rd-toolbar .rd-zoommenu-btn, .rd-page span { display: none; }
   .rd-page input { width: 46px; }
+  .rd-print-row, .rd-print-row-3 { grid-template-columns: 1fr; }
 }
 
 /* ---- Annotation bar ---- */
