@@ -615,14 +615,29 @@ export const ReaderRender = (Base) => class extends Base {
     let refit = 0, lastW = 0, lastH = 0;
     new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      if (!width || !height) return;  // hidden (another page of the app is shown): nothing to fit to
+      if (!width || !height) {
+        // Hidden (another page of the app is shown or window minimized): reset
+        // cached dimensions so returning at the same size still recovers/renders.
+        lastW = 0;
+        lastH = 0;
+        return;
+      }
       if (Math.abs(width - lastW) < 4 && Math.abs(height - lastH) < 100) return;
       lastW = width;
       lastH = height;
       cancelAnimationFrame(refit);
       refit = requestAnimationFrame(() => {
-        const value = this.pdfViewer.currentScaleValue;
-        if (this.doc && ["auto", "page-width", "page-fit", "page-height"].includes(value)) this.pdfViewer.currentScaleValue = value;
+        if (!this.doc || !this.pdfViewer?.pdfDocument) return;
+        const overlayActive = !!(this._turbo?.active || this._ebState?.active);
+        const value = this._pendingScaleValue || this.pdfViewer.currentScaleValue;
+        this._pendingScaleValue = null;
+        if (["auto", "page-width", "page-fit", "page-height"].includes(value)) {
+          this.pdfViewer.currentScaleValue = value;
+        }
+        // Always update when visible: pdf.js's #setScaleUpdatePages skips
+        // update() when the computed scale matches the prior scale (e.g. after
+        // visibilitychange cleared canvases while another view was active).
+        if (!overlayActive) this.pdfViewer.update?.();
       });
     }).observe(this.main);
     eventBus.on("annotationeditoruimanager", ({ uiManager }) => { this.uiManager = uiManager; this._applyAnnotParams(); });
@@ -642,7 +657,17 @@ export const ReaderRender = (Base) => class extends Base {
 
     eventBus.on("pagesinit", () => {
       const saved = store.get("pdfm-pos:" + this._key(), null);
-      this.pdfViewer.currentScaleValue = saved?.scale || "auto";
+      const wantedScale = saved?.scale || "auto";
+      const isPreset = ["auto", "page-width", "page-fit", "page-height"].includes(wantedScale);
+      if (isPreset && (!this.container.clientWidth || !this.container.clientHeight)) {
+        // Container is currently hidden or not yet laid out; computing a fit
+        // scale against 0px produces a negative scale in pdf.js. Defer until
+        // ResizeObserver / show() sees real dimensions.
+        this._pendingScaleValue = wantedScale;
+      } else {
+        this._pendingScaleValue = null;
+        this.pdfViewer.currentScaleValue = wantedScale;
+      }
       if (saved?.page > 1 && saved.page <= this.doc.numPages) this.pdfViewer.currentPageNumber = saved.page;
       if (saved?.rotation) this.pdfViewer.pagesRotation = saved.rotation;
       if (this.doc.numPages >= 250 && this.activeTab?.fileId) {
@@ -748,6 +773,7 @@ export const ReaderRender = (Base) => class extends Base {
   }
 
   async _closeDocument() {
+    this._pendingScaleValue = null;
     if (this._trimTimer) {
       clearTimeout(this._trimTimer);
       this._trimTimer = null;
