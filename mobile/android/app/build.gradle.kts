@@ -75,7 +75,7 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
     // Primary Neural Document Scanner (100% on-device ML Kit — shadow/finger removal, auto-snap, PDF export)
-    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
 
     // 100% On-Device Offline OCR (ML Kit Text Recognition — instant searchable PDFs & copyable scan text)
     implementation("com.google.mlkit:text-recognition:16.0.1")
