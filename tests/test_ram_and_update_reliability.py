@@ -60,18 +60,23 @@ def test_pdfjs_and_viewer_memory_controls() -> None:
     annotate_js = (static / "annotate.js").read_text(encoding="utf-8")
 
     assert "enableHWA: false" in pdfjs_js
-    assert "maxImageSize: 4096 * 4096" in pdfjs_js
+    assert "maxImageSize: -1" in pdfjs_js
     assert "canvasMaxAreaInBytes: 32 * 1024 * 1024" in pdfjs_js
     assert "VIEWER_MEMORY_OPTIONS" in pdfjs_js
     assert "enableDetailCanvas: false" in pdfjs_js
     assert "prev.terminate" in pdfjs_js
     assert "export function trimPdfViewerMemory" in pdfjs_js
+    assert "if (!aggressive && keepIds.size === 0) return;" in pdfjs_js
 
     assert "...VIEWER_MEMORY_OPTIONS" in render_js
     assert "renderingQueue.onIdle" in render_js
     assert "visibilitychange" in render_js
     assert "overlayActive" in render_js
     assert "clearTimeout(this._trimTimer)" in render_js
+    assert "this._pendingScaleValue" in render_js
+    assert "lastW = 0;" in render_js
+    reader_js = (static / "reader.js").read_text(encoding="utf-8")
+    assert "this.pdfViewer.update?.()" in reader_js
 
     assert "...VIEWER_MEMORY_OPTIONS" in split_js
     assert "splitViewer.renderingQueue.onIdle" in split_js

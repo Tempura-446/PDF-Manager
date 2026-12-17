@@ -4,6 +4,13 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.1.5
+
+Blank-Page Rendering Hotfix:
+
+- **High-DPI Scan / Photo Rendering**: Set `maxImageSize: -1` in `pdfjs.js` so PDF.js never drops oversized embedded images (such as 600 DPI scanned pages or high-resolution phone photos) as blank pages, while keeping `canvasMaxAreaInBytes: 32 * 1024 * 1024` to safely downscale them via `ImageResizer` without excessive RAM usage.
+- **Hidden/Minimized Reader Recovery**: Reset `ResizeObserver` cached dimensions when the reader is hidden, defer preset fit-scale calculations if `pagesinit` runs against a `0px` container, always trigger `pdfViewer.update()` on visibility/resize recovery and `reader.show()`, and guard `trimPdfViewerMemory()` against clearing pages when visible/current page IDs cannot be determined.
+
 ## 3.1.4
 
 Native Vector & C++ PDFium Print Engine, High-DPI Lossless Browser Printing & Fit-to-Page Fixes:

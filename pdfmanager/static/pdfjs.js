@@ -17,7 +17,10 @@ export const DOC_OPTIONS = {
   standardFontDataUrl: BASE + "standard_fonts/", wasmUrl: BASE + "wasm/", iccUrl: BASE + "iccs/",
   isEvalSupported: false,
   enableHWA: false,
-  maxImageSize: 4096 * 4096,
+  // Never drop high-DPI scanned pages or camera photos: pdf.js's maxImageSize
+  // removes oversized images (rendering blank pages) instead of resizing them.
+  // canvasMaxAreaInBytes below safely downscales them via ImageResizer.
+  maxImageSize: -1,
   canvasMaxAreaInBytes: 32 * 1024 * 1024,
 };
 
@@ -105,6 +108,7 @@ export function trimPdfViewerMemory(pdfViewer, doc, { aggressive = false, keepAd
           keepIds.add(pdfViewer.currentPageNumber + 1);
         }
       }
+      if (!aggressive && keepIds.size === 0) return;
     }
     const candidates = new Set();
     const cached = pdfViewer.getCachedPageViews?.();

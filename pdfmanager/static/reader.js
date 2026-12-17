@@ -938,7 +938,22 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
   // ---- visibility (called by the app when switching tools) --------------------
   show() {
     this.active = true; this.root.hidden = false;
-    if (this.doc) this.container.focus({ preventScroll: true });
+    if (this.doc) {
+      this.container.focus({ preventScroll: true });
+      requestAnimationFrame(() => {
+        if (!this.active || !this.doc) return;
+        const overlayActive = !!(this._turbo?.active || this._ebState?.active);
+        if (!overlayActive && this.pdfViewer?.pdfDocument && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
+          if (this._pendingScaleValue) {
+            const pending = this._pendingScaleValue;
+            this._pendingScaleValue = null;
+            this.pdfViewer.currentScaleValue = pending;
+          }
+          this.pdfViewer.update?.();
+        }
+        if (this.splitOpen && this.splitViewer?.pdfDocument) this.splitViewer.update?.();
+      });
+    }
     // (A moment later: when the reader is shown to open a file in it, the
     // Recent list isn't needed, and listing it would keep the server busy
     // while the file is being read.)
