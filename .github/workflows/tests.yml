@@ -94,7 +94,7 @@ jobs:
       - name: Install
         run: python -m pip install -e ".[test,ocr,tesseract]"
       - name: Run the tests that need these programs
-        run: python -m pytest -q -rs tests/test_features.py -k "upright or pdfa or libreoffice or ocr" && python -m pytest -q -k ocr
+        run: python -m pytest -q -rs tests/test_features.py -k "upright or pdfa or libreoffice or ocr" && python -m pytest -q -k ocr && python -m pytest -q tests/test_wordflow.py
 
   android-unit-tests:
     name: Android Unit Tests (JVM)

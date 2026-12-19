@@ -412,14 +412,17 @@ def _stacked(raw_rows):
 
 def _runs_of_chars(chars):
     """The characters in runs, in the order the PDF draws them: one after
-    the other along a line, in one font and size."""
+    the other along a line, in one font and size. Sizes that differ by float
+    rounding alone (an OCR text layer's, worked out from its text matrix)
+    count as one size."""
     runs = []
     for char in chars:
         run = runs[-1] if runs else None
         if run:
             last = run[-1]
             size = max(float(char.get("size") or 0), 1.0)
-            if (char.get("fontname") == last.get("fontname") and char.get("size") == last.get("size")
+            if (char.get("fontname") == last.get("fontname")
+                    and abs(float(char.get("size") or 0) - float(last.get("size") or 0)) <= 0.001 * size
                     and char.get("upright", True) == last.get("upright", True)
                     and abs(char["top"] - last["top"]) <= 0.2 * size
                     and last["x0"] - 0.1 * size <= char["x0"] <= last["x1"] + 0.6 * size):
@@ -439,11 +442,12 @@ def _words(page):
     of one run of characters: a run set over another on the same line (a
     page number over a footer's web address) makes words of its own,
     instead of having its letters sorted in among the other's. A
-    character drawn again over the same one is left out."""
+    character drawn again over the same one is left out. The characters of
+    a run share its first one's size, so that float noise in the size does
+    not split a word."""
     from pdfplumber.utils import extract_words
 
     layers, keep = [], []  # per layer: {line key: [characters]}, [characters]
-    dropped_twins = False
     for run in _runs_of_chars(page.chars):
         inked = [c for c in run if c["text"].strip()]
         k = 0
@@ -464,16 +468,12 @@ def _words(page):
             if not clash:
                 break
             k += 1
-        if twins:
-            dropped_twins = True
         for c in run:
             if id(c) not in twins:
                 layers[k].setdefault(round(c["top"] / 4), []).append(c)
-                keep[k].append(c)
+                keep[k].append(c if c.get("size") == run[0].get("size") else {**c, "size": run[0].get("size")})
     if not keep:
         return []
-    if len(keep) == 1 and not dropped_twins:
-        return page.extract_words(extra_attrs=["size", "fontname"])
     words = []
     for chars in keep:
         words += extract_words(chars, extra_attrs=["size", "fontname"])
