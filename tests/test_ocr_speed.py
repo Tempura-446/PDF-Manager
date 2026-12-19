@@ -116,6 +116,80 @@ def test_a_specked_empty_cell_is_not_read_twice():
     assert crop_calls == []
 
 
+def _tight_table(cells, font_size=30, leading=1.15):
+    """A ruled 2x3 table at normal leading (two-line cells 1.15 lines apart),
+    plus the page's own text lines as the detector gives them."""
+    image = Image.new("L", (2000, 800), 255)
+    draw = ImageDraw.Draw(image)
+    font = ocrpages._font(font_size)
+    rows, cols = [150, 260, 400], [100, 700, 1300, 1900]
+    for y in rows:
+        draw.rectangle((cols[0], y, cols[-1], y + 3), fill=0)
+    for x in cols:
+        draw.rectangle((x, rows[0], x + 3, rows[-1] + 3), fill=0)
+    for (r, c), texts in cells.items():
+        for k, text in enumerate(texts):
+            draw.text((cols[c] + 20, rows[r] + 14 + int(font_size * leading) * k), text, font=font, fill=0)
+    box_h = font_size * 1.25  # a detector box is about this much taller than the ink
+    page_line = Line("Item", [(120, 164), (220, 164), (220, 164 + box_h), (120, 164 + box_h)], 0.99,
+                     [Word("Item", [(120, 164), (220, 164), (220, 164 + box_h), (120, 164 + box_h)], 0.99)])
+    return image, [page_line]
+
+
+def test_two_lines_at_normal_leading_keep_the_full_read():
+    image, lines = _tight_table({(0, 0): ["Item"], (1, 1): ["Description of goods", "x"],
+                                 (1, 2): ["Total amount due", "4"]})
+    read_crop, crop_calls = _counter([])
+    read_line, line_calls = _counter(("X", 0.99))
+    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=read_line)
+    assert len(crop_calls) == 2 and line_calls == []
+
+
+def test_a_cell_with_two_page_lines_keeps_the_full_read():
+    image, lines = _tight_table({(0, 0): ["Item"], (1, 0): ["Widget"]})
+    def unsure(text, y):
+        quad = [(120, y), (300, y), (300, y + 30), (120, y + 30)]
+        return Line(text, quad, 0.5, [Word(text, quad, 0.5)])
+    lines += [unsure("Wid", 272), unsure("get", 290)]  # two lines in one cell
+    read_crop, crop_calls = _counter([])
+    read_line, line_calls = _counter(("X", 0.99))
+    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=read_line)
+    assert len(crop_calls) == 1 and line_calls == []
+
+
+def test_a_failing_line_read_falls_back_to_the_full_read():
+    image, lines = _tight_table({(0, 0): ["Item"], (1, 0): ["Widget"]})
+    read_crop, crop_calls = _counter([])
+
+    def broken(_crop):
+        raise RuntimeError("DirectML device removed")
+
+    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=broken)
+    assert len(crop_calls) == 1  # the Widget cell, read the old way
+
+
+def test_faint_cells_still_get_a_reading():
+    image = Image.new("L", (2000, 800), 255)
+    base, _ = _tight_table({(0, 0): ["Item"]})
+    image.paste(base)
+    ImageDraw.Draw(image).text((720, 274), "pencil note", font=ocrpages._font(30), fill=220)  # 35 levels off white
+    read_crop, crop_calls = _counter([])
+    read_line, _ = _counter(("X", 0.99))
+    ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line)
+    assert len(crop_calls) == 1
+
+
+def test_a_lone_dash_is_not_taken_for_speckle():
+    image, lines = _tight_table({(0, 0): ["Item"], (1, 2): ["--"]})
+    read_crop, crop_calls = _counter([])
+
+    def read_line(crop):
+        return ("\u2014", 0.7) if crop.width < 120 else ("X", 0.99)  # a dash, not sure enough to take
+
+    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=read_line)
+    assert len(crop_calls) == 1  # still gets the full reading, as before
+
+
 # --- The Fast quality -------------------------------------------------------
 
 import pytest  # noqa: E402

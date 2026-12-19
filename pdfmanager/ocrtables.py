@@ -28,12 +28,15 @@ _CONFUSABLE_LETTER_RE = re.compile(r"[OolI|SsBZz]")
 MIN_RULE_CLUSTER_GAP = 6   # px; adjacent dark pixels within this distance belong to one rule line
 CELL_INSET = 3             # px; trim grid borders from cell crops
 CELL_PAD = 10              # px; white border added around cell crops for cleaner OCR
-PROSE_CELL_CHARS = 32
-ONE_LINE_FACTOR = 1.6      # a cell's ink at most this many page text lines tall is one line
-ONE_LINE_PX = 80           # ... or this many pixels, when the page gave no lines to measure
+PROSE_CELL_CHARS = 32      # cells longer than this on average read like prose, not a table
+ONE_LINE_FACTOR = 1.3      # a cell's ink at most this many page text-line boxes tall is one line
+#                            (a detector box is ~1.25x its ink; two lines at normal leading are ~2x)
+ONE_LINE_PX = 60           # ... or this many pixels, when the page gave no lines to measure
 LINE_READ_CONFIDENCE = 0.90  # a recogniser-only cell reading below this gets the full reading
+SPECKLE_CONFIDENCE = 0.5   # a letterless reading below this, of a blank-looking cell, is speckle
+SPECKLE_MARKS = set("|!.,'`:;\"_~^")  # ... and so is one of only these marks (a dash or % is content)
 SLIVER_PX = 12             # px; a cell this thin is the gap between double rules
-INK_DELTA = 48             # grey levels from the cell's background that count as ink      # cells longer than this on average read like prose, not a table
+INK_DELTA = 48             # grey levels from the cell's background that count as ink for trimming
 
 
 def is_pure_number(text):
@@ -327,25 +330,57 @@ def _cell_has_ink(crop):
     return int(np.count_nonzero(np.abs(arr - med) >= 24)) >= 8
 
 
+def _ink_box_inset(image, box):
+    """The cell's box pulled in by CELL_INSET more, so a rule's edge left
+    on a skewed scan stays out."""
+    return (max(0, int(box[0]) + CELL_INSET), max(0, int(box[1]) + CELL_INSET),
+            min(image.width, int(box[2]) - CELL_INSET), min(image.height, int(box[3]) - CELL_INSET))
+
+
+def _is_sliver(image, box):
+    """Whether a cell is too thin to hold text: the gap between double rules."""
+    x0, y0, x1, y1 = _ink_box_inset(image, box)
+    return y1 - y0 < SLIVER_PX or x1 - x0 < 4
+
+
+def _stacked_lines(ink_rows):
+    """Whether a cell's inked rows (bool per pixel row) fall in two or more
+    bands of real height with blank rows between: lines set one under
+    another. A dot over an i is no band of its own (too short)."""
+    bands, start = [], None
+    for k, inked in enumerate(list(ink_rows) + [False]):
+        if inked and start is None:
+            start = k
+        elif not inked and start is not None:
+            bands.append(k - start)
+            start = None
+    tall = max(bands, default=0)
+    return sum(1 for b in bands if b >= 0.3 * tall) >= 2
+
+
 def _ink_line_crop(image, box):
-    """The inked part of a cell, for the recogniser alone: ``(crop,
-    ink_box)``, the crop trimmed to the ink with a margin and a border of
-    the cell's own background (a white-on-dark header too), and the ink's
-    box on the page. None for a sliver or a cell with next to no ink."""
+    """The inked part of a one-line cell, for the recogniser alone:
+    ``(crop, ink_box)``, the crop trimmed to the ink with a margin and a
+    border of the cell's own background (a white-on-dark header too), and
+    the ink's box on the page. None when the cell is not plainly one line
+    of ink: a sliver, faint or next to no ink, or lines stacked one under
+    another; those get the full reading (or none, for a sliver)."""
     import numpy as np
     from PIL import ImageOps
 
-    x0, y0 = max(0, int(box[0]) + 2), max(0, int(box[1]) + 2)
-    x1, y1 = min(image.width, int(box[2]) - 2), min(image.height, int(box[3]) - 2)
-    if y1 - y0 < SLIVER_PX or x1 - x0 < 4:
+    if _is_sliver(image, box):
         return None
+    x0, y0, x1, y1 = _ink_box_inset(image, box)
     grey = image.crop((x0, y0, x1, y1)).convert("L")
     arr = np.asarray(grey, dtype=np.int16)
     med = int(np.median(arr))
-    ink = np.argwhere(np.abs(arr - med) >= INK_DELTA)
+    mask = np.abs(arr - med) >= INK_DELTA
+    ink = np.argwhere(mask)
     if len(ink) < 8:
         return None
     (top, left), (bottom, right) = ink.min(0), ink.max(0)
+    if _stacked_lines(mask[top:bottom + 1].any(axis=1)):
+        return None
     pad = max(6, int(0.3 * (bottom - top + 1)))
     cl, ct = max(0, left - pad), max(0, top - pad)
     cr, cb = min(grey.width, right + pad + 1), min(grey.height, bottom + pad + 1)
@@ -510,17 +545,23 @@ def refine_tables(image, lines, read_crop_fn=None, max_cell_retries=48, read_lin
                     if need_reread:
                         progress.check()
                         retry_lines = None
-                        if read_line_fn is not None:
-                            got = _ink_line_crop(image, cell_box)
-                            if got is None:
-                                continue  # a sliver or a rule's remnant: nothing to read
+                        if read_line_fn is not None and _is_sliver(image, cell_box):
+                            continue  # the gap between double rules: nothing to read
+                        got = _ink_line_crop(image, cell_box) if read_line_fn is not None and len(cell_lines) <= 1 else None
+                        if got is not None and got[1][3] - got[1][1] <= one_line_px:
                             crop, ink_box = got
-                            if ink_box[3] - ink_box[1] <= one_line_px:
+                            try:
                                 text, conf = read_line_fn(crop)
-                                if text.strip() and conf >= LINE_READ_CONFIDENCE:
-                                    retry_lines = [_line_from_text(text.strip(), ink_box, conf)]
-                                elif not cell_lines and not any(ch.isalnum() for ch in text):
-                                    continue  # a blank cell with scanner speckle: neither reading finds words
+                            except progress.Cancelled:
+                                raise
+                            except Exception:  # (a GPU hiccup: the full reading falls back to the CPU)
+                                text, conf = "", -1.0
+                            text = text.strip()
+                            if text and conf >= LINE_READ_CONFIDENCE:
+                                retry_lines = [_line_from_text(text, ink_box, conf)]
+                            elif (not cell_lines and 0.0 <= conf and not any(ch.isalnum() for ch in text)
+                                  and (conf < SPECKLE_CONFIDENCE or set(text) <= SPECKLE_MARKS)):
+                                continue  # a blank cell with scanner speckle: neither reading finds words
                         if retry_lines is None:
                             if cell_retries >= max_cell_retries:
                                 continue

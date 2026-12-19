@@ -428,7 +428,7 @@ def read_line(image, script=None, quality="standard"):
 
     engine = _ocr_attr("_engine", _engine)(script, quality)
     with _call_lock:
-        res = engine(_array(image), use_det=False, use_cls=False, use_rec=True)
+        res = engine(_array(_clear(image)), use_det=False, use_cls=False, use_rec=True)
     txts, scores = getattr(res, "txts", None) or (), getattr(res, "scores", None) or ()
     if not txts:
         return "", 0.0
