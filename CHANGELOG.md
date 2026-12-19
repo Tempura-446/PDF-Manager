@@ -4,6 +4,13 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## Unreleased
+
+OCR Speed:
+
+- **Table Pages Read ~8x Faster (`ocrtables.py`, `ocr/preprocess.py`, `ocr/runner.py`)**: Re-reading an unsure table cell used to run the full text detector on the cell, which scales a thin crop up to page size (~0.8 s a cell, up to 48 a page). One-line cells are now read by the recogniser alone on an ink-trimmed crop (~0.01 s); unsure readings and taller cells still get the full reading, and slivers between double rules and specked blank cells are skipped. A ruled-table page went from 34.9 s to 4.1 s with no loss on the OCR score set (both phone-photo rows improved). Ruled-table detection's rule search is vectorised.
+- **New Fast OCR Quality**: *Fast (quickest, slightly less accurate)* in Settings, the Make searchable tool, `zpdf ocr --quality fast` and the scan-watch API. It finds text on a 1280 px copy of the page (words are still read at full size) and skips the passes that run the detector again. About 1.7x faster a page than Standard, within 0.2 points of its accuracy on every OCR score row; a table page takes 1.4 s (25x faster than before). Standard stays the default. Report: `docs/superpowers/reports/2026-12-19-ocr-speed.md`.
+
 ## 3.2.1
 
 Scanned-Table Word-Spacing Fix:
