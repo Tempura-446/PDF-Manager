@@ -419,6 +419,22 @@ def _read(image, script=None, quality="standard"):
             return engine(arr, use_det=True, use_cls=False, use_rec=True)
 
 
+def read_line(image, script=None, quality="standard"):
+    """``(text, confidence)`` of a crop holding one line of text, read by
+    the recogniser alone (no detector): for table cells, where the
+    detector would scale a thin crop up to page size. ``("", 0.0)`` when
+    nothing is read."""
+    from pdfmanager.ocr.layout import _normalize_ocr_text
+
+    engine = _ocr_attr("_engine", _engine)(script, quality)
+    with _call_lock:
+        res = engine(_array(image), use_det=False, use_cls=False, use_rec=True)
+    txts, scores = getattr(res, "txts", None) or (), getattr(res, "scores", None) or ()
+    if not txts:
+        return "", 0.0
+    return _normalize_ocr_text(str(txts[0])).strip(), float(scores[0]) if scores else 0.0
+
+
 def recognise(image, script=None, quality="standard"):
     """The lines of text in a PIL image, each with its words, in reading
     order. ``script``: see script_for(); ``quality``: 'standard' or 'best'."""

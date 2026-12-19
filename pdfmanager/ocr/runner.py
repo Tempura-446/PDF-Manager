@@ -21,7 +21,7 @@ from pdfmanager.ocr.engines import (
 from pdfmanager.ocr.models import _best_model, _check_quality, _language_model, default_gpu, default_quality
 from pdfmanager.ocr.preprocess import (
     SMALL_TEXT_PX, _ORIG_READ, _ORIG_RECOGNISE, _lines_score, _map_lines, _median_text_height,
-    _read, _retry_low_confidence, _scale_lines, _straighten_photo, _with_quality, recognise,
+    _read, _retry_low_confidence, _scale_lines, read_line, _straighten_photo, _with_quality, recognise,
 )
 from pdfmanager.ocr.layout import (
     PICTURE_CONFIDENCE, PICTURE_LETTERS, PICTURE_TEXT, UNSURE_PAGE_MIN, UNSURE_PAGE_SHARE,
@@ -509,6 +509,8 @@ def _refine_tables(image, lines, script=None, quality="standard"):
         lines,
         read_crop_fn=lambda crop: _lines(_with_quality(_ocr_attr("_read", _read), crop, script, quality)),
         max_cell_retries=16 if quality == "best" else 48,
+        # (Not when a test stands in for the engine's reading.)
+        read_line_fn=(lambda crop: read_line(crop, script, quality)) if _ocr_attr("_read", _read) is _ORIG_READ else None,
     )
 
 
