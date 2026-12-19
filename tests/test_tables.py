@@ -374,3 +374,26 @@ def test_gui_to_excel_without_tables(tmp_path, report):
     work.mkdir()
     with pytest.raises(gui.UserError, match="no tables were found"):
         gui.run_operation("to-excel", [prose], {}, work=work, notes=[])
+
+
+def _ocr_chars(word, x0, size):
+    """Characters as pdfplumber reads an OCR text layer: each glyph a touch
+    wider than its advance, and the size, worked out from the text matrix,
+    differing between glyphs by float rounding alone."""
+    chars = []
+    for i, text in enumerate(word):
+        jitter = 1e-13 if i % 3 else -1e-13
+        left = x0 + i * 5.28
+        chars.append({"text": text, "fontname": "GlyphLessFont", "size": size + jitter, "upright": True,
+                      "x0": left, "x1": left + 5.52, "top": 100.0, "bottom": 100.0 + size,
+                      "doctop": 100.0, "width": 5.52, "height": size, "matrix": (1, 0, 0, 1, left, 0)})
+    return chars
+
+
+def test_float_noise_in_the_size_does_not_split_a_word():
+    from types import SimpleNamespace
+
+    chars = _ocr_chars("Copper", 50.0, 16.1536) + _ocr_chars("tubing", 100.0, 16.1536)
+    page = SimpleNamespace(chars=chars)
+    assert len(tables._runs_of_chars(chars)) == 2
+    assert [w["text"] for w in tables._words(page)] == ["Copper", "tubing"]

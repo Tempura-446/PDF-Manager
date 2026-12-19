@@ -4,6 +4,13 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.2.1
+
+Scanned-Table Word-Spacing Fix:
+
+- **OCR'd Table Cells Keep Their Words Whole (`tables.py`)**: Converting a scanned, OCR'd table to Word or Excel could break words into fragments ("C op p er tubing" instead of "Copper tubing"). pdfplumber works out each character's font size of an OCR text layer from its text matrix, so neighbouring letters came out a few 1e-13 points apart, and the table reader treated every such difference as a new font size and split the word. Sizes that differ by rounding alone now count as one size, and the characters of a run share one size before words are formed.
+- **CI Runs the Scanned-Document Tests**: The OCR job now also runs `tests/test_wordflow.py`, whose scanned-page tests were skipped by the main job (no OCR engine) and filtered out of the OCR job (`-k ocr`), which is how this slipped through.
+
 ## 3.2.0
 
 Engine Refresh: Current Android Toolchain & Built-In PP-OCRv6 Standard OCR:
