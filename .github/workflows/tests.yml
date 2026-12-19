@@ -108,7 +108,7 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "8.14.3"
+          gradle-version: "9.6.1"
       - name: Run Android JVM & Robolectric unit tests
         working-directory: mobile/android
         run: gradle testDebugUnitTest --no-daemon
