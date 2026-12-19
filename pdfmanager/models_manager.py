@@ -25,14 +25,14 @@ _PACK_DEFS = (
         "id": "ppocr_v6_small",
         "name": "PP-OCRv6 Small (Standard OCR)",
         "category": "OCR",
-        "description": "Fast 50-language PP-OCRv6 Standard-mode weights (7.7M) — upgrades Standard OCR from PP-OCRv5.",
+        "description": "Fast 50-language PP-OCRv6 Standard-mode weights (7.7M). Built into ZPDF's OCR engine — nothing to download.",
         "approx_mb": 16,
     },
     {
         "id": "ppocr_v6_tiny",
         "name": "PP-OCRv6 Tiny (Ultra-Fast OCR)",
         "category": "OCR",
-        "description": "Ultra-lightweight 1.5M PP-OCRv6 weights (~3.9× faster on CPU than PP-OCRv5 Mobile).",
+        "description": "Ultra-lightweight 1.5M PP-OCRv6 weights: about 2.5× faster than Standard on Latin-script pages, but much less accurate on Chinese and Japanese. Once installed, Standard OCR uses it.",
         "approx_mb": 4,
     },
     {
@@ -100,6 +100,16 @@ def _ppocr_v6_tier_paths(tier):
     return [base / f"v6_{tier}_det.onnx", base / f"v6_{tier}_rec.onnx"]
 
 
+def _is_builtin(pack_id):
+    """Whether ``pack_id`` ships inside an installed engine (PP-OCRv6 Small in
+    rapidocr >= 3.9), so it is always available and never downloaded or removed."""
+    if pack_id != "ppocr_v6_small":
+        return False
+    from pdfmanager.ocr import models as ocr_models
+
+    return ocr_models.bundled_standard_v6()
+
+
 def _pack_paths(pack_id):
     if pack_id in _OCR_V6_TIERS:
         return _ppocr_v6_tier_paths(_OCR_V6_TIERS[pack_id])
@@ -132,11 +142,13 @@ def list_models():
     for spec in _PACK_DEFS:
         pid = spec["id"]
         paths = _pack_paths(pid)
-        installed = bool(paths) and all(Path(p).is_file() and Path(p).stat().st_size > 0 for p in paths)
-        size_bytes = _dir_or_files_size(paths) if installed else 0
+        builtin = _is_builtin(pid)
+        installed = builtin or (bool(paths) and all(Path(p).is_file() and Path(p).stat().st_size > 0 for p in paths))
+        size_bytes = _dir_or_files_size(paths) if installed and not builtin else 0
         out.append({
             **spec,
             "installed": installed,
+            "builtin": builtin,
             "size_bytes": size_bytes,
         })
     return out
@@ -148,7 +160,9 @@ def download_model(pack_id):
 
     lock = _PACK_LOCKS.setdefault(pack_id, threading.Lock())
     with lock:
-        if pack_id == "ppocr_v6":
+        if _is_builtin(pack_id):
+            pass  # shipped inside the OCR engine itself; nothing to fetch
+        elif pack_id == "ppocr_v6":
             from pdfmanager.ocr import models as ocr_models
 
             ocr_models._best_model("det")
@@ -182,6 +196,8 @@ def download_model(pack_id):
 
 def delete_model(pack_id):
     """Delete cached ONNX weights for ``pack_id`` and return freed bytes + updated list."""
+    if _is_builtin(pack_id):
+        return {"deleted": pack_id, "freed_bytes": 0, "models": list_models()}
     paths = list(_pack_paths(pack_id))
     # Release open ONNX Runtime sessions BEFORE unlinking so RAM is freed and
     # Windows does not hit PermissionError on mapped model files.
