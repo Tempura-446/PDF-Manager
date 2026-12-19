@@ -275,6 +275,18 @@ def _v6_tier_model(kind, tier="small"):
     )
 
 
+def bundled_standard_v6():
+    """Whether the installed rapidocr ships PP-OCRv6 Small inside its own
+    package (rapidocr >= 3.9 does, as its default Standard model), so ZPDF
+    never needs to download it."""
+    try:
+        import rapidocr
+    except Exception:
+        return False
+    pkg_models = Path(getattr(rapidocr, "__file__", "") or ".").parent / "models"
+    return all((pkg_models / f"PP-OCRv6_{kind}_small.onnx").is_file() for kind in ("det", "rec"))
+
+
 def _installed_standard_v6():
     """If PP-OCRv6 Small (preferred) or PP-OCRv6 Tiny det+rec weights are
     already installed in ``models_dir()``, return ``(tier, det_path, rec_path)``;

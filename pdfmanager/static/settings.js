@@ -803,7 +803,7 @@ function renderAiModels(models) {
     const title = document.createElement("div");
     title.style.fontWeight = "600";
     const szMb = m.size_bytes > 0 ? `${Math.max(1, Math.round(m.size_bytes / 1_000_000))} MB` : `~${m.approx_mb} MB`;
-    title.textContent = `${m.name} (${m.installed ? `Installed · ${szMb}` : `Not installed · ${szMb}`})`;
+    title.textContent = m.builtin ? `${m.name} (Built in)` : `${m.name} (${m.installed ? `Installed · ${szMb}` : `Not installed · ${szMb}`})`;
     const desc = document.createElement("div");
     desc.className = "dlg-hint";
     desc.style.margin = "2px 0 0";
@@ -888,7 +888,8 @@ function renderAiModels(models) {
         btn.disabled = false;
       }
     });
-    li.append(infoBox, btn);
+    if (m.builtin) li.append(infoBox);
+    else li.append(infoBox, btn);
     return li;
   }));
 }

@@ -61,7 +61,7 @@ The Android app works **100% standalone offline** — no PC required — and dou
 ### 4. Offline OCR, Translation, Local AI & Neural Audio
 Every AI and OCR engine is optional, local-first, and isolated so missing packages or offline environments degrade gracefully instead of crashing:
 
-- **Built-in PP-OCRv6 (50 languages):** Ships with RapidOCR ONNX models (plus optional Tesseract / OCRmyPDF), auto-straightens crooked scans, detects multi-column layouts, and includes an in-place **Check OCR** typo editor.
+- **Built-in PP-OCRv6 (50 languages):** Standard OCR runs the PP-OCRv6 Small models built into RapidOCR (nothing to download); Best downloads PP-OCRv6 Medium once, and Russian, Arabic, Korean, Thai, Greek, Hindi and other scripts use their own PP-OCRv5 readers (plus optional Tesseract / OCRmyPDF). It auto-straightens crooked scans, detects multi-column layouts, and includes an in-place **Check OCR** typo editor.
 - **Manga & Book Translation Studio:** Offline Apache-2.0 **MADLAD-400**, **OPUS-MT**, or your own local LLM — paired with the pure-ONNX **Manga AI Pack** (RT-DETR v2 bubble detector, Japanese `manga-ocr`, LaMa-Manga inpainting), **Live Manga Lens (`Shift+T`)**, and batch volume translation.
 - **Local AI Assistant & Study Tools:** Optional **Ollama / LM Studio / BYOK** integration for *Ask this PDF* & *Ask Your Bookshelf* RAG with clickable `[Book · p. N]` citations, Vision-LLM OCR, **Smart Redline** contract diffs, **Anki** flashcard & Study Guide export, Obsidian/Notion Knowledge Bundles, and Receipt/Invoice → Excel extraction.
 - **Neural Read-Aloud & Audiobooks:** Floating in-Reader player with **Kokoro-82M ONNX** voices (automatic fallback to native OS speech synthesis) and offline `.wav` audiobook export.

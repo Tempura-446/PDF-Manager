@@ -4,6 +4,13 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.2.0
+
+Engine Refresh: Current Android Toolchain & Built-In PP-OCRv6 Standard OCR:
+
+- **Android Toolchain & Libraries (`mobile/android`)**: Upgraded to Android Gradle Plugin 9.5.3 with built-in Kotlin compilation (the separate `org.jetbrains.kotlin.android` plugin is gone), Kotlin 2.5, Gradle 9.6.1 in CI, and `compileSdk` 36 (`targetSdk` stays 35). Moved the ML Kit Document Scanner from `16.0.0-beta1` to stable `16.0.0`, and bumped AppCompat 1.8.0, Material 1.14.0, RecyclerView 1.4.0, CameraX 1.7.0 and Robolectric 4.18.1. Migrated `kotlinOptions` to `kotlin { compilerOptions }`. The release APK shrank from 74.5 MB to 73.8 MB; all 22 JVM/Robolectric unit tests pass.
+- **Standard OCR Is Built-In PP-OCRv6 Small (`ocr/models.py`, `models_manager.py`, `settings.js`)**: Benchmarking showed RapidOCR >= 3.9 already bundles PP-OCRv6 Small as its default model, so Standard OCR runs it out of the box. The *PP-OCRv6 Small* model pack is now shown as *Built in* instead of downloading 31 MB of identical copies, and the *PP-OCRv6 Tiny* pack now states its trade-off: about 2.4x faster on Latin-script pages (15.3 s vs 37.4 s on the OCR score set, same accuracy) but much less accurate on Chinese and Japanese. Per-script readers (Russian, Arabic, Korean, Thai, Greek, Hindi, ...) keep their PP-OCRv5 models. Full numbers: `docs/superpowers/reports/2026-12-19-ocr-v6-standard-benchmark.md`.
+
 ## 3.1.5
 
 Blank-Page Rendering Hotfix:
