@@ -11,7 +11,7 @@ from pathlib import Path
 from pdfmanager import core
 from pdfmanager.ocr._facade import _ocr_attr
 from pdfmanager.ocr.engines import (
-    PIP_OCR, QUALITIES, SCRIPT_NAMES, _BCP47_TO_TESS, _SCRIPT_OF, _TESS_TO_BCP47, _codes, builtin_available, script_for,
+    FAST_DETECT_SIDE, PIP_OCR, QUALITIES, SCRIPT_NAMES, _BCP47_TO_TESS, _SCRIPT_OF, _TESS_TO_BCP47, _codes, builtin_available, script_for,
 )
 
 # -- the built-in engine -------------------------------------------------------
@@ -23,7 +23,7 @@ _directml_failed = False
 
 
 def default_quality():
-    """The OCR quality saved in Settings ('standard' or 'best')."""
+    """The OCR quality saved in Settings ('standard', 'fast' or 'best')."""
     from pdfmanager import update
 
     chosen = update.settings().get("ocr_quality")
@@ -52,7 +52,7 @@ def _directml_available():
 
 def _check_quality(quality):
     if quality not in QUALITIES:
-        raise core.PdfManagerError(f"unknown OCR quality {quality!r}; choose standard or best")
+        raise core.PdfManagerError(f"unknown OCR quality {quality!r}; choose standard, fast or best")
     return quality
 
 
@@ -359,7 +359,7 @@ def _engine(script=None, quality="standard", use_gpu=None, rec_model_path=None):
                         "Rec.model_type": ModelType.MEDIUM if use_v6_rec else ModelType.SERVER,
                         "Rec.model_path": str(rec_path),
                     })
-            elif quality == "standard" and script is None and not rec_key:
+            elif quality in ("standard", "fast") and script is None and not rec_key:
                 std_v6 = _installed_standard_v6()
                 if std_v6 is not None:
                     from rapidocr import ModelType, OCRVersion
@@ -375,6 +375,10 @@ def _engine(script=None, quality="standard", use_gpu=None, rec_model_path=None):
                             "Rec.model_type": mtype,
                             "Rec.model_path": str(rec_path),
                         })
+            if quality == "fast":
+                # Finding the text is most of a page's time; Standard's models on
+                # a smaller copy of the page find it about twice as soon.
+                params.update({"Det.limit_type": "max", "Det.limit_side_len": FAST_DETECT_SIDE})
             if script is not None:
                 from rapidocr import ModelType, OCRVersion
 

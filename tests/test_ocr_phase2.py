@@ -250,7 +250,7 @@ def test_gui_tool_and_settings_expose_ocr_quality(tmp_path, monkeypatch):
     ocr_tool = next(t for t in gui.OPERATIONS if t["id"] == "ocr")
     quality_field = next(f for f in ocr_tool["fields"] if f["key"] == "quality")
     choice_ids = [c[0] for c in quality_field["choices"]]
-    assert choice_ids == ["", "standard", "best"]
+    assert choice_ids == ["", "standard", "fast", "best"]
 
     monkeypatch.setattr(update, "data_dir", lambda: tmp_path)
     assert gui._settings_for_page()["ocr_quality"] == "standard"

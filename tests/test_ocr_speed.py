@@ -114,3 +114,60 @@ def test_a_specked_empty_cell_is_not_read_twice():
 
     ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line)
     assert crop_calls == []
+
+
+# --- The Fast quality -------------------------------------------------------
+
+import pytest  # noqa: E402
+
+from pdfmanager import ocr  # noqa: E402
+from pdfmanager.cli import main  # noqa: E402
+from pdfmanager.ocr import models, preprocess  # noqa: E402
+
+needs_ocr = pytest.mark.skipif(not ocr.builtin_available(), reason="needs the built-in OCR engine")
+
+
+def test_fast_is_a_quality():
+    assert "fast" in ocr.QUALITIES
+    assert models._check_quality("fast") == "fast"
+
+
+def test_fast_engine_runs_the_detector_small(monkeypatch):
+    import rapidocr
+
+    made = []
+
+    class Recorder:
+        def __init__(self, params):
+            made.append(params)
+
+    monkeypatch.setattr(rapidocr, "RapidOCR", Recorder)
+    monkeypatch.setattr(models, "default_gpu", lambda: False)
+    models.reset()
+    try:
+        models._engine(None, "fast")
+        models._engine(None, "standard")
+    finally:
+        models.reset()
+    fast, standard = made
+    assert fast["Det.limit_type"] == "max" and fast["Det.limit_side_len"] == 1280
+    assert "Det.limit_type" not in standard and "Det.limit_side_len" not in standard
+
+
+@needs_ocr
+def test_fast_skips_the_detector_heavy_passes(monkeypatch):
+    def no(*_a, **_k):
+        raise AssertionError("Fast does not straighten photos")
+
+    monkeypatch.setattr(preprocess, "_straighten_photo", no)
+    image = ocrpages.render("Hello world from the fast reader", size=(1800, 600))
+    assert ocr.text_of(ocr.recognise(image, quality="fast")).strip() == "Hello world from the fast reader"
+
+
+@needs_ocr
+def test_cli_accepts_fast(tmp_path):
+    src = ocrpages.scan_pdf(ocrpages.render("Fast scans read quickly", size=(1800, 600)), tmp_path / "scan.pdf")
+    assert main(["ocr", str(src), "-o", str(tmp_path / "out.pdf"), "--engine", "builtin", "--quality", "fast"]) == 0
+    from pdfmanager import core
+
+    assert "Fast scans read quickly" in " ".join(core.extract_text(tmp_path / "out.pdf").split())

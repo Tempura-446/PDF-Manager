@@ -297,7 +297,7 @@ def _retry_low_confidence(image, lines, script=None, quality="standard"):
         return lines
     w_img, h_img = image.size
     engine = _ocr_attr("_engine", _engine)(script, quality)
-    limit = MAX_BEST_LINE_RETRIES if quality == "best" else MAX_LINE_RETRIES
+    limit = {"best": MAX_BEST_LINE_RETRIES, "fast": MAX_LINE_RETRIES // 2}.get(quality, MAX_LINE_RETRIES)
     low_idxs = sorted(
         (idx for idx, ln in enumerate(lines) if ln.confidence < RETRY_CONFIDENCE),
         key=lambda idx: lines[idx].confidence,
@@ -437,13 +437,14 @@ def read_line(image, script=None, quality="standard"):
 
 def recognise(image, script=None, quality="standard"):
     """The lines of text in a PIL image, each with its words, in reading
-    order. ``script``: see script_for(); ``quality``: 'standard' or 'best'."""
+    order. ``script``: see script_for(); ``quality``: 'standard', 'fast' or 'best'."""
     from PIL import Image
 
     from pdfmanager.ocr.layout import _lines, reading_order
     lines = _lines(_with_quality(_ocr_attr("_read", _read), image, script, quality))
+    fast = quality == "fast"  # Fast skips the passes that each run the detector again
     # Phone photos: try reading the perspective-flattened page and map boxes back.
-    flat, to_photo = _straighten_photo(image)
+    flat, to_photo = (None, None) if fast else _straighten_photo(image)
     if flat is not None:
         flat_lines = _lines(_with_quality(_ocr_attr("_read", _read), flat, script, quality))
         if _lines_score(flat_lines) > _lines_score(lines):
@@ -452,7 +453,7 @@ def recognise(image, script=None, quality="standard"):
     lines = _retry_low_confidence(image, lines, script, quality)
     # Small print on a standalone image: upscale 2x when median text height is tiny.
     med_h = _median_text_height(lines)
-    if lines and 0 < med_h < SMALL_TEXT_PX and max(image.size) * 2 <= MAX_RENDER_SIDE:
+    if not fast and lines and 0 < med_h < SMALL_TEXT_PX and max(image.size) * 2 <= MAX_RENDER_SIDE:
         if any(line.confidence < 0.92 for line in lines):
             enlarged = image.resize((image.width * 2, image.height * 2), Image.BICUBIC)
             big_lines = _scale_lines(_lines(_with_quality(_ocr_attr("_read", _read), enlarged, script, quality)), 0.5)

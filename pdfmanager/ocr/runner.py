@@ -243,7 +243,7 @@ def _recognise_scan_page(image, doc, page_idx, page_w, page_h, scale, rotate, de
     if lines is None:
         lines = _with_quality(_ocr_attr("recognise", recognise), image, script, quality)
     # Small print: re-render at higher DPI when median text height is under SMALL_TEXT_PX.
-    if lines and 0 < _median_text_height(lines) < SMALL_TEXT_PX and doc is not None:
+    if quality != "fast" and lines and 0 < _median_text_height(lines) < SMALL_TEXT_PX and doc is not None:
         high_scale = render_scale(page_w, page_h, dpi=HIGH_RENDER_DPI)
         if high_scale > scale * 1.15:
             with core.PDFIUM_LOCK:
@@ -508,7 +508,7 @@ def _refine_tables(image, lines, script=None, quality="standard"):
         image,
         lines,
         read_crop_fn=lambda crop: _lines(_with_quality(_ocr_attr("_read", _read), crop, script, quality)),
-        max_cell_retries=16 if quality == "best" else 48,
+        max_cell_retries=16 if quality in ("best", "fast") else 48,
         # (Not when a test stands in for the engine's reading.)
         read_line_fn=(lambda crop: read_line(crop, script, quality)) if _ocr_attr("_read", _read) is _ORIG_READ else None,
     )
@@ -517,7 +517,7 @@ def _refine_tables(image, lines, script=None, quality="standard"):
 def _refine_lines(image, lines, script=None, quality="standard"):
     """Apply Phase 2 & 4 refinements (phone-photo perspective back-mapping,
     low-confidence line retries, and scanned table cell refinement)."""
-    flat, to_photo = _straighten_photo(image)
+    flat, to_photo = (None, None) if quality == "fast" else _straighten_photo(image)
     if flat is not None:
         flat_lines = _lines(_with_quality(_ocr_attr("_read", _read), flat, script, quality))
         if _lines_score(flat_lines) > _lines_score(lines):

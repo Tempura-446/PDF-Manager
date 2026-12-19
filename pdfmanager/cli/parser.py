@@ -237,7 +237,8 @@ def _register_edit_and_security_commands(per_file, other):
                     help="auto (default: the built-in engine when installed, else Tesseract), "
                          "builtin or tesseract")
     sp.add_argument("--quality", choices=ocr.QUALITIES, default=None,
-                    help="standard (built-in, fast) or best (larger models, fetched once, slower); "
+                    help="standard (built-in), fast (quickest, slightly less accurate) or best "
+                         "(larger models, fetched once, slower); "
                          "default: Settings")
     sp.add_argument("--language", default="eng",
                     help="language(s) as Tesseract codes, e.g. eng+deu; the built-in engine reads "
