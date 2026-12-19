@@ -32,7 +32,7 @@ _PACK_DEFS = (
         "id": "ppocr_v6_tiny",
         "name": "PP-OCRv6 Tiny (Ultra-Fast OCR)",
         "category": "OCR",
-        "description": "Ultra-lightweight 1.5M PP-OCRv6 weights: about 2.5× faster than Standard on Latin-script pages, but much less accurate on Chinese and Japanese. Once installed, Standard OCR uses it.",
+        "description": "Ultra-lightweight 1.5M PP-OCRv6 weights: about 2.4× faster than Standard on Latin-script pages, but much less accurate on Chinese and Japanese. Once installed, Standard OCR uses it.",
         "approx_mb": 4,
     },
     {
