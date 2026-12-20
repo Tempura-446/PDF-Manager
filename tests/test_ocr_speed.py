@@ -206,8 +206,9 @@ def test_fast_is_a_quality():
     assert models._check_quality("fast") == "fast"
 
 
-def test_fast_engine_runs_the_detector_small(monkeypatch):
-    import rapidocr
+def test_fast_engine_runs_the_detector_small(monkeypatch, tmp_path):
+    import sys
+    import types
 
     made = []
 
@@ -215,7 +216,9 @@ def test_fast_engine_runs_the_detector_small(monkeypatch):
         def __init__(self, params):
             made.append(params)
 
-    monkeypatch.setattr(rapidocr, "RapidOCR", Recorder)
+    # A stand-in for rapidocr, so this runs where the engine isn't installed.
+    monkeypatch.setitem(sys.modules, "rapidocr", types.SimpleNamespace(RapidOCR=Recorder))
+    monkeypatch.setattr(models, "models_dir", lambda: tmp_path)  # no downloaded v6 packs
     monkeypatch.setattr(models, "default_gpu", lambda: False)
     models.reset()
     try:
