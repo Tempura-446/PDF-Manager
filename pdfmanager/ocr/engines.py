@@ -10,7 +10,8 @@ from pdfmanager import core, scan
 from pdfmanager.ocr._facade import _ocr_attr
 
 ENGINES = ("auto", "builtin", "tesseract")
-QUALITIES = ("standard", "best")
+QUALITIES = ("standard", "fast", "best")
+FAST_DETECT_SIDE = 1280  # px; Fast finds text on a page scaled to this longest side, words still read at full size (1024 lost 1 pt on forms)
 MIN_CONFIDENCE = 0.3   # words and lines the model is less sure of than this are dropped
 RENDER_DPI = 300
 HIGH_RENDER_DPI = 450  # re-render DPI when detected text is small print (< SMALL_TEXT_PX at 300 dpi)

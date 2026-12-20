@@ -29,6 +29,14 @@ MIN_RULE_CLUSTER_GAP = 6   # px; adjacent dark pixels within this distance belon
 CELL_INSET = 3             # px; trim grid borders from cell crops
 CELL_PAD = 10              # px; white border added around cell crops for cleaner OCR
 PROSE_CELL_CHARS = 32      # cells longer than this on average read like prose, not a table
+ONE_LINE_FACTOR = 1.3      # a cell's ink at most this many page text-line boxes tall is one line
+#                            (a detector box is ~1.25x its ink; two lines at normal leading are ~2x)
+ONE_LINE_PX = 60           # ... or this many pixels, when the page gave no lines to measure
+LINE_READ_CONFIDENCE = 0.90  # a recogniser-only cell reading below this gets the full reading
+SPECKLE_CONFIDENCE = 0.5   # a letterless reading below this, of a blank-looking cell, is speckle
+SPECKLE_MARKS = set("|!.,'`:;\"_~^")  # ... and so is one of only these marks (a dash or % is content)
+SLIVER_PX = 12             # px; a cell this thin is the gap between double rules
+INK_DELTA = 48             # grey levels from the cell's background that count as ink for trimming
 
 
 def is_pure_number(text):
@@ -86,11 +94,9 @@ def _find_1d_runs(mask, min_len):
     diff = np.diff(padded, axis=1)
     starts = np.argwhere(diff == 1)
     ends = np.argwhere(diff == -1)
-    out = []
-    for (r, s), (_r2, e) in zip(starts, ends):
-        if e - s >= min_len:
-            out.append((int(r), int(s), int(e)))
-    return out
+    # Every glyph stroke is a run too: keep the long ones in bulk, not one by one.
+    keep = (ends[:, 1] - starts[:, 1]) >= min_len
+    return [(int(r), int(s), int(e)) for (r, s), e in zip(starts[keep], ends[keep][:, 1])]
 
 
 def _cluster_segments(runs, gap=MIN_RULE_CLUSTER_GAP):
@@ -324,6 +330,79 @@ def _cell_has_ink(crop):
     return int(np.count_nonzero(np.abs(arr - med) >= 24)) >= 8
 
 
+def _ink_box_inset(image, box):
+    """The cell's box pulled in by CELL_INSET more, so a rule's edge left
+    on a skewed scan stays out."""
+    return (max(0, int(box[0]) + CELL_INSET), max(0, int(box[1]) + CELL_INSET),
+            min(image.width, int(box[2]) - CELL_INSET), min(image.height, int(box[3]) - CELL_INSET))
+
+
+def _is_sliver(image, box):
+    """Whether a cell is too thin to hold text: the gap between double rules."""
+    x0, y0, x1, y1 = _ink_box_inset(image, box)
+    return y1 - y0 < SLIVER_PX or x1 - x0 < 4
+
+
+def _stacked_lines(ink_rows):
+    """Whether a cell's inked rows (bool per pixel row) fall in two or more
+    bands of real height with blank rows between: lines set one under
+    another. A dot over an i is no band of its own (too short)."""
+    bands, start = [], None
+    for k, inked in enumerate(list(ink_rows) + [False]):
+        if inked and start is None:
+            start = k
+        elif not inked and start is not None:
+            bands.append(k - start)
+            start = None
+    tall = max(bands, default=0)
+    return sum(1 for b in bands if b >= 0.3 * tall) >= 2
+
+
+def _ink_line_crop(image, box):
+    """The inked part of a one-line cell, for the recogniser alone:
+    ``(crop, ink_box)``, the crop trimmed to the ink with a margin and a
+    border of the cell's own background (a white-on-dark header too), and
+    the ink's box on the page. None when the cell is not plainly one line
+    of ink: a sliver, faint or next to no ink, or lines stacked one under
+    another; those get the full reading (or none, for a sliver)."""
+    import numpy as np
+    from PIL import ImageOps
+
+    if _is_sliver(image, box):
+        return None
+    x0, y0, x1, y1 = _ink_box_inset(image, box)
+    grey = image.crop((x0, y0, x1, y1)).convert("L")
+    arr = np.asarray(grey, dtype=np.int16)
+    med = int(np.median(arr))
+    mask = np.abs(arr - med) >= INK_DELTA
+    ink = np.argwhere(mask)
+    if len(ink) < 8:
+        return None
+    (top, left), (bottom, right) = ink.min(0), ink.max(0)
+    if _stacked_lines(mask[top:bottom + 1].any(axis=1)):
+        return None
+    pad = max(6, int(0.3 * (bottom - top + 1)))
+    cl, ct = max(0, left - pad), max(0, top - pad)
+    cr, cb = min(grey.width, right + pad + 1), min(grey.height, bottom + pad + 1)
+    crop = ImageOps.expand(grey.crop((cl, ct, cr, cb)), border=4, fill=med).convert("RGB")
+    return crop, (x0 + int(left), y0 + int(top), x0 + int(right) + 1, y0 + int(bottom) + 1)
+
+
+def _line_from_text(text, box, confidence, line_type):
+    """A one-line reading as a ``line_type`` (ocr's Line) over ``box``, its
+    words given slices of the box in proportion to their length."""
+    x0, y0, x1, y1 = box
+    parts = text.split()
+    per_char = (x1 - x0) / max(len(text), 1)
+    words, pos = [], 0
+    for part in parts:
+        start = text.index(part, pos)
+        pos = start + len(part)
+        wx0, wx1 = x0 + start * per_char, x0 + pos * per_char
+        words.append(Word(part, [(wx0, y0), (wx1, y0), (wx1, y1), (wx0, y1)], confidence))
+    return line_type(text, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], confidence, words)
+
+
 def _crop_cell(image, box):
     """Crop ``box`` from ``image``, pad with white border, and upscale small
     cells so single digits and narrow numbers read cleanly."""
@@ -388,11 +467,28 @@ def _column_is_numeric(cell_texts):
     return hits / len(body) >= 0.6
 
 
-def refine_tables(image, lines, read_crop_fn=None, max_cell_retries=48):
+def refine_tables(image, lines, read_crop_fn=None, max_cell_retries=48, read_line_fn=None, line_type=None):
     """Detect ruled and unruled tables on a scanned page, read/refine cells
     individually (including a digits-focused second reading for numeric cells),
-    and return all page lines with table cells in strict row-by-row order."""
+    and return all page lines with table cells in strict row-by-row order.
+
+    ``read_line_fn(crop) -> (text, confidence)`` reads a one-line crop with
+    the recogniser alone. A cell one text line tall is read that way first
+    (a hundredth of a second, where the detector, scaling a thin crop up to
+    page size, takes about one); only an unsure reading, or a taller cell,
+    gets the full ``read_crop_fn`` reading, at most ``max_cell_retries``
+    of them. ``line_type`` is the class of the lines it makes (ocr's Line,
+    passed in so this module needn't import ocr); without it, the type of
+    the given lines, and no recogniser-only reading when there are none.
+    """
     from pdfmanager import progress
+
+    line_type = line_type or (type(lines[0]) if lines else None)
+    if line_type is None:
+        read_line_fn = None
+
+    heights = [_line_bbox(line)[3] - _line_bbox(line)[1] for line in lines]
+    one_line_px = ONE_LINE_FACTOR * statistics.median(heights) if heights else ONE_LINE_PX
 
     ruled = detect_ruled_tables(image) if image is not None else []
     ruled_boxes = [t["box"] for t in ruled]
@@ -434,10 +530,10 @@ def refine_tables(image, lines, read_crop_fn=None, max_cell_retries=48):
         # Cell-by-cell reading for empty-with-ink, low-confidence, or confused numeric cells.
         if read_crop_fn is not None and image is not None:
             for r in range(nrows):
-                if cell_retries >= max_cell_retries:
+                if cell_retries >= max_cell_retries and read_line_fn is None:
                     break
                 for c in range(ncols):
-                    if cell_retries >= max_cell_retries:
+                    if cell_retries >= max_cell_retries and read_line_fn is None:
                         break
                     cell_lines = grid[r][c]
                     cell_box = tbl["cells"][r][c]
@@ -453,15 +549,36 @@ def refine_tables(image, lines, read_crop_fn=None, max_cell_retries=48):
                         need_reread = min_conf < 0.85 or has_confusion
                     if need_reread:
                         progress.check()
-                        cell_retries += 1
-                        padded, scale = _crop_cell(image, cell_box)
-                        try:
-                            retry_raw = read_crop_fn(padded)
-                        except progress.Cancelled:
-                            raise
-                        except Exception:
-                            retry_raw = []
-                        retry_lines = _map_crop_lines(retry_raw, cell_box, scale)
+                        retry_lines = None
+                        if read_line_fn is not None and _is_sliver(image, cell_box):
+                            continue  # the gap between double rules: nothing to read
+                        got = _ink_line_crop(image, cell_box) if read_line_fn is not None and len(cell_lines) <= 1 else None
+                        if got is not None and got[1][3] - got[1][1] <= one_line_px:
+                            crop, ink_box = got
+                            try:
+                                text, conf = read_line_fn(crop)
+                            except progress.Cancelled:
+                                raise
+                            except Exception:  # (a GPU hiccup: the full reading falls back to the CPU)
+                                text, conf = "", -1.0
+                            text = text.strip()
+                            if text and conf >= LINE_READ_CONFIDENCE:
+                                retry_lines = [_line_from_text(text, ink_box, conf, line_type)]
+                            elif (not cell_lines and 0.0 <= conf and not any(ch.isalnum() for ch in text)
+                                  and (conf < SPECKLE_CONFIDENCE or set(text) <= SPECKLE_MARKS)):
+                                continue  # a blank cell with scanner speckle: neither reading finds words
+                        if retry_lines is None:
+                            if cell_retries >= max_cell_retries:
+                                continue
+                            cell_retries += 1
+                            padded, scale = _crop_cell(image, cell_box)
+                            try:
+                                retry_raw = read_crop_fn(padded)
+                            except progress.Cancelled:
+                                raise
+                            except Exception:
+                                retry_raw = []
+                            retry_lines = _map_crop_lines(retry_raw, cell_box, scale)
                         if retry_lines:
                             if not cell_lines:
                                 grid[r][c] = retry_lines

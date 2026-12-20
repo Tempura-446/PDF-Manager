@@ -283,7 +283,7 @@ def main():
     parser.add_argument("--out", help="write the table here as well (Markdown)")
     parser.add_argument("--keep", help="keep the pages in this folder")
     parser.add_argument("--engine", default="builtin", choices=("builtin", "tesseract"))
-    parser.add_argument("--quality", default="standard", choices=("standard", "best", "both"),
+    parser.add_argument("--quality", default="standard", choices=("standard", "fast", "best", "both"),
                         help="built-in engine accuracy to score (default: standard)")
     args = parser.parse_args()
     if args.engine == "builtin" and not ocr.builtin_available():

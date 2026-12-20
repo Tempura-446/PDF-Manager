@@ -164,8 +164,10 @@ def ocr(path, output, language="eng", force=False, deskew=False, password=None, 
     Chinese and Japanese unasked, and fetches a reading model once for
     Russian, Korean, Arabic, Hindi and other scripts (see ocr.script_for).
     ``rotate`` turns sideways and upside-down pages upright.
-    ``quality`` is "standard" (built-in, fast), "best" (larger models,
-    fetched once, slower) or None (use the Settings default).
+    ``quality`` is "standard" (built-in), "fast" (quickest: finds text on a
+    smaller copy of the page and skips the extra passes, slightly less
+    accurate), "best" (larger models, fetched once, slower) or None (use
+    the Settings default).
     ``report`` is an optional dict filled with per-page OCR stats and
     unsure-word counts.
     ``workers`` is the number of worker processes for parallel page OCR
