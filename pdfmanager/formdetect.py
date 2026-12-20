@@ -78,7 +78,7 @@ def _runs_np(dark, min_len):
     return list(zip(orig_rows.tolist(), starts[keep].tolist(), ends[keep].tolist()))
 
 
-def _segments(runs, slack=2):
+def _segments(runs, slack=2, max_thick=0):
     """Runs in neighbouring rows joined into lines: [(y, x0, x1, thickness,
     top, bottom)] with y the line's middle row and top/bottom its first and
     last rows. A slightly slanted line (a scan) comes in pieces a row
@@ -105,46 +105,79 @@ def _segments(runs, slack=2):
             carried[1], carried[2], carried[4] = min(carried[1], x0), max(carried[2], x1), y
             cur.append(carried)
     done += [seg for seg in prev if seg[4] != row] + cur
+    if max_thick > 0:
+        done = [s for s in done if s[4] - s[0] + 1 <= max_thick]
     # Pieces of one slanted line: end to end (or overlapping a little), the
     # next one a row or two up or down from where the last one ended.
     joined, by_row = [], {}
     for top, x0, x1, _, bottom in sorted(done, key=lambda s: (s[1], s[0])):
-        y = (top + bottom) / 2
+        y = (top + bottom) * 0.5
+        iy = int(y)
         match = None
-        for r in range(int(y) - 3, int(y) + 4):
-            for j in by_row.get(r, ()):
-                if abs(j[4] - y) <= 2.5 and x1 > j[2] \
-                        and j[2] - max(slack, (x1 - x0) // 2) <= x0 <= j[2] + slack * 2:
+        seg_len = x1 - x0
+        half_len = slack if (seg_len >> 1) < slack else (seg_len >> 1)
+        x0_slack = slack * 2
+        for r in range(iy - 3, iy + 4):
+            bucket = by_row.get(r)
+            if not bucket:
+                continue
+            for j in bucket:
+                if abs(j[4] - y) <= 2.5 and x1 > j[2] and j[2] - half_len <= x0 <= j[2] + x0_slack:
                     match = j
                     break
-            if match:
+            if match is not None:
                 break
         if match is None:
-            match = [y, x0, x1, bottom - top + 1, y, top, bottom, x1 - x0]
+            match = [y, x0, x1, bottom - top + 1, y, top, bottom, seg_len]
             joined.append(match)
         else:
             by_row[int(match[4])].remove(match)
-            weight = match[7] + (x1 - x0)
-            match[0] = (match[0] * match[7] + y * (x1 - x0)) / weight
-            match[2], match[3], match[4] = x1, max(match[3], bottom - top + 1), y
-            match[5], match[6], match[7] = min(match[5], top), max(match[6], bottom), weight
+            weight = match[7] + seg_len
+            match[0] = (match[0] * match[7] + y * seg_len) / weight
+            match[2] = x1
+            thick = bottom - top + 1
+            if thick > match[3]:
+                match[3] = thick
+            match[4] = y
+            if top < match[5]:
+                match[5] = top
+            if bottom > match[6]:
+                match[6] = bottom
+            match[7] = weight
         by_row.setdefault(int(match[4]), []).append(match)
     # A line drawn over two rows of pixels (anti-aliased, or slanted) can
     # come out twice, side by side: keep one.
     kept, near = [], {}
     for line in sorted(((j[0], j[1], j[2], j[3], j[5], j[6]) for j in joined),
                        key=lambda s: -(s[2] - s[1])):
-        y, x0, x1 = line[:3]
-        twin = next((k for r in range(int(y) - 3, int(y) + 4) for k in near.get(r, ())
-                     if abs(k[0] - y) <= 2.5 and min(k[2], x1) - max(k[1], x0) >= 0.8 * (x1 - x0)),
-                    None)
+        y, x0, x1 = line[0], line[1], line[2]
+        iy = int(y)
+        need = 0.8 * (x1 - x0)
+        twin = None
+        for r in range(iy - 3, iy + 4):
+            bucket = near.get(r)
+            if not bucket:
+                continue
+            for k in bucket:
+                if abs(k[0] - y) <= 2.5:
+                    lo = k[1] if k[1] > x0 else x0
+                    hi = k[2] if k[2] < x1 else x1
+                    if hi - lo >= need:
+                        twin = k
+                        break
+            if twin is not None:
+                break
         if twin is None:
             twin = list(line)
             kept.append(twin)
-            near.setdefault(int(y), []).append(twin)
+            near.setdefault(iy, []).append(twin)
         else:
-            twin[3] = max(twin[3], line[3])
-            twin[4], twin[5] = min(twin[4], line[4]), max(twin[5], line[5])
+            if line[3] > twin[3]:
+                twin[3] = line[3]
+            if line[4] < twin[4]:
+                twin[4] = line[4]
+            if line[5] > twin[5]:
+                twin[5] = line[5]
     return sorted(tuple(k) for k in kept)
 
 
@@ -154,9 +187,9 @@ def _lines(arr, min_len):
     import numpy as np
 
     dark = arr < LINE
-    flat = _segments(_runs_np(dark, min_len))
-    upright = _segments(_runs_np(np.ascontiguousarray(dark.T), min_len))
     limit = MAX_THICK * SCALE
+    flat = _segments(_runs_np(dark, min_len), max_thick=limit)
+    upright = _segments(_runs_np(np.ascontiguousarray(dark.T), min_len), max_thick=limit)
     return ([s for s in flat if s[3] <= limit], [s for s in upright if s[3] <= limit])
 
 
@@ -176,11 +209,15 @@ class _Sides:
     def along(self, at, a, b, tol):
         """Whether a line runs at ``at`` along most of a..b."""
         i = bisect.bisect_left(self.tops, at - tol - self.reach)
+        need = 0.75 * (b - a)
         for _y, s, e, _t, ltop, lbottom in self.lines[i:]:
             if ltop > at + tol:
                 break
-            if lbottom + tol >= at and min(e, b) - max(s, a) >= 0.75 * (b - a):
-                return True
+            if lbottom + tol >= at:
+                lo = s if s > a else a
+                hi = e if e < b else b
+                if hi - lo >= need:
+                    return True
         return False
 
 
@@ -191,51 +228,103 @@ def _cells(flat, upright, tol=3):
     by_x = sorted(range(len(upright)), key=lambda i: upright[i][0])
     xs = [upright[i][0] for i in by_x]
     points = {}
+    pad_x = tol + MAX_THICK * SCALE
     for hi, (y, x0, x1, _ht, htop, hbottom) in enumerate(flat):
-        lean = (hbottom - htop) / 2  # a slanted line is higher at one end than the other
-        start = bisect.bisect_left(xs, x0 - tol - MAX_THICK * SCALE)
+        lean = (hbottom - htop) * 0.5
+        start = bisect.bisect_left(xs, x0 - pad_x)
+        x1_lim = x1 + pad_x
         for k in range(start, len(by_x)):
             vi = by_x[k]
             x, y0, y1, _vt, vleft, vright = upright[vi]
-            if x > x1 + tol + MAX_THICK * SCALE:
+            if x > x1_lim:
                 break
-            if x0 - tol - (vright - vleft) / 2 <= x <= x1 + tol + (vright - vleft) / 2 \
-                    and y0 - tol - lean <= y <= y1 + tol + lean:
-                hs, vs = points.setdefault((round(x), round(y)), (set(), set()))
-                hs.add(hi)
-                vs.add(vi)
+            vx_pad = tol + (vright - vleft) * 0.5
+            if x0 - vx_pad <= x <= x1 + vx_pad and y0 - tol - lean <= y <= y1 + tol + lean:
+                pt_key = (round(x), round(y))
+                entry = points.get(pt_key)
+                if entry is None:
+                    points[pt_key] = ({hi}, {vi})
+                else:
+                    entry[0].add(hi)
+                    entry[1].add(vi)
     on_h, on_v, grid = {}, {}, {}
     for p, (hs, vs) in points.items():
         for h in hs:
             on_h.setdefault(h, []).append(p)
         for v in vs:
             on_v.setdefault(v, []).append(p)
-        grid.setdefault((p[0] // 8, p[1] // 8), []).append(p)
+        grid.setdefault((p[0] >> 3, p[1] >> 3), []).append(p)
 
-    def corner(x, y):
-        for gx in (x // 8 - 1, x // 8, x // 8 + 1):
-            for gy in (y // 8 - 1, y // 8, y // 8 + 1):
-                for q in grid.get((gx, gy), ()):
-                    if abs(q[0] - x) <= tol and abs(q[1] - y) <= tol:
-                        yield q
+    # Pre-sort points along each horizontal/vertical line once for O(log k) slicing.
+    on_h_x = {}
+    for h, pts in on_h.items():
+        pts.sort(key=lambda q: q[0])
+        on_h_x[h] = [q[0] for q in pts]
+    on_v_y = {}
+    for v, pts in on_v.items():
+        pts.sort(key=lambda q: q[1])
+        on_v_y[v] = [q[1] for q in pts]
 
     flat_sides, upright_sides = _Sides(flat), _Sides(upright)
     cells = []
     for (px, py), (hs, vs) in points.items():
-        below = sorted({q for v in vs for q in on_v[v] if q[1] > py + tol}, key=lambda q: q[1])
-        right = sorted({q for h in hs for q in on_h[h] if q[0] > px + tol}, key=lambda q: q[0])
+        if len(vs) == 1:
+            v = next(iter(vs))
+            pts_v = on_v[v]
+            idx = bisect.bisect_right(on_v_y[v], py + tol)
+            below = pts_v[idx:idx + 12]
+        else:
+            bset = set()
+            for v in vs:
+                pts_v = on_v[v]
+                idx = bisect.bisect_right(on_v_y[v], py + tol)
+                bset.update(pts_v[idx:idx + 12])
+            below = sorted(bset, key=lambda q: q[1])[:12]
+        if not below:
+            continue
+        if len(hs) == 1:
+            h = next(iter(hs))
+            pts_h = on_h[h]
+            idx = bisect.bisect_right(on_h_x[h], px + tol)
+            right = pts_h[idx:idx + 12]
+        else:
+            rset = set()
+            for h in hs:
+                pts_h = on_h[h]
+                idx = bisect.bisect_right(on_h_x[h], px + tol)
+                rset.update(pts_h[idx:idx + 12])
+            right = sorted(rset, key=lambda q: q[0])[:12]
+        if not right:
+            continue
         found = None
-        for b in below[:12]:
-            for r in right[:12]:
-                for c in corner(r[0], b[1]):
-                    if points[c][0] & points[b][0] and points[c][1] & points[r][1]:
-                        found = (px, py, c[0], c[1])
+        for b in below:
+            by = b[1]
+            b_hs = points[b][0]
+            gy0 = by >> 3
+            for r in right:
+                rx = r[0]
+                r_vs = points[r][1]
+                gx0 = rx >> 3
+                for gx in (gx0 - 1, gx0, gx0 + 1):
+                    for gy in (gy0 - 1, gy0, gy0 + 1):
+                        bucket = grid.get((gx, gy))
+                        if not bucket:
+                            continue
+                        for c in bucket:
+                            if abs(c[0] - rx) <= tol and abs(c[1] - by) <= tol:
+                                c_hs, c_vs = points[c]
+                                if (c_hs & b_hs) and (c_vs & r_vs):
+                                    found = (px, py, c[0], c[1])
+                                    break
+                        if found is not None:
+                            break
+                    if found is not None:
                         break
-                if found:
+                if found is not None:
                     break
-            if found:
+            if found is not None:
                 break
-        if found:
+        if found is not None:
             x0, y0, x1, y1 = found
             if x1 > x0 and y1 > y0 and flat_sides.along(y0, x0, x1, tol) \
                     and flat_sides.along(y1, x0, x1, tol) and upright_sides.along(x0, y0, y1, tol) \
@@ -335,36 +424,134 @@ def _empty_runs(counts, min_len, specks=0, bridge=0):
 # --------------------------------------------------------------------------
 
 def _chars(textpage):
-    """The page's characters with their boxes in points: [(char, box)]."""
+    """The page's characters with their boxes in points: [(char, box)].
+    Whitespace emits (None, None) as a word-break sentinel without an FFI call."""
+    import ctypes
+    import pypdfium2.raw as raw
+
     text = textpage.get_text_range()
+    n = min(len(text), textpage.count_chars())
+    if n <= 0:
+        return []
+    tp = textpage.raw
+    get_box = raw.FPDFText_GetCharBox
+    l_c, r_c, b_c, t_c = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_double()
+    pl, pr, pb, pt = ctypes.byref(l_c), ctypes.byref(r_c), ctypes.byref(b_c), ctypes.byref(t_c)
     out = []
-    for i in range(min(len(text), textpage.count_chars())):
-        out.append((text[i], textpage.get_charbox(i)))
+    append = out.append
+    for i in range(n):
+        ch = text[i]
+        if not ch or ch.isspace():
+            append((None, None))
+            continue
+        get_box(tp, i, pl, pr, pb, pt)
+        append((ch, (l_c.value, b_c.value, r_c.value, t_c.value)))
     return out
 
 
-def _words(chars, to_px):
+def _words(chars, to_px, cropbox=None, turn=None):
     """Words on the page with their boxes in pixels: [x0, y0, x1, y1, text,
     [box of each character]]."""
     words, cur = [], None
-    for ch, (x0, y0, x1, y1) in chars:
-        if not ch or ch.isspace() or (x1 - x0 <= 0 and y1 - y0 <= 0):
+    append_word = words.append
+    if turn == 0 and cropbox is not None:
+        cx0, _cy0, _cx1, cy1 = cropbox
+        s = SCALE
+        for ch, cbox in chars:
+            if ch is None:
+                cur = None
+                continue
+            x0, y0, x1, y1 = cbox
+            if x1 <= x0 and y1 <= y0:
+                cur = None
+                continue
+            bx0 = (x0 - cx0) * s
+            bx1 = (x1 - cx0) * s
+            by0 = (cy1 - y1) * s
+            by1 = (cy1 - y0) * s
+            if bx0 > bx1:
+                bx0, bx1 = bx1, bx0
+            if by0 > by1:
+                by0, by1 = by1, by0
+            box = (bx0, by0, bx1, by1)
+            if cur is not None:
+                c1, c2, c3 = cur[1], cur[2], cur[3]
+                top_ov = c1 if c1 > by0 else by0
+                bot_ov = c3 if c3 < by1 else by1
+                if bot_ov > top_ov:
+                    h1 = by1 - by0
+                    h2 = c3 - c1
+                    mh = h1 if h1 > h2 else h2
+                    gap = bx0 - c2
+                    if -2.0 <= gap < mh * 0.35:
+                        if bx0 < cur[0]:
+                            cur[0] = bx0
+                        if by0 < c1:
+                            cur[1] = by0
+                        if bx1 > c2:
+                            cur[2] = bx1
+                        if by1 > c3:
+                            cur[3] = by1
+                        cur[4] += ch
+                        cur[5].append(box)
+                        continue
+            cur = [bx0, by0, bx1, by1, ch, [box]]
+            append_word(cur)
+        return words
+
+    for ch, cbox in chars:
+        if ch is None:
+            cur = None
+            continue
+        x0, y0, x1, y1 = cbox
+        if x1 - x0 <= 0 and y1 - y0 <= 0:
             cur = None
             continue
         ax, ay = to_px(x0, y0)
         bx, by = to_px(x1, y1)
-        box = [min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)]
-        height = box[3] - box[1]
-        overlap = min(cur[3], box[3]) - max(cur[1], box[1]) if cur else 0
-        if cur and overlap > 0 and -2 <= box[0] - cur[2] < max(height, cur[3] - cur[1]) * 0.35:
-            cur[0], cur[1] = min(cur[0], box[0]), min(cur[1], box[1])
-            cur[2], cur[3] = max(cur[2], box[2]), max(cur[3], box[3])
-            cur[4] += ch
-            cur[5].append(box)
-        else:
-            cur = [*box, ch, [box]]
-            words.append(cur)
+        bx0, bx1 = (ax, bx) if ax <= bx else (bx, ax)
+        by0, by1 = (ay, by) if ay <= by else (by, ay)
+        box = (bx0, by0, bx1, by1)
+        if cur is not None:
+            c1, c2, c3 = cur[1], cur[2], cur[3]
+            top_ov = c1 if c1 > by0 else by0
+            bot_ov = c3 if c3 < by1 else by1
+            if bot_ov > top_ov:
+                h1 = by1 - by0
+                h2 = c3 - c1
+                mh = h1 if h1 > h2 else h2
+                gap = bx0 - c2
+                if -2.0 <= gap < mh * 0.35:
+                    if bx0 < cur[0]:
+                        cur[0] = bx0
+                    if by0 < c1:
+                        cur[1] = by0
+                    if bx1 > c2:
+                        cur[2] = bx1
+                    if by1 > c3:
+                        cur[3] = by1
+                    cur[4] += ch
+                    cur[5].append(box)
+                    continue
+        cur = [bx0, by0, bx1, by1, ch, [box]]
+        append_word(cur)
     return words
+
+
+class _WordIndex:
+    """Words sorted by vertical midpoint for O(log N) row/band queries."""
+
+    __slots__ = ("words", "mids")
+
+    def __init__(self, words):
+        pairs = sorted((((w[1] + w[3]) * 0.5, i, w) for i, w in enumerate(words)), key=lambda t: (t[0], t[1]))
+        self.mids = [p[0] for p in pairs]
+        self.words = [p[2] for p in pairs]
+
+    def band(self, top, bottom):
+        lo = bisect.bisect_left(self.mids, top)
+        hi = bisect.bisect_right(self.mids, bottom)
+        return self.words[lo:hi]
 
 
 def _clean(label):
@@ -374,8 +561,9 @@ def _clean(label):
 
 
 def _row_words(words, top, bottom):
-    mid = lambda w: (w[1] + w[3]) / 2
-    return [w for w in words if top <= mid(w) <= bottom]
+    if isinstance(words, _WordIndex):
+        return words.band(top, bottom)
+    return [w for w in words if top <= (w[1] + w[3]) * 0.5 <= bottom]
 
 
 def _join_leftwards(row, edge, max_gap):
@@ -419,7 +607,8 @@ def _label(words, box, kind, pt):
         text = _join_leftwards(row, x0, 40 * pt)
         if not _clean(text):
             # Above it: a caption over the line or in the top of its box.
-            above = [w for w in words if y0 - 18 * pt <= w[3] <= y0 + 2 * pt
+            cand = words.band(y0 - 36 * pt, y0 + 2 * pt) if isinstance(words, _WordIndex) else words
+            above = [w for w in cand if y0 - 18 * pt <= w[3] <= y0 + 2 * pt
                      and w[2] > x0 - 4 * pt and w[0] < x1]
             if above:
                 last = max(w[3] for w in above)
@@ -427,7 +616,8 @@ def _label(words, box, kind, pt):
                     (w for w in above if w[3] >= last - h), key=lambda w: w[0]))[:80]
         if not _clean(text):
             # Below it: a caption printed under a fill line ("Signature", "Print Name").
-            below = [w for w in words if y1 - 2 * pt <= w[1] <= y1 + 14 * pt
+            cand = words.band(y1 - 2 * pt, y1 + 32 * pt) if isinstance(words, _WordIndex) else words
+            below = [w for w in cand if y1 - 2 * pt <= w[1] <= y1 + 14 * pt
                      and w[2] > x0 - 4 * pt and w[0] < x1]
             if below:
                 first = min(w[1] for w in below)
@@ -733,16 +923,17 @@ def _reading_turn(page, chars):
     """The way to turn the page so its text reads across, plus the words at
     that turn so the caller doesn't recompute them."""
     own = page.get_rotation() % 360
-    own_words = _words(chars, _transform(page, own)[0])
+    cropbox = page.get_cropbox()
+    own_words = _words(chars, _transform(page, own)[0], cropbox=cropbox, turn=own)
     own_score = sum(len(w[4]) for w in own_words if len(w[4]) >= 3)
-    alnum = sum(1 for ch, _ in chars if ch.isalnum())
+    alnum = sum(1 for ch, _ in chars if ch is not None and ch.isalnum())
     if alnum == 0 or own_score >= 0.65 * alnum:
         return own, own_words
     best, best_words, best_score = own, own_words, own_score
     for turn in (0, 90, 180, 270):
         if turn == own:
             continue
-        words = _words(chars, _transform(page, turn)[0])
+        words = _words(chars, _transform(page, turn)[0], cropbox=cropbox, turn=turn)
         score = sum(len(w[4]) for w in words if len(w[4]) >= 3)
         if score > best_score * 1.5 + 10:
             best, best_words, best_score = turn, words, score
@@ -884,13 +1075,15 @@ def _line_field_span(words, fx0, fx1, ltop, lbottom, clear, page_h, pt):
     return y0, y1
 
 
-def _detect_page(page, textpage, quick=False):
+def _extract_page(page, textpage, quick=False):
+    """Extract PDFium page data (text, vector paths, and grayscale numpy array)
+    under PDFIUM_LOCK so pure-CPU analysis can run concurrently off-lock."""
     core.show_whole_page(page)
     if quick and max(page.get_size()) > QUICK_MAX_SIDE:
-        return []
+        return None
     width, height = page.get_size()
     if abs(width * height) * SCALE * SCALE > core.MAX_RENDER_PIXELS:
-        return []  # a poster or a sheet metres wide: not a form, and too big to trace
+        return None  # a poster or a sheet metres wide: not a form, and too big to trace
     chars_raw = _chars(textpage)
     turn, words = _reading_turn(page, chars_raw)
     to_px, to_pdf = _transform(page, turn)
@@ -902,51 +1095,61 @@ def _detect_page(page, textpage, quick=False):
     page_w = max(1, round(abs(p1x - p0x)))
     page_h = max(1, round(abs(p1y - p0y)))
 
-    chars = [(box, ch) for w in words for ch, box in zip(w[4], w[5])]
     vec = _vector_lines(page, to_px, 5 * pt, page_w, page_h, quick=quick)
     if vec is not None:
         flat, upright, too_many = vec
         if too_many:
-            return []
+            return None
+        chars = [(box, ch) for w in words for ch, box in zip(w[4], w[5])]
         underscores = _underscore_lines(chars, pt)
         if underscores:
             flat = sorted(list(flat) + underscores)
         dotted = _dot_leaders(chars, pt)
-        if not flat and not upright and not dotted:
-            # Pure text page with no vector lines/boxes/dots: still check glyph checkboxes/radios.
-            ink = None
-        else:
-            # Render at 72 dpi (4x fewer pixels than SCALE=2) purely for ink-occupancy checks.
+        arr = None
+        if flat or upright or dotted:
             bitmap = page.render(scale=1, grayscale=True, rotation=extra)
             try:
-                arr = bitmap.to_numpy()
-                if arr.ndim == 3:
-                    arr = arr[:, :, 0]
+                raw_arr = bitmap.to_numpy()
+                if raw_arr.ndim == 3:
+                    raw_arr = raw_arr[:, :, 0]
+                arr = raw_arr.copy()
                 if quick:
-                    arr = arr.copy()
                     _blank_pictures(page, arr, to_px, coord_scale=1.0 / SCALE)
-                ink = _Ink(arr, coord_scale=1.0 / SCALE)
             finally:
                 bitmap.close()
+        return ("vector", page_w, page_h, words, chars, flat, upright, dotted, arr, to_pdf, quick)
+
+    bitmap = page.render(scale=SCALE, grayscale=True, rotation=extra)
+    try:
+        raw_arr = bitmap.to_numpy()
+        if raw_arr.ndim == 3:
+            raw_arr = raw_arr[:, :, 0]
+        arr = raw_arr.copy()
+        if quick:
+            _blank_pictures(page, arr, to_px)
+        page_h, page_w = arr.shape
+    finally:
+        bitmap.close()
+    chars = [(box, ch) for w in words for ch, box in zip(w[4], w[5])]
+    return ("scan", page_w, page_h, words, chars, None, None, None, arr, to_pdf, quick)
+
+
+def _analyze_page(payload):
+    """Pure-CPU page analysis (thread-safe, no PDFium calls)."""
+    if payload is None:
+        return []
+    mode, page_w, page_h, words, chars, flat, upright, dotted, arr, to_pdf, quick = payload
+    pt = SCALE
+    widx = _WordIndex(words)
+    if mode == "vector":
+        ink = _Ink(arr, coord_scale=1.0 / SCALE) if arr is not None else None
         slant = 0
     else:
-        bitmap = page.render(scale=SCALE, grayscale=True, rotation=extra)
-        try:
-            arr = bitmap.to_numpy()
-            if arr.ndim == 3:
-                arr = arr[:, :, 0]
-            if quick:
-                arr = arr.copy()
-                _blank_pictures(page, arr, to_px)
-            page_h, page_w = arr.shape
-            ink = _Ink(arr)
-            flat, upright = _lines(arr, 5 * pt)
-        finally:
-            bitmap.close()
+        ink = _Ink(arr)
+        flat, upright = _lines(arr, 6 * pt)
         if quick and len(flat) + len(upright) > QUICK_MAX_STROKES:
             return []
         dotted = _dot_leaders(chars, pt)
-        # How slanted the page is (a scan): rise per pixel of the long lines.
         slants = sorted((s[5] - s[4] + 1 - s[3]) / (s[2] - s[1]) for s in flat if s[2] - s[1] > 100 * pt)
         slant = slants[len(slants) // 2] if slants else 0
 
@@ -997,7 +1200,7 @@ def _detect_page(page, textpage, quick=False):
                 options.append((below, "multiline" if free_below > 40 * pt and w > 60 else "text"))
             ix0, iy0, ix1, iy1 = inner
             caption = " ".join(
-                w[4] for w in words
+                w[4] for w in widx.band(iy0 - 20 * pt, iy1 + 20 * pt)
                 if w[2] > ix0 and w[0] < ix1 and w[3] > iy0 and w[1] < iy1 and overlap(w[:4], inner) > 0.5
             ).strip()
             if free_right >= 40 * pt and h >= 9 and caption.endswith(":"):
@@ -1015,7 +1218,7 @@ def _detect_page(page, textpage, quick=False):
             if i in used or x1 - x0 < MIN_LINE * pt:
                 continue
             if x1 - x0 > 0.7 * page_w and not _clean(_join_leftwards(
-                    _row_words(words, y - 10 * pt, y + 4 * pt), x0 + 2 * pt, 40 * pt)):
+                    _row_words(widx, y - 10 * pt, y + 4 * pt), x0 + 2 * pt, 40 * pt)):
                 # A long line with no "Label:" before it is a divider, unless
                 # it's one of several lines to write on (a "Comments" area).
                 if not any(8 * pt <= abs(o[0] - y) <= 40 * pt and abs(o[1] - x0) <= 6 * pt
@@ -1031,7 +1234,7 @@ def _detect_page(page, textpage, quick=False):
                     continue
                 fx0 = fx0 + 2 * pt if a else fx0
                 box_x1 = fx1 - (2 * pt if b < x1 - x0 else 0)
-                box_y0, box_y1 = _line_field_span(words, fx0, box_x1, ltop, lbottom, clear, page_h, pt)
+                box_y0, box_y1 = _line_field_span(widx, fx0, box_x1, ltop, lbottom, clear, page_h, pt)
                 found.append(((fx0, box_y0, box_x1, box_y1), "text"))
 
     # Tick boxes and round buttons drawn as characters.
@@ -1044,17 +1247,19 @@ def _detect_page(page, textpage, quick=False):
     for box, kind in sorted(found, key=lambda f: (f[0][2] - f[0][0]) * (f[0][3] - f[0][1])):
         if (box[2] - box[0]) < 4 * pt or (box[3] - box[1]) < 4 * pt:
             continue
-        if any(overlap(box, k[0]) > 0.3 for k in keep):
+        bx0, by0, bx1, by1 = box
+        if any(bx1 > k[0][0] and bx0 < k[0][2] and by1 > k[0][1] and by0 < k[0][3]
+               and overlap(box, k[0]) > 0.3 for k in keep):
             continue
         keep.append((box, kind))
 
     fields = []
     for box, kind in keep:
-        name = _label(words, box, kind, pt)
+        name = _label(widx, box, kind, pt)
         if kind in ("text", "multiline") and SIGNATURE.search(name) and box[2] - box[0] >= 60 * pt:
             kind = "signature"
         fields.append({"box": box, "type": kind, "name": name})
-    fields += _radio_groups(circles, words, pt, keep)
+    fields += _radio_groups(circles, widx, pt, keep)
 
     out = []
     for f in sorted(fields, key=lambda f: (round(f["box"][1] / (6 * pt)), f["box"][0])):
@@ -1068,6 +1273,10 @@ def _detect_page(page, textpage, quick=False):
                 item[key] = f[key]
         out.append(item)
     return _quick_strict(out) if quick else out
+
+
+def _detect_page(page, textpage, quick=False):
+    return _analyze_page(_extract_page(page, textpage, quick=quick))
 
 
 def _staircase(fields):
@@ -1194,6 +1403,8 @@ def detect(path, password=None, pages=None, quick=False):
     "type": text/multiline/checkbox/signature/radio, "name", "value" (radio
     buttons)}]}. ``pages`` limits it to some pages (1-based numbers);
     ``quick`` leaves out pages that would take long and can't be forms."""
+    from concurrent.futures import ThreadPoolExecutor
+    import os
     import pypdfium2 as pdfium
 
     reader = core.open_pdf(path, password)
@@ -1201,29 +1412,56 @@ def detect(path, password=None, pages=None, quick=False):
         return {}
     if quick and _is_cad_drawing(reader):
         return {}
-    existing = forms.existing_fields(path, password)
+    existing = forms.existing_fields(path, password, _reader=reader)
     taken = {f["name"] for items in existing.values() for f in items}
     found = {}
+
+    def _finish(number, fields):
+        old = [f["rect"] for f in existing.get(number, [])]
+        if old:
+            fields = [f for f in fields if not any(overlap(f["rect"], r) > 0.3 for r in old)]
+        if fields:
+            found[number] = fields
+
     with core.PDFIUM_LOCK:
         try:
             doc = pdfium.PdfDocument(str(path), password=password)
         except pdfium.PdfiumError as exc:
             raise core.PdfManagerError(f"{path} can't be read ({exc})") from None
         try:
-            numbers = [n for n in (pages or range(1, len(doc) + 1)) if 1 <= n <= len(doc)]
-            for done, number in enumerate(numbers[:MAX_PAGES]):
-                progress.report(done, min(len(numbers), MAX_PAGES), "looking for fields on page")
-                page = doc[number - 1]
-                textpage = page.get_textpage()
-                try:
-                    fields = _detect_page(page, textpage, quick)
-                finally:
-                    textpage.close()
-                    page.close()
-                old = [f["rect"] for f in existing.get(number, [])]
-                fields = [f for f in fields if not any(overlap(f["rect"], r) > 0.3 for r in old)]
-                if fields:
-                    found[number] = fields
+            todo = [n for n in (pages or range(1, len(doc) + 1)) if 1 <= n <= len(doc)][:MAX_PAGES]
+            total = len(todo)
+            if total <= 1:
+                for done, number in enumerate(todo):
+                    progress.report(done, total, "looking for fields on page")
+                    page = doc[number - 1]
+                    textpage = page.get_textpage()
+                    try:
+                        payload = _extract_page(page, textpage, quick)
+                    finally:
+                        textpage.close()
+                        page.close()
+                    _finish(number, _analyze_page(payload))
+            else:
+                workers = min(4, total, max(2, os.cpu_count() or 2))
+                max_inflight = workers * 2
+                pending = []
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    for done, number in enumerate(todo):
+                        progress.report(done, total, "looking for fields on page")
+                        page = doc[number - 1]
+                        textpage = page.get_textpage()
+                        try:
+                            payload = _extract_page(page, textpage, quick)
+                        finally:
+                            textpage.close()
+                            page.close()
+                        pending.append((number, pool.submit(_analyze_page, payload)))
+                        if len(pending) >= max_inflight:
+                            pno, fut = pending.pop(0)
+                            _finish(pno, fut.result())
+                    for pno, fut in pending:
+                        _finish(pno, fut.result())
         finally:
             doc.close()
     return _named(found, taken)

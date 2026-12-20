@@ -142,10 +142,10 @@ def _rect_of(annot):
             round(max(x0, x1), 1), round(max(y0, y1), 1)]
 
 
-def existing_fields(path, password=None):
+def existing_fields(path, password=None, *, _reader=None):
     """The form fields already in a PDF: {1-based page: [{"rect", "name",
     "type"}]}, with rectangles in PDF points (origin bottom left)."""
-    reader = core.open_pdf(path, password)
+    reader = _reader if _reader is not None else core.open_pdf(path, password)
     found = {}
     for number, _, annot, field in _widgets(reader.pages):
         found.setdefault(number, []).append({
