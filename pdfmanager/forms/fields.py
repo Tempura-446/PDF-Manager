@@ -426,7 +426,7 @@ def add_fields(path, output, fields, border=True, font_size=0, password=None):
             widget[NameObject("/T")] = TextStringObject(name)
             widget[NameObject("/TU")] = TextStringObject(name)  # what screen readers say
             if kind in ("text", "multiline"):
-                size = font_size or (10 if kind == "multiline" else 0)
+                size = font_size or 0
                 flags |= MULTILINE if kind == "multiline" else 0
                 actions = DictionaryObject()
                 scripts = _format_scripts(field)
@@ -536,7 +536,7 @@ def _retype(writer, acroform, field, shown, kind, wanted, change, number):
     if kind == "signature" and wanted != "signature":
         _fonts(writer, acroform)
         if "/DA" not in field and not any("/DA" in a for a in shown):
-            field[NameObject("/DA")] = TextStringObject(f"/Helv {10 if wanted == 'multiline' else 0} Tf 0 g")
+            field[NameObject("/DA")] = TextStringObject("/Helv 0 Tf 0 g")
     if wanted == "signature":
         field[NameObject("/FT")] = NameObject("/Sig")
         acroform[NameObject("/SigFlags")] = NumberObject(int(acroform.get("/SigFlags", 0)) | 1)

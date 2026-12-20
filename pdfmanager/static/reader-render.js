@@ -722,6 +722,7 @@ export const ReaderRender = (Base) => class extends Base {
           const sec = byId.get(a.id);
           if (sec) layer.append(sec);
         }
+        this._wireAutoFitFields(layer, annots);
         this._wireFormActions(layer, annots, source.id);
       }).catch(() => {});
     });
@@ -992,6 +993,61 @@ export const ReaderRender = (Base) => class extends Base {
       const box = input.closest("[data-annotation-id]");
       const label = box?.title || this.fieldNames.names.get(input.dataset.elementId || box?.dataset.annotationId);
       if (label) input.setAttribute("aria-label", label);
+    }
+  }
+
+  /** Auto-fit font size for auto-sized (/DA 0 Tf) text & multiline fields so
+   *  text longer than the box shrinks smoothly to stay visible instead of
+   *  scrolling out of view and disappearing. */
+  _wireAutoFitFields(layer, annots) {
+    if (!layer || !Array.isArray(annots)) return;
+    for (const a of annots) {
+      if (a.fieldType !== "Tx" || a.comb) continue;
+      if (a.defaultAppearanceData?.fontSize > 0) continue;  // fixed font size: leave alone
+      const sec = layer.querySelector(`[data-annotation-id="${CSS.escape(a.id)}"]`);
+      if (!sec) continue;
+      const el = sec.querySelector('textarea, input[type="text"], input:not([type])');
+      if (!el || el.dataset.zpdfAutoFitWired) continue;
+      el.dataset.zpdfAutoFitWired = "1";
+      const isMulti = el.tagName === "TEXTAREA";
+      const baseStyle = el.style.fontSize || "";
+      const fit = () => {
+        if (!el.isConnected) return;
+        let basePx = parseFloat(el.dataset.zpdfBaseFontPx || "0");
+        if (!basePx || !Number.isFinite(basePx)) {
+          if (baseStyle) el.style.fontSize = baseStyle;
+          basePx = parseFloat(getComputedStyle(el).fontSize) || 12;
+          el.dataset.zpdfBaseFontPx = String(basePx);
+        }
+        el.style.fontSize = basePx + "px";
+        if (!el.value) return;
+        const avail = isMulti ? el.clientHeight : el.clientWidth;
+        if (!avail) return;
+        const overflows = () => (isMulti
+          ? el.scrollHeight > el.clientHeight + 1
+          : el.scrollWidth > el.clientWidth + 1);
+        if (!overflows()) return;
+        const minPx = Math.max(4.5, basePx * 0.35);
+        let lo = minPx, hi = basePx, best = minPx;
+        for (let step = 0; step < 7; step++) {
+          const mid = (lo + hi) / 2;
+          el.style.fontSize = mid.toFixed(2) + "px";
+          if (overflows()) {
+            hi = mid;
+          } else {
+            best = mid;
+            lo = mid;
+          }
+        }
+        el.style.fontSize = best.toFixed(2) + "px";
+      };
+      el.addEventListener("input", fit);
+      el.addEventListener("change", fit);
+      el.addEventListener("blur", () => {
+        fit();
+        if (!isMulti && el.scrollWidth <= el.clientWidth + 1) el.scrollLeft = 0;
+      });
+      if (el.value) requestAnimationFrame(fit);
     }
   }
 
