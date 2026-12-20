@@ -15,7 +15,7 @@ from pdfmanager import core, scan, textlayer
 from pdfmanager.textlayer import Word
 from pdfmanager.ocr._facade import _ocr_attr
 from pdfmanager.ocr.engines import (
-    HIGH_RENDER_DPI, MAX_RENDER_SIDE, PIP_TESSERACT, RENDER_DPI, SCRIPT_NAMES, TESSERACT_LINK,
+    HIGH_RENDER_DPI, MAX_RENDER_SIDE, Line, PIP_TESSERACT, RENDER_DPI, SCRIPT_NAMES, TESSERACT_LINK,
     _best_script, _codes, _tesseract_missing, builtin_available, choose_engine, script_for, tesseract_available,
 )
 from pdfmanager.ocr.models import _best_model, _check_quality, _language_model, default_gpu, default_quality
@@ -511,6 +511,7 @@ def _refine_tables(image, lines, script=None, quality="standard"):
         max_cell_retries=16 if quality in ("best", "fast") else 48,
         # (Not when a test stands in for the engine's reading.)
         read_line_fn=(lambda crop: read_line(crop, script, quality)) if _ocr_attr("_read", _read) is _ORIG_READ else None,
+        line_type=Line,
     )
 
 

@@ -388,11 +388,9 @@ def _ink_line_crop(image, box):
     return crop, (x0 + int(left), y0 + int(top), x0 + int(right) + 1, y0 + int(bottom) + 1)
 
 
-def _line_from_text(text, box, confidence):
-    """A one-line reading as a Line over ``box``, its words given slices of
-    the box in proportion to their length."""
-    from pdfmanager.ocr.engines import Line
-
+def _line_from_text(text, box, confidence, line_type):
+    """A one-line reading as a ``line_type`` (ocr's Line) over ``box``, its
+    words given slices of the box in proportion to their length."""
     x0, y0, x1, y1 = box
     parts = text.split()
     per_char = (x1 - x0) / max(len(text), 1)
@@ -402,7 +400,7 @@ def _line_from_text(text, box, confidence):
         pos = start + len(part)
         wx0, wx1 = x0 + start * per_char, x0 + pos * per_char
         words.append(Word(part, [(wx0, y0), (wx1, y0), (wx1, y1), (wx0, y1)], confidence))
-    return Line(text, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], confidence, words)
+    return line_type(text, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], confidence, words)
 
 
 def _crop_cell(image, box):
@@ -469,7 +467,7 @@ def _column_is_numeric(cell_texts):
     return hits / len(body) >= 0.6
 
 
-def refine_tables(image, lines, read_crop_fn=None, max_cell_retries=48, read_line_fn=None):
+def refine_tables(image, lines, read_crop_fn=None, max_cell_retries=48, read_line_fn=None, line_type=None):
     """Detect ruled and unruled tables on a scanned page, read/refine cells
     individually (including a digits-focused second reading for numeric cells),
     and return all page lines with table cells in strict row-by-row order.
@@ -479,8 +477,15 @@ def refine_tables(image, lines, read_crop_fn=None, max_cell_retries=48, read_lin
     (a hundredth of a second, where the detector, scaling a thin crop up to
     page size, takes about one); only an unsure reading, or a taller cell,
     gets the full ``read_crop_fn`` reading, at most ``max_cell_retries``
-    of them."""
+    of them. ``line_type`` is the class of the lines it makes (ocr's Line,
+    passed in so this module needn't import ocr); without it, the type of
+    the given lines, and no recogniser-only reading when there are none.
+    """
     from pdfmanager import progress
+
+    line_type = line_type or (type(lines[0]) if lines else None)
+    if line_type is None:
+        read_line_fn = None
 
     heights = [_line_bbox(line)[3] - _line_bbox(line)[1] for line in lines]
     one_line_px = ONE_LINE_FACTOR * statistics.median(heights) if heights else ONE_LINE_PX
@@ -558,7 +563,7 @@ def refine_tables(image, lines, read_crop_fn=None, max_cell_retries=48, read_lin
                                 text, conf = "", -1.0
                             text = text.strip()
                             if text and conf >= LINE_READ_CONFIDENCE:
-                                retry_lines = [_line_from_text(text, ink_box, conf)]
+                                retry_lines = [_line_from_text(text, ink_box, conf, line_type)]
                             elif (not cell_lines and 0.0 <= conf and not any(ch.isalnum() for ch in text)
                                   and (conf < SPECKLE_CONFIDENCE or set(text) <= SPECKLE_MARKS)):
                                 continue  # a blank cell with scanner speckle: neither reading finds words

@@ -41,7 +41,7 @@ def test_one_line_cells_are_read_without_the_detector():
     table = ocrtables.detect_ruled_tables(image)[0]
     read_crop, crop_calls = _counter([])
     read_line, line_calls = _counter(("X", 0.99))
-    lines = ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line)
+    lines = ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line, line_type=Line)
     assert crop_calls == []
     assert line_calls, "the inked cells are read"
     texts = _cell_texts(lines, table)
@@ -55,7 +55,7 @@ def test_unsure_line_reads_fall_back_to_the_full_read():
     image = ocrpages.ruled_table()[0]
     read_crop, crop_calls = _counter([])
     read_line, line_calls = _counter(("X", 0.5))
-    ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line, max_cell_retries=999)
+    ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line, line_type=Line, max_cell_retries=999)
     assert line_calls and len(crop_calls) == len(line_calls)
 
 
@@ -83,7 +83,7 @@ def test_two_line_cells_keep_the_full_read():
                      [Word("Name", [(120, 114), (240, 114), (240, 154), (120, 154)], 0.3)])
     read_crop, crop_calls = _counter([])
     read_line, line_calls = _counter(("X", 0.99))
-    ocrtables.refine_tables(image, [page_line], read_crop_fn=read_crop, read_line_fn=read_line)
+    ocrtables.refine_tables(image, [page_line], read_crop_fn=read_crop, read_line_fn=read_line, line_type=Line)
     assert len(crop_calls) == 1  # the address cell: two lines
     assert len(line_calls) == 3
 
@@ -95,7 +95,7 @@ def test_slivers_are_not_reread():
     band = [r for r in range(len(table["rows"]) - 1) if table["rows"][r + 1] - table["rows"][r] < 20]
     read_crop, crop_calls = _counter([])
     read_line, line_calls = _counter(("X", 0.99))
-    lines = ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line)
+    lines = ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line, line_type=Line)
     texts = _cell_texts(lines, table)
     assert not any(r in band for r, _c in texts)
     assert crop_calls == [] and len(line_calls) == 4
@@ -112,7 +112,7 @@ def test_a_specked_empty_cell_is_not_read_twice():
     def read_line(crop):
         return ("|", 0.6) if crop.width < 200 else ("X", 0.99)
 
-    ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line)
+    ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line, line_type=Line)
     assert crop_calls == []
 
 
@@ -141,7 +141,7 @@ def test_two_lines_at_normal_leading_keep_the_full_read():
                                  (1, 2): ["Total amount due", "4"]})
     read_crop, crop_calls = _counter([])
     read_line, line_calls = _counter(("X", 0.99))
-    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=read_line)
+    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=read_line, line_type=Line)
     assert len(crop_calls) == 2 and line_calls == []
 
 
@@ -153,7 +153,7 @@ def test_a_cell_with_two_page_lines_keeps_the_full_read():
     lines += [unsure("Wid", 272), unsure("get", 290)]  # two lines in one cell
     read_crop, crop_calls = _counter([])
     read_line, line_calls = _counter(("X", 0.99))
-    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=read_line)
+    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=read_line, line_type=Line)
     assert len(crop_calls) == 1 and line_calls == []
 
 
@@ -164,7 +164,7 @@ def test_a_failing_line_read_falls_back_to_the_full_read():
     def broken(_crop):
         raise RuntimeError("DirectML device removed")
 
-    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=broken)
+    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=broken, line_type=Line)
     assert len(crop_calls) == 1  # the Widget cell, read the old way
 
 
@@ -175,7 +175,7 @@ def test_faint_cells_still_get_a_reading():
     ImageDraw.Draw(image).text((720, 274), "pencil note", font=ocrpages._font(30), fill=220)  # 35 levels off white
     read_crop, crop_calls = _counter([])
     read_line, _ = _counter(("X", 0.99))
-    ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line)
+    ocrtables.refine_tables(image, [], read_crop_fn=read_crop, read_line_fn=read_line, line_type=Line)
     assert len(crop_calls) == 1
 
 
@@ -186,7 +186,7 @@ def test_a_lone_dash_is_not_taken_for_speckle():
     def read_line(crop):
         return ("\u2014", 0.7) if crop.width < 120 else ("X", 0.99)  # a dash, not sure enough to take
 
-    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=read_line)
+    ocrtables.refine_tables(image, lines, read_crop_fn=read_crop, read_line_fn=read_line, line_type=Line)
     assert len(crop_calls) == 1  # still gets the full reading, as before
 
 
