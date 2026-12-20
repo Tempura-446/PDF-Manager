@@ -542,3 +542,77 @@ def test_reader_makes_a_printed_form_fillable(tmp_path, app):
     body, headers = multipart({"password": ""}, [("file", blank)])
     status, _, res = call(base, token, "/api/form/fillable", body, headers)
     assert status == 400 and "no fields found" in json.loads(res)["error"]
+
+
+def test_detect_comb_boxes_below_line_captions_and_filled_bar_rules(tmp_path):
+    """Comb character boxes merge into one text field instead of N checkboxes,
+    captions printed beneath a line name & classify it, and thin filled-bar
+    rules + light-gray hairline borders are detected accurately."""
+    p = tmp_path / "modern_form.pdf"
+    c = canvas.Canvas(str(p), pagesize=letter)
+    c.setFont("Helvetica", 11)
+    # 1. Comb boxes: 5 edge-touching 14x14pt square cells for ZIP code
+    c.drawString(72, 703, "ZIP Code:")
+    for i in range(5):
+        c.rect(140 + i * 14, 700, 14, 14)
+    # 2. Spaced-apart checkboxes remain checkboxes
+    c.rect(72, 650, 10, 10)
+    c.drawString(88, 651, "Home")
+    c.rect(160, 650, 10, 10)
+    c.drawString(176, 651, "Work")
+    # 3. Thin filled-bar rule (as emitted by Word / Chrome HTML-to-PDF)
+    c.drawString(72, 600, "Department:")
+    c.setFillGray(0.2)
+    c.rect(150, 598, 220, 0.8, stroke=0, fill=1)
+    c.setFillGray(0.0)
+    # 4. Light-gray hairline box (0.5pt, RGB ~210)
+    c.setStrokeGray(0.82)
+    c.setLineWidth(0.5)
+    c.drawString(72, 550, "Reference:")
+    c.rect(150, 544, 180, 18, stroke=1, fill=0)
+    c.setStrokeGray(0.0)
+    c.setLineWidth(1.0)
+    # 5. Below-line captions (Signature & Print Name)
+    c.line(72, 480, 260, 480)
+    c.setFont("Helvetica", 8)
+    c.drawString(76, 468, "Signature of Applicant")
+    c.line(300, 480, 490, 480)
+    c.drawString(304, 468, "Print Name")
+    c.showPage()
+    c.save()
+
+    fields = _by_name(formdetect.detect(p))
+    assert "ZIP Code" in fields and fields["ZIP Code"]["type"] == "text"
+    zip_r = fields["ZIP Code"]["rect"]
+    assert zip_r[2] - zip_r[0] >= 64  # merged across all 5 comb boxes (~70pt)
+    assert fields["Home"]["type"] == "checkbox"
+    assert fields["Work"]["type"] == "checkbox"
+    assert "Department" in fields and fields["Department"]["type"] == "text"
+    assert "Reference" in fields and fields["Reference"]["type"] == "text"
+    assert "Signature of Applicant" in fields and fields["Signature of Applicant"]["type"] == "signature"
+    assert "Print Name" in fields and fields["Print Name"]["type"] == "text"
+
+
+def test_fillable_fields_auto_fit_text_and_multiline(tmp_path):
+    """Both single-line and multiline fields created with default font_size=0
+    use /Helv 0 Tf 0 g (auto-fit) so overflowing text shrinks to stay visible,
+    and the reader wires live auto-fit sizing in reader-render.js."""
+    src = make_form(tmp_path / "form.pdf")
+    found = formdetect.detect(src)
+    out = tmp_path / "autofit.pdf"
+    forms.add_fields(src, out, [{**f, "page": pg} for pg, items in found.items() for f in items])
+    reader = PdfReader(out)
+    annots = {str(a.get_object().get("/T", "")): a.get_object() for a in reader.pages[0]["/Annots"]}
+    assert str(annots["Full name"]["/DA"]) == "/Helv 0 Tf 0 g"
+    assert str(annots["Comments"]["/DA"]) == "/Helv 0 Tf 0 g"
+    details = {f["name"]: f for f in forms.field_details(out)[1]}
+    assert details["Full name"]["font_size"] == 0
+    assert details["Comments"]["font_size"] == 0
+
+    static = Path(__file__).resolve().parent.parent / "pdfmanager" / "static"
+    render_js = (static / "reader-render.js").read_text(encoding="utf-8")
+    reader_css = (static / "reader.css").read_text(encoding="utf-8")
+    assert "_wireAutoFitFields(layer, annots)" in render_js
+    assert "zpdfAutoFitWired" in render_js
+    assert ".annotationLayer .textWidgetAnnotation input" in reader_css
+

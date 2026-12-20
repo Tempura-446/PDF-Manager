@@ -33,23 +33,49 @@ SIGNATURE = re.compile(r"\b(signature|signed|sign here|unterschrift|firma)\b", r
 
 
 # --------------------------------------------------------------------------
-# Lines from pixels
+# Lines from pixels (vectorized NumPy)
 # --------------------------------------------------------------------------
 
-_RUN = re.compile(rb"\x00+(?:[^\x00]\x00+)*")  # dark pixels, single-pixel gaps bridged
+def _runs_np(dark, min_len):
+    """Horizontal runs of dark pixels from a 2D bool array: [(row, x0, x1)]
+    (x1 exclusive). Single-pixel horizontal gaps are bridged. Uses O(log(min_len))
+    bitwise-AND doubling to discard non-line rows before run extraction."""
+    import numpy as np
 
-
-def _runs(data, width, height, min_len):
-    """Horizontal runs of dark pixels: [(row, x0, x1)] (x1 exclusive)."""
-    out = []
-    for y in range(height):
-        row = data[y * width:(y + 1) * width]
-        if b"\x00" not in row:
-            continue
-        for m in _RUN.finditer(row):
-            if m.end() - m.start() >= min_len:
-                out.append((y, m.start(), m.end()))
-    return out
+    h, w = dark.shape
+    if h == 0 or w < min_len:
+        return []
+    if w >= 3:
+        bridged = dark.copy()
+        bridged[:, 1:-1] |= dark[:, :-2] & dark[:, 2:]
+    else:
+        bridged = dark
+    # Doubling erosion: a pixel survives iff at least min_len consecutive
+    # pixels starting there are True. Erases text strokes in ~4 SIMD passes.
+    eroded = bridged
+    span = 1
+    while span * 2 <= min_len:
+        eroded = eroded[:, :-span] & eroded[:, span:]
+        span *= 2
+    rem = min_len - span
+    if rem > 0:
+        eroded = eroded[:, :-rem] & eroded[:, rem:]
+    active_rows = np.flatnonzero(eroded.any(axis=1))
+    if active_rows.size == 0:
+        return []
+    sub = bridged[active_rows]
+    padded = np.empty((sub.shape[0], w + 2), dtype=np.int8)
+    padded[:, 0] = 0
+    padded[:, -1] = 0
+    padded[:, 1:-1] = sub
+    diff = np.diff(padded, axis=1)
+    s_rows, starts = np.nonzero(diff == 1)
+    _, ends = np.nonzero(diff == -1)
+    keep = (ends - starts) >= min_len
+    if not np.any(keep):
+        return []
+    orig_rows = active_rows[s_rows[keep]]
+    return list(zip(orig_rows.tolist(), starts[keep].tolist(), ends[keep].tolist()))
 
 
 def _segments(runs, slack=2):
@@ -122,16 +148,14 @@ def _segments(runs, slack=2):
     return sorted(tuple(k) for k in kept)
 
 
-def _lines(image, min_len):
-    """Horizontal and vertical lines in a page image (mode "L"):
+def _lines(arr, min_len):
+    """Horizontal and vertical lines in a page grayscale numpy array (H, W):
     ([(y, x0, x1, t, top, bottom)], [(x, y0, y1, t, left, right)]) in pixels."""
-    from PIL import Image
+    import numpy as np
 
-    mask = image.point(lambda v: 0 if v < LINE else 255)
-    w, h = mask.size
-    flat = _segments(_runs(mask.tobytes(), w, h, min_len))
-    turned = mask.transpose(Image.Transpose.TRANSPOSE)  # columns become rows
-    upright = _segments(_runs(turned.tobytes(), h, w, min_len))
+    dark = arr < LINE
+    flat = _segments(_runs_np(dark, min_len))
+    upright = _segments(_runs_np(np.ascontiguousarray(dark.T), min_len))
     limit = MAX_THICK * SCALE
     return ([s for s in flat if s[3] <= limit], [s for s in upright if s[3] <= limit])
 
@@ -221,62 +245,89 @@ def _cells(flat, upright, tol=3):
 
 
 # --------------------------------------------------------------------------
-# Empty space
+# Empty space (fast boolean NumPy slices)
 # --------------------------------------------------------------------------
 
 class _Ink:
-    """How much is written where, in a page image."""
+    """How much is written where, in a page grayscale numpy array (H, W).
+    ``coord_scale`` maps caller pixel coordinates into ``arr`` coordinates
+    (1.0 when ``arr`` was rendered at ``SCALE``, 0.5 when rendered at 72 dpi)."""
 
-    def __init__(self, image):
-        self.mask = image.point(lambda v: 0 if v < INK else 255)
-        self.w, self.h = self.mask.size
+    def __init__(self, arr, coord_scale=1.0):
+        self._dark = arr < INK
+        self.h, self.w = self._dark.shape
+        self._s = coord_scale
+        self._inv = 1 if coord_scale >= 1.0 else max(1, round(1.0 / coord_scale))
 
-    def _crop(self, x0, y0, x1, y1):
-        x0, y0 = max(0, int(x0)), max(0, int(y0))
-        x1, y1 = min(self.w, int(x1)), min(self.h, int(y1))
+    def _slice(self, x0, y0, x1, y1):
+        s = self._s
+        x0, y0 = max(0, int(x0 * s)), max(0, int(y0 * s))
+        x1, y1 = min(self.w, int(x1 * s + 0.5)), min(self.h, int(y1 * s + 0.5))
         if x1 <= x0 or y1 <= y0:
             return None
-        return self.mask.crop((x0, y0, x1, y1))
+        return self._dark[y0:y1, x0:x1]
 
     def count(self, box):
-        crop = self._crop(*box)
-        return 0 if crop is None else crop.histogram()[0]
+        import numpy as np
+
+        sub = self._slice(*box)
+        return 0 if sub is None else int(np.count_nonzero(sub))
 
     def empty(self, box, specks=2):
-        crop = self._crop(*box)
-        return crop is not None and crop.histogram()[0] <= specks
+        import numpy as np
+
+        sub = self._slice(*box)
+        if sub is None:
+            return False
+        limit = specks if self._inv == 1 else max(1, specks // self._inv)
+        return int(np.count_nonzero(sub)) <= limit
 
     def rows(self, box):
         """Dark pixels in each row of ``box``."""
-        crop = self._crop(*box)
-        if crop is None:
+        import numpy as np
+
+        sub = self._slice(*box)
+        if sub is None:
             return []
-        w, data = crop.size[0], crop.tobytes()
-        return [data[i:i + w].count(0) for i in range(0, len(data), w)]
+        sums = sub.sum(axis=1)
+        if self._inv > 1:
+            sums = np.repeat(sums, self._inv)
+        return sums.tolist()
 
     def columns(self, box):
-        from PIL import Image
+        import numpy as np
 
-        crop = self._crop(*box)
-        if crop is None:
+        sub = self._slice(*box)
+        if sub is None:
             return []
-        turned = crop.transpose(Image.Transpose.TRANSPOSE)
-        w, data = turned.size[0], turned.tobytes()
-        return [data[i:i + w].count(0) for i in range(0, len(data), w)]
+        sums = sub.sum(axis=0)
+        if self._inv > 1:
+            sums = np.repeat(sums, self._inv)
+        return sums.tolist()
 
 
-def _empty_runs(counts, min_len, specks=0):
-    """(start, end) of the runs of near-empty entries at least min_len long."""
+def _empty_runs(counts, min_len, specks=0, bridge=0):
+    """(start, end) of the runs of near-empty entries at least min_len long.
+    When ``bridge > 0``, stray specks up to ``bridge`` columns wide between
+    empty runs are bridged so scan dust doesn't split a fill line in half."""
     runs, start = [], None
     for i, c in enumerate(counts + [specks + 1]):
         if c <= specks:
             if start is None:
                 start = i
         elif start is not None:
-            if i - start >= min_len:
-                runs.append((start, i))
+            runs.append((start, i))
             start = None
-    return runs
+    if bridge > 0 and len(runs) > 1:
+        merged = [runs[0]]
+        for a, b in runs[1:]:
+            pa, pb = merged[-1]
+            if a - pb <= bridge:
+                merged[-1] = (pa, b)
+            else:
+                merged.append((a, b))
+        runs = merged
+    return [(a, b) for a, b in runs if b - a >= min_len]
 
 
 # --------------------------------------------------------------------------
@@ -374,6 +425,14 @@ def _label(words, box, kind, pt):
                 last = max(w[3] for w in above)
                 text = " ".join(w[4] for w in sorted(
                     (w for w in above if w[3] >= last - h), key=lambda w: w[0]))[:80]
+        if not _clean(text):
+            # Below it: a caption printed under a fill line ("Signature", "Print Name").
+            below = [w for w in words if y1 - 2 * pt <= w[1] <= y1 + 14 * pt
+                     and w[2] > x0 - 4 * pt and w[0] < x1]
+            if below:
+                first = min(w[1] for w in below)
+                text = " ".join(w[4] for w in sorted(
+                    (w for w in below if w[1] <= first + max(h, 12 * pt)), key=lambda w: w[0]))[:80]
     return _clean(text)
 
 
@@ -424,6 +483,229 @@ def _dot_leaders(chars, pt):
     return [(y, x0, x1, 0, y, y) for x0, y, x1, n in runs if n >= 8]
 
 
+def _underscore_lines(chars, pt):
+    """Rows of four or more underscores, as horizontal fill lines at their baseline."""
+    runs, cur = [], None
+    for box, ch in chars:
+        if ch == "_" and cur and abs(box[3] - cur[1]) <= 2 * pt and -1 * pt <= box[0] - cur[2] <= 3 * pt:
+            cur[2] = max(cur[2], box[2])
+            cur[1] = max(cur[1], box[3])
+            cur[4] = min(cur[4], box[1])
+            cur[3] += 1
+        elif ch == "_":
+            cur = [box[0], box[3], box[2], 1, box[1]]
+            runs.append(cur)
+        else:
+            cur = None
+    return [(y, x0, x1, max(1.0, y - top), top, y) for x0, y, x1, n, top in runs if n >= 4]
+
+
+def _merge_vector_lines(segs, gap=2.5):
+    """Merge collinear overlapping or touching vector segments [(pos, a, b, t, lo, hi)]."""
+    if not segs:
+        return []
+    merged, by_row = [], {}
+    for pos, a, b, t, lo, hi in sorted(segs, key=lambda s: (s[1], s[0])):
+        match = None
+        for r in range(int(pos) - 2, int(pos) + 3):
+            for j in by_row.get(r, ()):
+                if abs(j[0] - pos) <= 2.0 and a <= j[2] + gap and b >= j[1] - gap:
+                    match = j
+                    break
+            if match is not None:
+                break
+        if match is None:
+            m = [pos, a, b, t, lo, hi]
+            merged.append(m)
+            by_row.setdefault(int(pos), []).append(m)
+        else:
+            match[1] = min(match[1], a)
+            match[2] = max(match[2], b)
+            match[3] = max(match[3], t)
+            match[4] = min(match[4], lo)
+            match[5] = max(match[5], hi)
+    return sorted(tuple(m) for m in merged)
+
+
+def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
+    """Extract horizontal and vertical vector lines directly from PDFium
+    FPDF_PAGEOBJ_PATH objects (including nested Form XObjects). Returns
+    ``(flat, upright, too_many)`` in pixel coords, or ``None`` if the page
+    is a scan / image-based form that needs pixel line tracing."""
+    import ctypes
+    import math
+    import pypdfium2.raw as raw
+
+    flat_raw, upright_raw = [], []
+    has_printed_text = False
+    has_any_image = False
+    has_scan_image = False
+    seg_budget = 0
+    max_thick = MAX_THICK * SCALE
+    page_area = max(1.0, page_w * page_h)
+
+    r_c, g_c, b_c, a_c = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    fill_mode, stroke_flag = ctypes.c_int(), ctypes.c_int()
+    stroke_w = ctypes.c_float()
+    px_c, py_c = ctypes.c_float(), ctypes.c_float()
+    mat_c = raw.FS_MATRIX()
+    bl, bb, br, bt = ctypes.c_float(), ctypes.c_float(), ctypes.c_float(), ctypes.c_float()
+
+    def _is_visible_color(fn, obj_raw):
+        if not fn(obj_raw, ctypes.byref(r_c), ctypes.byref(g_c), ctypes.byref(b_c), ctypes.byref(a_c)):
+            return True
+        if a_c.value < 30:
+            return False
+        lum = 0.299 * r_c.value + 0.587 * g_c.value + 0.114 * b_c.value
+        return lum < 235.0
+
+    def _compose(p, c):
+        pa, pb, pc, pd, pe, pf = p
+        ca, cb, cc, cd, ce, cf = c
+        return (
+            pa * ca + pc * cb,
+            pb * ca + pd * cb,
+            pa * cc + pc * cd,
+            pb * cc + pd * cd,
+            pa * ce + pc * cf + pe,
+            pb * ce + pd * cf + pf,
+        )
+
+    def _emit_seg(x0, y0, x1, y1, thick):
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        if dy <= 1.5 and dx >= min_len:
+            a, b = (x0, x1) if x0 <= x1 else (x1, x0)
+            y = (y0 + y1) / 2
+            half = thick / 2
+            flat_raw.append((y, a, b, thick, y - half, y + half))
+        elif dx <= 1.5 and dy >= min_len:
+            a, b = (y0, y1) if y0 <= y1 else (y1, y0)
+            x = (x0 + x1) / 2
+            half = thick / 2
+            upright_raw.append((x, a, b, thick, x - half, x + half))
+
+    def _walk(count, getter, container, parent_m, depth):
+        nonlocal has_printed_text, has_any_image, has_scan_image, seg_budget
+        for idx in range(count):
+            obj = getter(container, idx)
+            if not obj:
+                continue
+            otype = raw.FPDFPageObj_GetType(obj)
+            if otype == raw.FPDF_PAGEOBJ_TEXT:
+                if not has_printed_text:
+                    if raw.FPDFTextObj_GetTextRenderMode(obj) not in (
+                            raw.FPDF_TEXTRENDERMODE_INVISIBLE, raw.FPDF_TEXTRENDERMODE_CLIP):
+                        has_printed_text = True
+            elif otype == raw.FPDF_PAGEOBJ_IMAGE:
+                has_any_image = True
+                if not has_scan_image and raw.FPDFPageObj_GetBounds(
+                        obj, ctypes.byref(bl), ctypes.byref(bb), ctypes.byref(br), ctypes.byref(bt)):
+                    xs, ys = zip(to_px(bl.value, bb.value), to_px(br.value, bt.value))
+                    area = max(0.0, max(xs) - min(xs)) * max(0.0, max(ys) - min(ys))
+                    if area >= 0.5 * page_area:
+                        has_scan_image = True
+            elif otype == raw.FPDF_PAGEOBJ_FORM and depth < 4:
+                raw.FPDFPageObj_GetMatrix(obj, ctypes.byref(mat_c))
+                cm = _compose(parent_m, (mat_c.a, mat_c.b, mat_c.c, mat_c.d, mat_c.e, mat_c.f))
+                fc = raw.FPDFFormObj_CountObjects(obj)
+                if fc > 0:
+                    _walk(fc, raw.FPDFFormObj_GetObject, obj, cm, depth + 1)
+                    if quick and seg_budget > QUICK_MAX_STROKES:
+                        return
+            elif otype == raw.FPDF_PAGEOBJ_PATH:
+                raw.FPDFPath_GetDrawMode(obj, ctypes.byref(fill_mode), ctypes.byref(stroke_flag))
+                if not stroke_flag.value and not fill_mode.value:
+                    continue
+                n = raw.FPDFPath_CountSegments(obj)
+                if n < 2:
+                    continue
+                seg_budget += n
+                if quick and seg_budget > QUICK_MAX_STROKES:
+                    return
+                stroke_ok = bool(stroke_flag.value) and _is_visible_color(raw.FPDFPageObj_GetStrokeColor, obj)
+                fill_ok = bool(fill_mode.value) and _is_visible_color(raw.FPDFPageObj_GetFillColor, obj)
+                if not stroke_ok and not fill_ok:
+                    continue
+                raw.FPDFPageObj_GetMatrix(obj, ctypes.byref(mat_c))
+                ma, mb, mc, md, me, mf = _compose(
+                    parent_m, (mat_c.a, mat_c.b, mat_c.c, mat_c.d, mat_c.e, mat_c.f))
+                mscale = math.hypot(ma, mb) or 1.0
+                thick = 1.0
+                if stroke_ok:
+                    if raw.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(stroke_w)):
+                        thick = max(1.0, stroke_w.value * mscale * SCALE)
+                    if thick > max_thick:
+                        stroke_ok = False
+                if not stroke_ok and not fill_ok:
+                    continue
+                sub_pts = []
+                sx = sy = cx = cy = 0.0
+                has_cur = False
+                for si in range(n):
+                    seg = raw.FPDFPath_GetPathSegment(obj, si)
+                    if not seg:
+                        continue
+                    stype = raw.FPDFPathSegment_GetType(seg)
+                    raw.FPDFPathSegment_GetPoint(seg, ctypes.byref(px_c), ctypes.byref(py_c))
+                    gx = ma * px_c.value + mc * py_c.value + me
+                    gy = mb * px_c.value + md * py_c.value + mf
+                    nx, ny = to_px(gx, gy)
+                    closed = bool(raw.FPDFPathSegment_GetClose(seg))
+                    if stype == raw.FPDF_SEGMENT_MOVETO:
+                        if fill_ok and 4 <= len(sub_pts) <= 5:
+                            xs = [p[0] for p in sub_pts]
+                            ys = [p[1] for p in sub_pts]
+                            rx0, rx1, ry0, ry1 = min(xs), max(xs), min(ys), max(ys)
+                            rw, rh = rx1 - rx0, ry1 - ry0
+                            if rh <= max_thick and rw >= min_len:
+                                flat_raw.append(((ry0 + ry1) / 2, rx0, rx1, max(1.0, rh), ry0, ry1))
+                            elif rw <= max_thick and rh >= min_len:
+                                upright_raw.append(((rx0 + rx1) / 2, ry0, ry1, max(1.0, rw), rx0, rx1))
+                        sx = cx = nx
+                        sy = cy = ny
+                        has_cur = True
+                        sub_pts = [(nx, ny)]
+                    elif stype == raw.FPDF_SEGMENT_LINETO and has_cur:
+                        if stroke_ok:
+                            _emit_seg(cx, cy, nx, ny, thick)
+                        cx, cy = nx, ny
+                        sub_pts.append((nx, ny))
+                        if closed:
+                            if stroke_ok:
+                                _emit_seg(cx, cy, sx, sy, thick)
+                            if fill_ok and 4 <= len(sub_pts) <= 5:
+                                xs = [p[0] for p in sub_pts]
+                                ys = [p[1] for p in sub_pts]
+                                rx0, rx1, ry0, ry1 = min(xs), max(xs), min(ys), max(ys)
+                                rw, rh = rx1 - rx0, ry1 - ry0
+                                if rh <= max_thick and rw >= min_len:
+                                    flat_raw.append(((ry0 + ry1) / 2, rx0, rx1, max(1.0, rh), ry0, ry1))
+                                elif rw <= max_thick and rh >= min_len:
+                                    upright_raw.append(((rx0 + rx1) / 2, ry0, ry1, max(1.0, rw), rx0, rx1))
+                            sub_pts = []
+                            has_cur = False
+                    elif stype == raw.FPDF_SEGMENT_BEZIERTO:
+                        cx, cy = nx, ny
+                        sub_pts = []  # curved subpath: not a straight bar rule
+                if fill_ok and 4 <= len(sub_pts) <= 5:
+                    xs = [p[0] for p in sub_pts]
+                    ys = [p[1] for p in sub_pts]
+                    rx0, rx1, ry0, ry1 = min(xs), max(xs), min(ys), max(ys)
+                    rw, rh = rx1 - rx0, ry1 - ry0
+                    if rh <= max_thick and rw >= min_len:
+                        flat_raw.append(((ry0 + ry1) / 2, rx0, rx1, max(1.0, rh), ry0, ry1))
+                    elif rw <= max_thick and rh >= min_len:
+                        upright_raw.append(((rx0 + rx1) / 2, ry0, ry1, max(1.0, rw), rx0, rx1))
+
+    top_count = raw.FPDFPage_CountObjects(page.raw)
+    _walk(top_count, raw.FPDFPage_GetObject, page.raw, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 0)
+    if quick and seg_budget > QUICK_MAX_STROKES:
+        return [], [], True
+    if (not has_printed_text and has_scan_image) or (has_any_image and not flat_raw and not upright_raw and not has_printed_text):
+        return None
+    return _merge_vector_lines(flat_raw), _merge_vector_lines(upright_raw), False
+
+
 def overlap(a, b):
     """The share of the smaller box that the two boxes have in common."""
     w = min(a[2], b[2]) - max(a[0], b[0])
@@ -448,16 +730,23 @@ def _glyph_boxes(words, glyphs):
 
 
 def _reading_turn(page, chars):
-    """The way to turn the page so its text reads across: the page's own
-    turn, unless its text runs up or down the page as shown."""
+    """The way to turn the page so its text reads across, plus the words at
+    that turn so the caller doesn't recompute them."""
     own = page.get_rotation() % 360
-    best, best_score = own, None
-    for turn in dict.fromkeys((own, 0, 90, 180, 270)):
+    own_words = _words(chars, _transform(page, own)[0])
+    own_score = sum(len(w[4]) for w in own_words if len(w[4]) >= 3)
+    alnum = sum(1 for ch, _ in chars if ch.isalnum())
+    if alnum == 0 or own_score >= 0.65 * alnum:
+        return own, own_words
+    best, best_words, best_score = own, own_words, own_score
+    for turn in (0, 90, 180, 270):
+        if turn == own:
+            continue
         words = _words(chars, _transform(page, turn)[0])
         score = sum(len(w[4]) for w in words if len(w[4]) >= 3)
-        if best_score is None or score > best_score * 1.5 + 10:
-            best, best_score = turn, score
-    return best
+        if score > best_score * 1.5 + 10:
+            best, best_words, best_score = turn, words, score
+    return best, best_words
 
 
 # The reader's quick look at a file it has just opened (nobody asked): pages
@@ -468,7 +757,7 @@ QUICK_MAX_SIDE = 1500      # points: just over the long side of A3 and Tabloid
 QUICK_MAX_STROKES = 12000
 
 
-def _blank_pictures(page, image, to_px):
+def _blank_pictures(page, arr, to_px, coord_scale=1.0):
     """Paint the page's photos and screenshots white before lines are
     looked for: the edges in a picture are not boxes to write in (found on
     Windows: a brochure and a software guide were offered "Make it
@@ -477,7 +766,6 @@ def _blank_pictures(page, image, to_px):
     a cover photo behind printed text is not."""
     import pypdfium2 as pdfium
     import pypdfium2.raw as raw
-    from PIL import ImageDraw
 
     printed = False  # text people read (a scan's recognised text is invisible)
     for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_TEXT], max_depth=3):
@@ -485,20 +773,65 @@ def _blank_pictures(page, image, to_px):
                                                                raw.FPDF_TEXTRENDERMODE_CLIP):
             printed = True
             break
-    width, height = image.size
-    draw = ImageDraw.Draw(image)
+    height, width = arr.shape
     for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], max_depth=3):
         try:
             left, bottom, right, top = obj.get_bounds()
         except pdfium.PdfiumError:
             continue
         xs, ys = zip(to_px(left, bottom), to_px(right, top))
-        box = (max(min(xs), 0), max(min(ys), 0), min(max(xs), width), min(max(ys), height))
-        if box[2] <= box[0] or box[3] <= box[1]:
+        x0 = max(int(min(xs) * coord_scale), 0)
+        y0 = max(int(min(ys) * coord_scale), 0)
+        x1 = min(int(max(xs) * coord_scale + 0.5), width)
+        y1 = min(int(max(ys) * coord_scale + 0.5), height)
+        if x1 <= x0 or y1 <= y0:
             continue
-        if not printed and (box[2] - box[0]) * (box[3] - box[1]) >= 0.6 * width * height:
+        if not printed and (x1 - x0) * (y1 - y0) >= 0.6 * width * height:
             continue  # the page's own scan
-        draw.rectangle(box, fill=255)
+        arr[y0:y1, x0:x1] = 255
+
+
+def _merge_comb_boxes(square_cells, words, pt):
+    """Merge horizontal runs of 3+ edge-touching identical-height empty square
+    cells (e.g. ZIP code, SSN, Date character boxes) into a single text field;
+    keep standalone or spaced-apart square boxes as checkboxes."""
+    if len(square_cells) < 3:
+        return [((x0 + 1, y0 + 1, x1 - 1, y1 - 1), "checkbox") for x0, y0, x1, y1 in square_cells]
+    ordered = sorted(square_cells, key=lambda c: (round(c[1] / (4 * pt)), c[0]))
+    runs = []
+    for cell in ordered:
+        x0, y0, x1, y1 = cell
+        cw = x1 - x0
+        placed = False
+        for run in runs:
+            px0, py0, px1, py1 = run[-1]
+            pw = px1 - px0
+            if (abs(y0 - py0) <= 2 * pt and abs(y1 - py1) <= 2 * pt
+                    and -2 * pt <= x0 - px1 <= 3 * pt
+                    and abs(cw - pw) <= max(3 * pt, 0.25 * max(cw, pw))):
+                # Ensure no text sits between the two boxes
+                gap_has_text = any(
+                    w[2] > px1 and w[0] < x0 and w[3] > min(y0, py0) and w[1] < max(y1, py1)
+                    for w in words
+                )
+                if not gap_has_text:
+                    run.append(cell)
+                    placed = True
+                    break
+        if not placed:
+            runs.append([cell])
+    out = []
+    for run in runs:
+        if len(run) >= 3:
+            fx0 = min(c[0] for c in run) + 2
+            fy0 = min(c[1] for c in run) + 2
+            fx1 = max(c[2] for c in run) - 2
+            fy1 = max(c[3] for c in run) - 2
+            out.append(((fx0, fy0, fx1, fy1), "text"))
+        else:
+            for x0, y0, x1, y1 in run:
+                out.append(((x0 + 1, y0 + 1, x1 - 1, y1 - 1), "checkbox"))
+    return out
 
 
 def _line_field_span(words, fx0, fx1, ltop, lbottom, clear, page_h, pt):
@@ -544,7 +877,7 @@ def _line_field_span(words, fx0, fx1, ltop, lbottom, clear, page_h, pt):
         y0 = max(top - clear + pt, ltop - 22 * pt, ly0 - pad)
         y1 = min(page_h, max(lbottom + 1.5 * pt, ly1 + pad))
         if y1 - y0 < 8 * pt:
-            y0 = max(top - clear + pt, y1 - max(lh + 2 * pad, 10 * pt))
+            y0 = max(top - clear + pt, y1 - max(lh + 2 * pad, 11 * pt))
         return y0, y1
     y0 = top - min(clear, 13 * pt) + pt
     y1 = min(page_h, lbottom + 1.5 * pt)
@@ -558,96 +891,148 @@ def _detect_page(page, textpage, quick=False):
     width, height = page.get_size()
     if abs(width * height) * SCALE * SCALE > core.MAX_RENDER_PIXELS:
         return []  # a poster or a sheet metres wide: not a form, and too big to trace
-    chars = _chars(textpage)
-    turn = _reading_turn(page, chars)
+    chars_raw = _chars(textpage)
+    turn, words = _reading_turn(page, chars_raw)
     to_px, to_pdf = _transform(page, turn)
     pt = SCALE
     extra = (turn - page.get_rotation()) % 360
-    image = page.render(scale=SCALE, grayscale=True, rotation=extra).to_pil().convert("L")
-    page_w, page_h = image.size
-    if quick:
-        _blank_pictures(page, image, to_px)
-    ink = _Ink(image)
-    words = _words(chars, to_px)
+    cx0, cy0, cx1, cy1 = page.get_cropbox()
+    p0x, p0y = to_px(cx0, cy0)
+    p1x, p1y = to_px(cx1, cy1)
+    page_w = max(1, round(abs(p1x - p0x)))
+    page_h = max(1, round(abs(p1y - p0y)))
+
     chars = [(box, ch) for w in words for ch, box in zip(w[4], w[5])]
-    flat, upright = _lines(image, 5 * pt)
-    if quick and len(flat) + len(upright) > QUICK_MAX_STROKES:
-        return []
-    # How slanted the page is (a scan): rise per pixel of the long lines.
-    slants = sorted((s[5] - s[4] + 1 - s[3]) / (s[2] - s[1]) for s in flat if s[2] - s[1] > 100 * pt)
-    slant = slants[len(slants) // 2] if slants else 0
+    vec = _vector_lines(page, to_px, 5 * pt, page_w, page_h, quick=quick)
+    if vec is not None:
+        flat, upright, too_many = vec
+        if too_many:
+            return []
+        underscores = _underscore_lines(chars, pt)
+        if underscores:
+            flat = sorted(list(flat) + underscores)
+        dotted = _dot_leaders(chars, pt)
+        if not flat and not upright and not dotted:
+            # Pure text page with no vector lines/boxes/dots: still check glyph checkboxes/radios.
+            ink = None
+        else:
+            # Render at 72 dpi (4x fewer pixels than SCALE=2) purely for ink-occupancy checks.
+            bitmap = page.render(scale=1, grayscale=True, rotation=extra)
+            try:
+                arr = bitmap.to_numpy()
+                if arr.ndim == 3:
+                    arr = arr[:, :, 0]
+                if quick:
+                    arr = arr.copy()
+                    _blank_pictures(page, arr, to_px, coord_scale=1.0 / SCALE)
+                ink = _Ink(arr, coord_scale=1.0 / SCALE)
+            finally:
+                bitmap.close()
+        slant = 0
+    else:
+        bitmap = page.render(scale=SCALE, grayscale=True, rotation=extra)
+        try:
+            arr = bitmap.to_numpy()
+            if arr.ndim == 3:
+                arr = arr[:, :, 0]
+            if quick:
+                arr = arr.copy()
+                _blank_pictures(page, arr, to_px)
+            page_h, page_w = arr.shape
+            ink = _Ink(arr)
+            flat, upright = _lines(arr, 5 * pt)
+        finally:
+            bitmap.close()
+        if quick and len(flat) + len(upright) > QUICK_MAX_STROKES:
+            return []
+        dotted = _dot_leaders(chars, pt)
+        # How slanted the page is (a scan): rise per pixel of the long lines.
+        slants = sorted((s[5] - s[4] + 1 - s[3]) / (s[2] - s[1]) for s in flat if s[2] - s[1] > 100 * pt)
+        slant = slants[len(slants) // 2] if slants else 0
 
     found = []  # (box in pixels, kind)
+    square_cells = []
 
-    # Closed boxes: checkboxes and boxes or table cells to write in.
+    # Closed boxes: checkboxes, comb character boxes, and boxes or table cells to write in.
     used = set()
-    for cell in _cells(flat, upright):
-        x0, y0, x1, y1 = cell
-        w, h = (x1 - x0) / pt, (y1 - y0) / pt
-        if w < 5 or h < 5 or (w * h) * pt * pt > 0.4 * page_w * page_h:
-            continue
-        for i, (y, a, b, _t, ltop, lbottom) in enumerate(flat):
-            if (ltop - 4 <= y0 <= lbottom + 4 or ltop - 4 <= y1 <= lbottom + 4) and a <= x1 and b >= x0:
-                used.add(i)
-        dx, dy = 3 + slant * (y1 - y0), 3 + slant * (x1 - x0)  # clear of its edges
-        inner = (x0 + dx, y0 + dy, x1 - dx, y1 - dy)
-        if w <= 24 and h <= 24 and 0.75 <= w / h <= 1.33:
-            if w < 6 or h < 6:
+    if ink is not None and flat and upright:
+        for cell in _cells(flat, upright):
+            x0, y0, x1, y1 = cell
+            w, h = (x1 - x0) / pt, (y1 - y0) / pt
+            if w < 5 or h < 5 or (w * h) * pt * pt > 0.4 * page_w * page_h:
                 continue
-            # A tick box, unless it's a letter shaped like one (口).
-            inside = [ch for box, ch in chars if overlap(box, cell) > 0.5]
-            if any(ch.isalnum() for ch in inside):
+            for i, (y, a, b, _t, ltop, lbottom) in enumerate(flat):
+                if (ltop - 4 <= y0 <= lbottom + 4 or ltop - 4 <= y1 <= lbottom + 4) and a <= x1 and b >= x0:
+                    used.add(i)
+            dx, dy = 3 + slant * (y1 - y0), 3 + slant * (x1 - x0)  # clear of its edges
+            inner = (x0 + dx, y0 + dy, x1 - dx, y1 - dy)
+            if w <= 24 and h <= 24 and 0.75 <= w / h <= 1.33:
+                if w < 6 or h < 6:
+                    continue
+                # A tick box (or comb character box), unless it's a letter shaped like one (口).
+                inside = [
+                    ch for box, ch in chars
+                    if box[2] > x0 and box[0] < x1 and box[3] > y0 and box[1] < y1 and overlap(box, cell) > 0.5
+                ]
+                if any(ch.isalnum() for ch in inside):
+                    continue
+                if ink.empty(inner, specks=1):
+                    square_cells.append(cell)
                 continue
-            if ink.empty(inner, specks=1):
-                found.append(((x0 + 1, y0 + 1, x1 - 1, y1 - 1), "checkbox"))
-            continue
-        if h < 9:
-            continue
-        if ink.empty(inner, specks=3):
-            kind = "multiline" if h > 40 and w > 60 else "text"
-            found.append(((x0 + 2, y0 + 2, x1 - 2, y1 - 2), kind))
-            continue
-        # Writing on part of it: a caption at the top or on the left.
-        rows = ink.rows(inner)
-        free_below = next((i for i, c in enumerate(reversed(rows)) if c > 1), len(rows))
-        cols = ink.columns(inner)
-        free_right = next((i for i, c in enumerate(reversed(cols)) if c > 1), len(cols))
-        below = (x0 + 2, y1 - dy - free_below + 2 * pt, x1 - 2, y1 - 2)
-        right = (x1 - dx - free_right + 3 * pt, y0 + 2, x1 - 2, y1 - 2)
-        options = []
-        if free_below >= 11 * pt:
-            options.append((below, "multiline" if free_below > 40 * pt and w > 60 else "text"))
-        caption = " ".join(w[4] for w in words if overlap(w[:4], inner) > 0.5).strip()
-        if free_right >= 40 * pt and h >= 9 and caption.endswith(":"):
-            options.append((right, "multiline" if h > 40 and free_right > 60 * pt else "text"))
-        if options:
-            found.append(max(options, key=lambda o: (o[0][2] - o[0][0]) * (o[0][3] - o[0][1])))
+            if h < 9:
+                continue
+            if ink.empty(inner, specks=3):
+                kind = "multiline" if h > 40 and w > 60 else "text"
+                found.append(((x0 + 2, y0 + 2, x1 - 2, y1 - 2), kind))
+                continue
+            # Writing on part of it: a caption at the top or on the left.
+            rows = ink.rows(inner)
+            free_below = next((i for i, c in enumerate(reversed(rows)) if c > 1), len(rows))
+            cols = ink.columns(inner)
+            free_right = next((i for i, c in enumerate(reversed(cols)) if c > 1), len(cols))
+            below = (x0 + 2, y1 - dy - free_below + 2 * pt, x1 - 2, y1 - 2)
+            right = (x1 - dx - free_right + 3 * pt, y0 + 2, x1 - 2, y1 - 2)
+            options = []
+            if free_below >= 11 * pt:
+                options.append((below, "multiline" if free_below > 40 * pt and w > 60 else "text"))
+            ix0, iy0, ix1, iy1 = inner
+            caption = " ".join(
+                w[4] for w in words
+                if w[2] > ix0 and w[0] < ix1 and w[3] > iy0 and w[1] < iy1 and overlap(w[:4], inner) > 0.5
+            ).strip()
+            if free_right >= 40 * pt and h >= 9 and caption.endswith(":"):
+                options.append((right, "multiline" if h > 40 and free_right > 60 * pt else "text"))
+            if options:
+                found.append(max(options, key=lambda o: (o[0][2] - o[0][0]) * (o[0][3] - o[0][1])))
+
+    if square_cells:
+        found.extend(_merge_comb_boxes(square_cells, words, pt))
 
     # Lines to write on: the space above a line that isn't part of a box.
-    dotted = _dot_leaders(chars, pt)  # "Name ........" counts as a line too
     lines = list(flat) + dotted
-    for i, (y, x0, x1, t, ltop, lbottom) in enumerate(lines):
-        if i in used or x1 - x0 < MIN_LINE * pt:
-            continue
-        if x1 - x0 > 0.7 * page_w and not _clean(_join_leftwards(
-                _row_words(words, y - 10 * pt, y + 4 * pt), x0 + 2 * pt, 40 * pt)):
-            # A long line with no "Label:" before it is a divider, unless
-            # it's one of several lines to write on (a "Comments" area).
-            if not any(8 * pt <= abs(o[0] - y) <= 40 * pt and abs(o[1] - x0) <= 6 * pt
-                       and abs(o[2] - x1) <= 6 * pt for o in lines):
+    if ink is not None and lines:
+        for i, (y, x0, x1, t, ltop, lbottom) in enumerate(lines):
+            if i in used or x1 - x0 < MIN_LINE * pt:
                 continue
-        top = ltop - 1
-        band = (x0, top - 14 * pt, x1, top)
-        for a, b in _empty_runs(ink.columns(band), 30 * pt, specks=1):
-            fx0, fx1 = x0 + a, x0 + b
-            rows = ink.rows((fx0, top - 22 * pt, fx1, top))
-            clear = next((n for n, c in enumerate(reversed(rows)) if c > 1), len(rows))
-            if clear < 9 * pt:
-                continue
-            fx0 = fx0 + 2 * pt if a else fx0
-            box_x1 = fx1 - (2 * pt if b < x1 - x0 else 0)
-            box_y0, box_y1 = _line_field_span(words, fx0, box_x1, ltop, lbottom, clear, page_h, pt)
-            found.append(((fx0, box_y0, box_x1, box_y1), "text"))
+            if x1 - x0 > 0.7 * page_w and not _clean(_join_leftwards(
+                    _row_words(words, y - 10 * pt, y + 4 * pt), x0 + 2 * pt, 40 * pt)):
+                # A long line with no "Label:" before it is a divider, unless
+                # it's one of several lines to write on (a "Comments" area).
+                if not any(8 * pt <= abs(o[0] - y) <= 40 * pt and abs(o[1] - x0) <= 6 * pt
+                           and abs(o[2] - x1) <= 6 * pt for o in lines):
+                    continue
+            top = ltop - 1
+            band = (x0, top - 11 * pt, x1, top)
+            for a, b in _empty_runs(ink.columns(band), 30 * pt, specks=1, bridge=2 * pt):
+                fx0, fx1 = x0 + a, x0 + b
+                rows = ink.rows((fx0, top - 22 * pt, fx1, top))
+                clear = next((n for n, c in enumerate(reversed(rows)) if c > 1), len(rows))
+                if clear < 9 * pt:
+                    continue
+                fx0 = fx0 + 2 * pt if a else fx0
+                box_x1 = fx1 - (2 * pt if b < x1 - x0 else 0)
+                box_y0, box_y1 = _line_field_span(words, fx0, box_x1, ltop, lbottom, clear, page_h, pt)
+                found.append(((fx0, box_y0, box_x1, box_y1), "text"))
 
     # Tick boxes and round buttons drawn as characters.
     for box in _glyph_boxes(words, BOX_GLYPHS):

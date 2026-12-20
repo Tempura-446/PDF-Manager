@@ -4,6 +4,14 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.3.1
+
+Make Fillable Speed, Accuracy & Auto-Fit Overflow Fix:
+
+- **No More Disappearing Long Text (`reader-render.js`, `reader.css`, `forms/fields.py`)**: Wired live binary-search auto-fit font sizing (`_wireAutoFitFields`) on auto-sized (`/DA 0 Tf`) `<input>` and `<textarea>` form fields so text longer than a box smoothly shrinks to stay visible instead of scrolling/clipping out of view (and grows back when shortened), defaulted multiline fields to auto-fit `/Helv 0 Tf 0 g` so saved/printed PDFs shrink overflowing text cleanly, and tightened `.annotationLayer .textWidgetAnnotation` padding and borders.
+- **12.5x Faster Field Detection (`formdetect.py`)**: Added a C++ PDFium vector fast path (`_vector_lines`, `_underscore_lines`) that extracts stroked lines, rectangles, thin filled-bar rules, and nested Form XObject paths directly with 72 DPI ink-occupancy checks (`1,132 ms -> 90.9 ms` on a 5-page form), replaced the scanned-page fallback with SIMD bitwise-AND doubling erosion (`_runs_np`) and boolean NumPy slices (`_Ink`), and fast-pathed `_reading_turn` to reuse word lists.
+- **Higher Field Accuracy (`formdetect.py`)**: Merged runs of 3+ edge-touching empty square cells (ZIP, SSN, Date comb boxes) into a single text field instead of separate checkboxes (`_merge_comb_boxes`), added below-line caption fallback in `_label` (accurately naming and typing signature/print-name lines), caught thin filled-bar rules and light-gray hairline borders (`luminance < 235`), and bridged stray specks on fill-line bands.
+
 ## 3.3.0
 
 OCR Speed:
