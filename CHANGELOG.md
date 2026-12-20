@@ -4,7 +4,7 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
-## Unreleased
+## 3.3.0
 
 OCR Speed:
 
