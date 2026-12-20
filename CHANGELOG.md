@@ -4,6 +4,13 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.3.2
+
+Make Fillable Deep Performance Optimization (Digital & Scanned Forms):
+
+- **3.4x Faster Scanned Form Detection (`formdetect.py`)**: Split page detection into PDFium extraction (`_extract_page`) and thread-safe pure-CPU analysis (`_analyze_page`) pipelined across cores via a bounded `ThreadPoolExecutor`, pre-sorted `_cells()` intersection lines for O(log k) `bisect_right` slices, filtered thick strokes early in `_segments()`, and replaced generator-expression twin dedup with explicit early-break loops (5-page 200 DPI scanned form: `1,535 ms -> 446 ms`, `89.3 ms/page`).
+- **Faster Dense Digital Forms & Single PDF Parse (`formdetect.py`, `forms/_base.py`, `server/form_routes.py`)**: Reused `ctypes.c_double` buffers and skipped whitespace in `_chars()`, inlined the upright `turn == 0` transform in `_words()`, indexed words by vertical midpoint (`_WordIndex`) for O(log N) `_row_words()`/`_label()` lookups, reused the opened `pypdf` reader in `existing_fields()`, and added a pristine file-ID fast path on `/api/form/fillable` (dense 10-page 400-field form: `470 ms -> 287 ms`, `28.7 ms/page`).
+
 ## 3.3.1
 
 Make Fillable Speed, Accuracy & Auto-Fit Overflow Fix:

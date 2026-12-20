@@ -66,12 +66,17 @@ class FormRoutesMixin:
         """The reader's "Make it fillable": the fields of a printed form added
         to it; sends back the changed PDF (X-Pdfm-Fields: how many)."""
         fields, uploads = _parse_multipart(self.headers.get("Content-Type", ""), body)
-        if not uploads:
+        opened = self._opened_path(fields["id"]) if fields.get("id") else None
+        if opened is None and not uploads:
             raise UserError("no file")
         password = fields.get("password") or None
         with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
-            src, out = Path(tmp) / "file.pdf", Path(tmp) / "fillable.pdf"
-            src.write_bytes(uploads[0][2])
+            out = Path(tmp) / "fillable.pdf"
+            if opened is not None:
+                src = opened
+            else:
+                src = Path(tmp) / "file.pdf"
+                src.write_bytes(uploads[0][2])
             found = formdetect.detect(src, password)
             if not found:
                 raise UserError("no fields found: this page has no lines, boxes or tick boxes to "
