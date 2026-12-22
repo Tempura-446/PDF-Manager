@@ -357,6 +357,31 @@ def test_page_ids_are_tracked(app):
     assert "p1" not in srv.RequestHandlerClass.pages
 
 
+def test_a_request_handled_after_the_goodbye_does_not_keep_the_app(app):
+    """The page's goodbye can overtake a request it sent just before."""
+    base, token, srv = app
+    handler = srv.RequestHandlerClass
+    call(base, token, "/api/ping", b"", {"X-Pdfm-Page": "p1"})
+    call(base, token, f"/api/bye?token={token}&page=p1", b"")
+    assert call(base, token, "/api/ping", b"", {"X-Pdfm-Page": "p1"})[0] == 200  # still answered
+    assert "p1" not in handler.pages
+    t = time.monotonic()
+    gui.wait_until_closed(handler, poll=0.05, grace=0.2, idle=3)
+    assert time.monotonic() - t < 2
+
+
+def test_a_reloaded_page_keeps_the_app_after_the_old_ones_goodbye(app):
+    base, token, srv = app
+    handler = srv.RequestHandlerClass
+    call(base, token, "/api/ping", b"", {"X-Pdfm-Page": "p1"})
+    call(base, token, f"/api/bye?token={token}&page=p1", b"")
+    call(base, token, "/api/ping", b"", {"X-Pdfm-Page": "p2"})
+    call(base, token, "/api/ping", b"", {"X-Pdfm-Page": "p1"})  # late
+    t = time.monotonic()
+    gui.wait_until_closed(handler, poll=0.05, grace=0.2, idle=1)
+    assert time.monotonic() - t >= 0.8  # until p2 had been quiet for the idle time
+
+
 # -- headers and footers ------------------------------------------------------------------
 
 def test_headers_and_footers(tmp_path):

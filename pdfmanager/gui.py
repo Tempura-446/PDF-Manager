@@ -559,7 +559,7 @@ def make_server(port=0, desktop=False, open_paths=(), prefer=None, action=None, 
                                                "opened": opened, "allow_eval": desktop,
                                                "last_seen": time.monotonic(),
                                                "closed_at": None, "jobs": progress.JobStore(),
-                                               "pages": {}, "pages_lock": threading.Lock(),
+                                               "pages": {}, "gone_pages": set(), "pages_lock": threading.Lock(),
                                                "events": Events(),
                                                "saved_over": SavedOver(), "unsaved": UnsavedWork(),
                                                "work": WorkFolders(), "scans": scanpdf.ScanBoxes()})

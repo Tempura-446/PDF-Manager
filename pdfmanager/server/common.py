@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
 """Shared HTTP server helpers, state stores, and HandlerBase for ZPDF."""
 
+import contextlib
 import hashlib
 import hmac
 import importlib
@@ -670,6 +671,7 @@ class HandlerBase(BaseHTTPRequestHandler):
     results = None  # ResultCache
     jobs = None  # progress.JobStore
     pages = None  # open pages: id -> when last heard from
+    gone_pages = None  # ids of pages that said goodbye (each load of the page has a new id)
     events = None  # Events for the pages
     instance_secret = None  # see forward_to_running_app
     instance_mode = None
@@ -781,15 +783,14 @@ class HandlerBase(BaseHTTPRequestHandler):
         ok = secrets.compare_digest(self.headers.get("X-Pdfm-Token", ""), self.token)
         if ok:
             now = gui_hook("time", time).monotonic()
-            type(self).last_seen = now  # a page is still open
             page = self.headers.get("X-Pdfm-Page", "")[:64]
-            if page and self.pages is not None:
-                lock = getattr(self, "pages_lock", None)
-                if lock is not None:
-                    with lock:
+            with getattr(self, "pages_lock", None) or contextlib.nullcontext():
+                # A request sent just before the page closed can be handled
+                # after its goodbye: that doesn't make the page open again.
+                if not (page and self.gone_pages and page in self.gone_pages):
+                    type(self).last_seen = now  # a page is still open
+                    if page and self.pages is not None:
                         self.pages[page] = now
-                else:
-                    self.pages[page] = now
         return ok
 
     def _static(self, rel):
@@ -922,15 +923,14 @@ class HandlerBase(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(self.path.partition("?")[2])
         if not secrets.compare_digest(query.get("token", [""])[0], self.token):
             return self._error(HTTPStatus.FORBIDDEN, "missing or wrong token")
-        if self.pages is not None:
-            lock = getattr(self, "pages_lock", None)
-            if lock is not None:
-                with lock:
-                    self.pages.pop(query.get("page", [""])[0], None)
-            else:
-                self.pages.pop(query.get("page", [""])[0], None)
+        page = query.get("page", [""])[0][:64]
+        with getattr(self, "pages_lock", None) or contextlib.nullcontext():
+            if self.pages is not None:
+                self.pages.pop(page, None)
+            if page and self.gone_pages is not None:
+                self.gone_pages.add(page)
         if self.unsaved is not None:
-            self.unsaved.gone(query.get("page", [""])[0])
+            self.unsaved.gone(page)
         type(self).closed_at = gui_hook("time", time).monotonic()
         return self._send(HTTPStatus.OK, {"ok": True})
 

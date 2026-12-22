@@ -740,6 +740,7 @@ let restarting = false;
 const ping = () => { if (token) api("/api/ping", { method: "POST" }).catch(() => {}); };
 // Tell the server when the window closes, so the app stops right away.
 window.addEventListener("pagehide", () => { if (token) navigator.sendBeacon(`/api/bye?token=${encodeURIComponent(token)}&page=${pageId}`); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) ping(); });
 
 // Warn before closing the window with unsaved changes in the reader.
 window.addEventListener("beforeunload", (e) => { if (!restarting && reader && reader.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ""; } });

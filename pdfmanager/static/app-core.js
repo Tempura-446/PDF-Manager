@@ -184,9 +184,6 @@ function fieldError(input, text) {
   input.setAttribute("aria-describedby", [input.getAttribute("aria-describedby"), id].filter(Boolean).join(" "));
   input.addEventListener("input", function gone() { input.removeEventListener("input", gone); if (document.getElementById(id)) clearFieldErrors(); });
 }
-// Each window of the app tells the server it's there, so closing one window
-// doesn't stop the app while another is still open.
-const pageId = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)).slice(0, 36);
 /** "smooth", unless the system asks for less motion. */
 function smoothScroll() { return matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"; }
 async function api(path, options = {}) {
