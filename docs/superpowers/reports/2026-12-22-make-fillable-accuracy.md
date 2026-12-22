@@ -14,21 +14,24 @@ A field counts as found at IoU 0.3 or more (for tick boxes also when each
 centre is inside the other box). Rules were written against a development set.
 A first held-out set showed two regressions (captions under ruled lines, drop
 shadows); they were fixed, and the figures below come from a second held-out
-set scored once, afterwards. The files are not in the repository.
+set, afterwards. That set was scored once more after CI on Windows showed the
+inside of a large letter taken for a field; the fix came from generated pages
+in 40 fonts (787 such finds before it, 3 after, 2,910 in 3.4.0), not from the
+set. The files are not in the repository.
 
 ## Result (527 unseen pages, 15,228 fields)
 
 | | 3.4.0 | now |
 |---|---|---|
-| Digital: fields found | 75.2% | 82.1% |
-| Digital: finds that are right | 78.9% | 82.3% |
+| Digital: fields found | 75.2% | 82.2% |
+| Digital: finds that are right | 78.9% | 82.2% |
 | Digital: tick boxes found | 47.2% | 65.3% |
 | Scan: fields found | 59.9% | 66.0% |
-| Scan: finds that are right | 76.0% | 83.0% |
+| Scan: finds that are right | 76.0% | 84.0% |
 | Scan: tick boxes found | 44.8% | 54.5% |
 | Scan: false tick boxes | 710 | 73 |
 
-985 fields gained, 30 lost.
+985 fields gained, 27 lost.
 
 The key understates both versions. About 1 field in 7 on scans and 1 in 10 on
 digital pages has nothing printed where it goes; of the rest, 75% (scan, was

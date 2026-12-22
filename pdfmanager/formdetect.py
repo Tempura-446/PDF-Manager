@@ -1012,9 +1012,12 @@ def _tick_marks(arr, chars, pt, levels):
 def _in_rows(cells, pt):
     """The cells in rows of three or more that touch, as boxes for single
     letters and digits do."""
-    after = {}
+    after, by_left = {}, {}
+    for c in cells:
+        by_left.setdefault(int(c[0] // (4 * pt)), []).append(c)
     for a in cells:
-        for b in cells:
+        key = int(a[2] // (4 * pt))
+        for b in (c for k in (key - 1, key, key + 1) for c in by_left.get(k, ())):
             if abs(a[2] - b[0]) <= 3 * pt and abs(a[1] - b[1]) <= pt and abs(a[3] - b[3]) <= pt:
                 after[a] = b
     out = set()
@@ -1355,6 +1358,9 @@ def _analyze_page(payload):
     if ink is not None and (flat or edges) and upright:
         cells = _cells(sorted(flat + edges) if edges else flat, upright)
         blank = _BlankCells(cells, ink)
+        narrow = [c for c in cells if c[2] - c[0] < 12 * pt] if mode == "scan" and not quick else []
+        # (A letter's strokes make one too, the inside of an O; a form's come in rows.)
+        narrow = set(narrow) - set(_in_rows(narrow, pt))
         for cell in cells:
             x0, y0, x1, y1 = cell
             w, h = (x1 - x0) / pt, (y1 - y0) / pt
@@ -1379,6 +1385,8 @@ def _analyze_page(payload):
                     square_cells.append(cell)
                 continue
             if h < 9 or (mode == "scan" and not quick and w < 24 and not _square_corners(arr < LINE, cell)):
+                continue
+            if cell in narrow:
                 continue
             if ink.empty(inner, specks=3):
                 kind = "multiline" if h > 40 and w > 60 else "text"

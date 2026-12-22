@@ -77,6 +77,17 @@ def test_letters_on_a_scan_are_not_tick_boxes(tmp_path):
     assert _found(_scan(_page(tmp_path / "a.pdf", draw))) == []
 
 
+def test_the_inside_of_a_large_letter_is_not_a_field(tmp_path):
+    # Narrow round letters drawn as shapes: which font a system has decides
+    # whether real ones look like this (on Windows they did).
+    def draw(c):
+        c.setLineWidth(1.8)
+        for i in range(4):
+            c.roundRect(72 + i * 16, 600, 8, 13, 2.5)
+            c.line(84 + i * 16, 600, 84 + i * 16, 613)
+    assert _found(_scan(_page(tmp_path / "a.pdf", draw))) == []
+
+
 @pytest.mark.parametrize("scanned", [False, True])
 def test_short_blanks_beside_text(tmp_path, scanned):
     def draw(c):
