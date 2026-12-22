@@ -4,6 +4,16 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.4.1
+
+Make Fillable finds more on real forms, and ZPDF closes when its window does:
+
+- **More fields found (`formdetect.py`, `formmarks.py`)**: on 527 pages of real forms, Make Fillable now finds 82% of the fields on digital forms (was 75%) and 66% on scans (was 60%). New: tick boxes and round buttons recognised by their shape, short blanks such as `__/__/____`, dotted lines and long labelled lines on scans, boxes with digit marks, and tinted boxes with a question in them.
+- **Far fewer false tick boxes on scans**: 73 instead of 710 on the same pages. Letters such as O and D are rarely taken for boxes any more.
+- **Tables**: a label cell now names the empty cell beside it instead of becoming a field itself.
+- **A little slower for it**: about 68 ms for a digital file (was 34) and 129 ms for a scan (was 102). Opening a file is not slower.
+- **ZPDF no longer lingers after its window is closed (`server/common.py`, `early-open.js`)**: a request that arrived just after the window's goodbye could keep it running in the background for up to 5 minutes.
+
 ## 3.4.0
 
 Make Fillable v2, Faster Text Editing, Android Form Parity & SDK 37:
