@@ -27,7 +27,7 @@ _KOKORO_LOCK = threading.Lock()
 _KOKORO_INSTANCE = None
 
 KOKORO_FILES = (
-    ("kokoro-v1.0.onnx", "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"),
+    ("kokoro-v1.0.int8.onnx", "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"),
     ("voices-v1.0.bin", "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"),
 )
 
@@ -43,7 +43,14 @@ KOKORO_VOICES = (
 
 def _kokoro_paths():
     base = appdata.data_dir() / "models" / "kokoro"
-    return base / "kokoro-v1.0.onnx", base / "voices-v1.0.bin"
+    int8_model = base / "kokoro-v1.0.int8.onnx"
+    fp32_model = base / "kokoro-v1.0.onnx"
+    voices = base / "voices-v1.0.bin"
+    if int8_model.is_file() and int8_model.stat().st_size > 0:
+        return int8_model, voices
+    if fp32_model.is_file() and fp32_model.stat().st_size > 0:
+        return fp32_model, voices
+    return int8_model, voices
 
 
 def reset():

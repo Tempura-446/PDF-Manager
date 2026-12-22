@@ -60,8 +60,8 @@ _PACK_DEFS = (
         "id": "kokoro_tts",
         "name": "Kokoro-82M Neural TTS (Audiobook & Read-Aloud)",
         "category": "Audiobook",
-        "description": "Apache-2.0 offline neural voices (EN/JA/ZH) for Reader Read-Aloud and .wav Audiobook export.",
-        "approx_mb": 338,
+        "description": "Apache-2.0 INT8 ONNX offline neural voices (EN/JA/ZH) for Reader Read-Aloud and .wav Audiobook export.",
+        "approx_mb": 115,
     },
 )
 
