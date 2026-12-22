@@ -19,12 +19,13 @@ found again.
 import bisect
 import re
 
-from pdfmanager import core, forms, progress
+from pdfmanager import core, formmarks, forms, progress
 
 SCALE = 2           # pixels per point while tracing (144 dpi)
 LINE = 190          # a pixel this dark (0-255) or darker can be part of a line
 INK = 160           # ...and this dark counts as something written or printed
-MIN_LINE = 36       # points: the shortest line to write on
+MIN_LINE = 36       # points: the shortest line to write on, wherever it is
+MIN_BLANK = 12      # ...and the shortest one beside printed text ("__/__/____")
 MAX_THICK = 4       # points: thicker than this is a bar, not a line
 MAX_PAGES = 300
 BOX_GLYPHS = set("☐□▢❏❐❑❒⬜")
@@ -643,6 +644,40 @@ def _label(words, box, kind, pt):
 # A page
 # --------------------------------------------------------------------------
 
+def _bar_edges(arr, flat, pt):
+    """The upper and lower edges of dark bars (table headings), which close
+    the cells beside them but aren't lines to write on."""
+    dark = arr < INK
+    out = []
+    for rows, shift in ((dark[:-1] & ~dark[1:], 0), (dark[1:] & ~dark[:-1], 1)):
+        wide = (rows.sum(axis=1) >= MIN_LINE * pt).nonzero()[0]  # (few rows are)
+        for y, x0, x1 in _runs_np(rows[wide], MIN_LINE * pt):
+            y = int(wide[y]) + shift
+            if not any(abs(f[0] - y) <= 1.5 * pt and min(f[2], x1) - max(f[1], x0) > 0.5 * (x1 - x0)
+                       for f in flat):
+                out.append((y, x0, x1, 1, y, y))
+    return out
+
+
+def _dotted_rules(arr, flat, pt):
+    """Dotted and dashed lines to write on, in a picture of a page."""
+    import numpy as np
+
+    dark = arr < 215  # (small dots are pale once drawn at this size)
+    closed = formmarks.dotted(dark, pt)
+    out = []
+    for line in _segments(_runs_np(closed, MIN_LINE * pt), max_thick=round(1.5 * pt)):
+        y, x0, x1, _t, top, bottom = line
+        # Nothing sticks out of a rule; out of a row of letters, everything does.
+        over, under = (np.count_nonzero((arr[max(a, 0):max(b, 0), x0:x1] < LINE).any(axis=0))
+                       for a, b in ((top - 2 * pt, top), (bottom + 1, bottom + 1 + 2 * pt)))
+        if over + under > 0.04 * (x1 - x0):
+            continue
+        if not any(abs(f[0] - y) <= 2 * pt and min(f[2], x1) - max(f[1], x0) > 0 for f in flat):
+            out.append(line)
+    return out
+
+
 def _transform(page, turn):
     """Point (PDF) <-> pixel (top left origin) for a page shown turned
     ``turn`` degrees clockwise."""
@@ -687,7 +722,7 @@ def _dot_leaders(chars, pt):
 
 
 def _underscore_lines(chars, pt):
-    """Rows of four or more underscores, as horizontal fill lines at their baseline."""
+    """Rows of two or more underscores, as horizontal fill lines at their baseline."""
     runs, cur = [], None
     for box, ch in chars:
         if ch == "_" and cur and abs(box[3] - cur[1]) <= 2 * pt and -1 * pt <= box[0] - cur[2] <= 3 * pt:
@@ -700,7 +735,7 @@ def _underscore_lines(chars, pt):
             runs.append(cur)
         else:
             cur = None
-    return [(y, x0, x1, max(1.0, y - top), top, y) for x0, y, x1, n, top in runs if n >= 4]
+    return [(y, x0, x1, max(1.0, y - top), top, y) for x0, y, x1, n, top in runs if n >= 2]
 
 
 def _merge_vector_lines(segs, gap=2.5):
@@ -954,6 +989,53 @@ def _glyph_boxes(words, glyphs):
     return out
 
 
+def _tick_marks(arr, chars, pt, levels):
+    """Empty squares and circles in the page's picture that aren't letters."""
+    marks = []
+    # (A thick outline fills its own corners in at a light level; a hairline
+    # or a grey one is only there at a light one.)
+    for level in levels:
+        marks += [m for m in formmarks.tick_marks(arr < level, pt)
+                  if not any(overlap(m[0], k[0]) > 0.3 for k in marks)]
+    if not marks:
+        return []
+    out = []
+    for box, kind in marks:
+        # A symbol font's box can be coded as a letter: a square one is still a box.
+        if kind == "circle" and any(ch.isalnum() and overlap(box, b) > 0.5 for b, ch in chars
+                                    if b[2] > box[0] and b[0] < box[2] and b[3] > box[1] and b[1] < box[3]):
+            continue
+        out.append((box, kind))
+    return out
+
+
+def _in_rows(cells, pt):
+    """The cells in rows of three or more that touch, as boxes for single
+    letters and digits do."""
+    after = {}
+    for a in cells:
+        for b in cells:
+            if abs(a[2] - b[0]) <= 3 * pt and abs(a[1] - b[1]) <= pt and abs(a[3] - b[3]) <= pt:
+                after[a] = b
+    out = set()
+    for a, b in after.items():
+        if b in after:
+            out |= {a, b, after[b]}
+    return out
+
+
+def _same_box(a, b):
+    """Whether two boxes are about the same one, not just one in the other."""
+    return overlap(a, b) > 0.6 and all(
+        0.6 <= (a[k + 2] - a[k]) / max(b[k + 2] - b[k], 1) <= 1.7 for k in (0, 1))
+
+
+def _square_corners(dark, cell):
+    """Whether lines meet in all four corners of a traced cell."""
+    return all(dark[max(y - 2, 0):y + 3, max(x - 2, 0):x + 3].sum() >= 5
+               for x in (round(cell[0]), round(cell[2])) for y in (round(cell[1]), round(cell[3])))
+
+
 def _reading_turn(page, chars):
     """The way to turn the page so its text reads across, plus the words at
     that turn so the caller doesn't recompute them."""
@@ -1015,6 +1097,72 @@ def _blank_pictures(page, arr, to_px, coord_scale=1.0):
         if not printed and (x1 - x0) * (y1 - y0) >= 0.6 * width * height:
             continue  # the page's own scan
         arr[y0:y1, x0:x1] = 255
+
+
+class _BlankCells:
+    """The empty cell of the same row to the right of a table's cell, if any."""
+
+    def __init__(self, cells, ink, tol=4):
+        self.tol, self.ink, self.by_left, self.seen = tol, ink, {}, {}
+        for c in cells:
+            self.by_left.setdefault(round(c[0]) // 8, []).append(c)
+
+    def right_of(self, cell):
+        for key in range(round(cell[2]) // 8 - 1, round(cell[2]) // 8 + 2):
+            for c in self.by_left.get(key, ()):
+                if abs(c[0] - cell[2]) <= self.tol and abs(c[1] - cell[1]) <= self.tol \
+                        and abs(c[3] - cell[3]) <= self.tol and c[2] - c[0] > 24 * SCALE:
+                    if c not in self.seen:
+                        self.seen[c] = self.ink.empty((c[0] + 3, c[1] + 3, c[2] - 3, c[3] - 3), specks=3)
+                    if self.seen[c]:
+                        return c
+        return None
+
+
+def _digit_marks(ink, inner, pt):
+    """Whether all there is in a box are short upright marks between the
+    places for single letters or digits, standing on its lower side."""
+    cols = ink.columns(inner)
+    marks, start = [], None
+    for i, c in enumerate(cols + [0]):
+        if c > 1 and start is None:
+            start = i
+        elif c <= 1 and start is not None:
+            marks.append((start, i))
+            start = None
+    if not marks or any(b - a > 1.5 * pt for a, b in marks):
+        return False
+    x0, _y0, _x1, y1 = inner
+    if any(ink.count((x0 + a, y1 - 2 * pt, x0 + b, y1)) < pt for a, b in marks):
+        return False
+    edges = [0] + [(a + b) / 2 for a, b in marks] + [len(cols)]
+    steps = [b - a for a, b in zip(edges, edges[1:])]
+    return min(steps) >= 6 * pt and max(steps) <= 1.6 * min(steps)
+
+
+def _beside_text(ink, x0, x1, top, bottom, pt):
+    """Whether something is printed just left or right of a short line and
+    stands on it: a blank to fill in ("on ___ day of", "__/__"), not a dash
+    (its text hangs below it) or a stroke of a drawing."""
+    reach = 10 * pt
+    if not ink.empty((x0, bottom + 2, x1, bottom + 3 * pt), specks=2):
+        return False  # the top of a letter
+    return any(_text_at(ink, a, b, top, bottom, pt)
+               for a, b in ((x0 - reach, x0 - 1), (x1 + 1, x1 + reach)))
+
+
+def _text_at(ink, a, b, top, bottom, pt):
+    """Whether something the height of a line of text stands on the level of
+    a line (its top and bottom rows given) between columns a and b."""
+    filled = [i for i, c in enumerate(ink.rows((a, top - 14 * pt, b, bottom + 6 * pt))) if c]
+    return bool(filled) and 4 * pt <= filled[-1] - filled[0] + 1 <= 16 * pt \
+        and abs(filled[-1] - 14 * pt) <= 4 * pt
+
+
+def _on_letters(ink, x0, x1, bottom, pt):
+    """Whether a traced line is the tops of large letters run together."""
+    cols = ink.columns((x0, bottom + 2, x1, bottom + 1 + 1.5 * pt))
+    return sum(1 for c in cols if c) > 0.25 * (x1 - x0)
 
 
 def _merge_comb_boxes(square_cells, words, pt):
@@ -1141,8 +1289,9 @@ def _extract_page(page, textpage, quick=False):
             flat = sorted(list(flat) + underscores)
         dotted = _dot_leaders(chars, pt)
         arr = None
-        if flat or upright or dotted or shaded:
-            bitmap = page.render(scale=1, grayscale=True, rotation=extra)
+        if flat or upright or dotted or shaded or not quick:
+            # (A tick box is 8 points wide: at 72 dpi its shape is gone.)
+            bitmap = page.render(scale=1 if quick else SCALE, grayscale=True, rotation=extra)
             try:
                 raw_arr = bitmap.to_numpy()
                 if raw_arr.ndim == 3:
@@ -1150,6 +1299,8 @@ def _extract_page(page, textpage, quick=False):
                 arr = raw_arr.copy()
                 if quick:
                     _blank_pictures(page, arr, to_px, coord_scale=1.0 / SCALE)
+                else:
+                    _blank_pictures(page, arr, to_px)
             finally:
                 bitmap.close()
         return ("vector", page_w, page_h, words, chars, flat, upright, dotted, shaded, arr, to_pdf, quick)
@@ -1177,7 +1328,7 @@ def _analyze_page(payload):
     pt = SCALE
     widx = _WordIndex(words)
     if mode == "vector":
-        ink = _Ink(arr, coord_scale=1.0 / SCALE) if arr is not None else None
+        ink = _Ink(arr, coord_scale=1.0 / SCALE if quick else 1.0) if arr is not None else None
         slant = 0
     else:
         ink = _Ink(arr)
@@ -1185,23 +1336,33 @@ def _analyze_page(payload):
         if quick and len(flat) + len(upright) > QUICK_MAX_STROKES:
             return []
         dotted = _dot_leaders(chars, pt)
+        if not quick:
+            dotted += _dotted_rules(arr, flat, pt)
         slants = sorted((s[5] - s[4] + 1 - s[3]) / (s[2] - s[1]) for s in flat if s[2] - s[1] > 100 * pt)
         slant = slants[len(slants) // 2] if slants else 0
 
     found = []  # (box in pixels, kind)
     square_cells = []
+    named = {}  # cell to write in -> the text of the cell that names it
 
     # Closed boxes: checkboxes, comb character boxes, and boxes or table cells to write in.
-    used = set()
-    if ink is not None and flat and upright:
-        for cell in _cells(flat, upright):
+    marks = _tick_marks(arr, chars, pt, (LINE, 140, 228) if mode == "scan" else (LINE, 228)) if arr is not None and not quick else []
+    used = {}
+    edges = []
+    if not quick and arr is not None and upright:
+        edges = _bar_edges(arr, flat, pt) + [
+            (y, x0, x1, 1, y, y) for x0, y0, x1, y1 in shaded for y in (y0, y1)]
+    if ink is not None and (flat or edges) and upright:
+        cells = _cells(sorted(flat + edges) if edges else flat, upright)
+        blank = _BlankCells(cells, ink)
+        for cell in cells:
             x0, y0, x1, y1 = cell
             w, h = (x1 - x0) / pt, (y1 - y0) / pt
             if w < 5 or h < 5 or (w * h) * pt * pt > 0.4 * page_w * page_h:
                 continue
             for i, (y, a, b, _t, ltop, lbottom) in enumerate(flat):
                 if (ltop - 4 <= y0 <= lbottom + 4 or ltop - 4 <= y1 <= lbottom + 4) and a <= x1 and b >= x0:
-                    used.add(i)
+                    used.setdefault(i, []).append((x0, x1))
             dx, dy = 3 + slant * (y1 - y0), 3 + slant * (x1 - x0)  # clear of its edges
             inner = (x0 + dx, y0 + dy, x1 - dx, y1 - dy)
             if w <= 24 and h <= 24 and 0.75 <= w / h <= 1.33:
@@ -1217,12 +1378,28 @@ def _analyze_page(payload):
                 if ink.empty(inner, specks=1):
                     square_cells.append(cell)
                 continue
-            if h < 9:
+            if h < 9 or (mode == "scan" and not quick and w < 24 and not _square_corners(arr < LINE, cell)):
                 continue
             if ink.empty(inner, specks=3):
                 kind = "multiline" if h > 40 and w > 60 else "text"
                 found.append(((x0 + 2, y0 + 2, x1 - 2, y1 - 2), kind))
                 continue
+            if not quick and 9 <= h <= 40 and _digit_marks(ink, inner, pt):
+                found.append(((x0 + 2, y0 + 2, x1 - 2, y1 - 2), "text"))
+                continue
+            caption = " ".join(
+                wd[4] for wd in widx.band(inner[1] - 20 * pt, inner[3] + 20 * pt)
+                if wd[2] > inner[0] and wd[0] < inner[2] and wd[3] > inner[1] and wd[1] < inner[3]
+                and overlap(wd[:4], inner) > 0.5
+            ).strip()
+            # The cell beside it is the one to write in: this one names it.
+            beside = blank.right_of(cell)
+            if beside is not None:
+                named[beside] = _clean(caption)
+                continue
+            if not quick and any(k[0][2] <= x0 + 2 * pt and x0 - k[0][2] <= 8 * pt
+                                 and k[0][1] < y1 and k[0][3] > y0 for k in marks):
+                continue  # the text of a tick box in its own cell
             # Writing on part of it: a caption at the top or on the left.
             rows = ink.rows(inner)
             free_below = next((i for i, c in enumerate(reversed(rows)) if c > 1), len(rows))
@@ -1231,38 +1408,65 @@ def _analyze_page(payload):
             below = (x0 + 2, y1 - dy - free_below + 2 * pt, x1 - 2, y1 - 2)
             right = (x1 - dx - free_right + 3 * pt, y0 + 2, x1 - 2, y1 - 2)
             options = []
-            if free_below >= 11 * pt:
+            free_above = next((i for i, c in enumerate(rows) if c > 1), len(rows))
+            # (Text in the middle of its cell is a table's, not a caption.)
+            if free_below >= 11 * pt and free_above <= 0.6 * free_below:
                 options.append((below, "multiline" if free_below > 40 * pt and w > 60 else "text"))
-            ix0, iy0, ix1, iy1 = inner
-            caption = " ".join(
-                w[4] for w in widx.band(iy0 - 20 * pt, iy1 + 20 * pt)
-                if w[2] > ix0 and w[0] < ix1 and w[3] > iy0 and w[1] < iy1 and overlap(w[:4], inner) > 0.5
-            ).strip()
-            if free_right >= 40 * pt and h >= 9 and caption.endswith(":"):
+            if free_right >= 40 * pt and h >= 9 and (
+                    caption.endswith(":") or (not quick and x1 - x0 - free_right <= 20 * pt)):
                 options.append((right, "multiline" if h > 40 and free_right > 60 * pt else "text"))
             if options:
                 found.append(max(options, key=lambda o: (o[0][2] - o[0][0]) * (o[0][3] - o[0][1])))
 
+    if square_cells and not quick:
+        outlines = arr < LINE
+        if mode == "scan":  # (a letter's strokes can make a cell: the D of "Debit")
+            square_cells = [c for c in square_cells if _square_corners(outlines, c)]
+            boxes = [b for b, kind in marks if kind == "square"]
+            rowed = _in_rows(square_cells, pt)
+            square_cells = [c for c in square_cells if c in rowed or c[2] - c[0] >= 15 * pt
+                            or any(_same_box(c, b) for b in boxes)]
     if square_cells:
         found.extend(_merge_comb_boxes(square_cells, words, pt))
+    for box, kind in marks:
+        if kind == "square" and not any(overlap(box, f[0]) > 0.3 for f in found
+                                        if f[0][2] - f[0][0] <= 24 * pt or f[0][3] - f[0][1] <= 24 * pt):
+            found.append((box, "checkbox"))
 
     # Lines to write on: the space above a line that isn't part of a box.
     lines = list(flat) + dotted
     if ink is not None and lines:
         for i, (y, x0, x1, t, ltop, lbottom) in enumerate(lines):
-            if i in used or x1 - x0 < MIN_LINE * pt:
+            if (quick and i in used) or x1 - x0 < MIN_BLANK * pt:
                 continue
+            if mode == "scan" and _on_letters(ink, x0, x1, lbottom, pt):
+                continue
+            short = x1 - x0 < MIN_LINE * pt
+            if short and (quick or not _beside_text(ink, x0, x1, ltop, lbottom, pt)):
+                continue
+            listed = False
             if x1 - x0 > 0.7 * page_w and not _clean(_join_leftwards(
-                    _row_words(widx, y - 10 * pt, y + 4 * pt), x0 + 2 * pt, 40 * pt)):
+                    _row_words(widx, y - 10 * pt, y + 4 * pt), x0 + 2 * pt, 40 * pt)) and not (
+                    mode == "scan" and not quick and _text_at(ink, x0 - 40 * pt, x0 - 1, ltop, lbottom, pt)):
                 # A long line with no "Label:" before it is a divider, unless
                 # it's one of several lines to write on (a "Comments" area).
-                if not any(8 * pt <= abs(o[0] - y) <= 40 * pt and abs(o[1] - x0) <= 6 * pt
-                           and abs(o[2] - x1) <= 6 * pt for o in lines):
+                near = [o for o in lines if 8 * pt <= abs(o[0] - y) <= 40 * pt and abs(o[1] - x0) <= 6 * pt
+                        and abs(o[2] - x1) <= 6 * pt]
+                if not near:
                     continue
+                # With text standing on them they are the rules of a list: what
+                # is to fill in is the rest of a row that starts with a label.
+                # (A caption hangs right under the line it belongs to instead.)
+                listed = not quick and not any(ink.count(
+                    (x0 + 4, (o[0] + y) / 2, x1 - 4, max(o[0], y) - 3 * pt)) <= 0.05 * (x1 - x0) for o in near)
             top = ltop - 1
             band = (x0, top - 11 * pt, x1, top)
-            for a, b in _empty_runs(ink.columns(band), 30 * pt, specks=1, bridge=2 * pt):
+            for a, b in _empty_runs(ink.columns(band), 0.8 * (x1 - x0) if short else 30 * pt, specks=1, bridge=2 * pt):
                 fx0, fx1 = x0 + a, x0 + b
+                if listed and a < 4 * pt:
+                    continue
+                if any(min(fx1, u1) - max(fx0, u0) > 0.3 * (fx1 - fx0) for u0, u1 in used.get(i, ())):
+                    continue
                 rows = ink.rows((fx0, top - 22 * pt, fx1, top))
                 clear = next((n for n, c in enumerate(reversed(rows)) if c > 1), len(rows))
                 if clear < 9 * pt:
@@ -1286,6 +1490,11 @@ def _analyze_page(payload):
                 continue
             inner = (rx0 + 3, ry0 + 3, rx1 - 3, ry1 - 3)
             if not ink.empty(inner, specks=3):
+                # A question at the top of a large tinted box, the rest of it free.
+                rows = ink.rows(inner)
+                free = next((i for i, c in enumerate(reversed(rows)) if c > 1), 0)
+                if not quick and w >= 100 and free >= 40 * pt and free >= 0.6 * len(rows):
+                    found.append(((rx0 + 2, ry1 - free, rx1 - 2, ry1 - 2), "multiline"))
                 continue
             has_text = any(
                 wd[2] > inner[0] and wd[0] < inner[2] and wd[3] > inner[1] and wd[1] < inner[3]
@@ -1303,6 +1512,8 @@ def _analyze_page(payload):
     for box in _glyph_boxes(words, BOX_GLYPHS):
         found.append((box, "checkbox"))
     circles = _glyph_boxes(words, CIRCLE_GLYPHS)
+    circles += [box for box, kind in marks if kind == "circle"
+                and not any(overlap(box, c) > 0.3 for c in circles)]
 
     # Fewest overlaps: smaller ones first (a box inside a frame wins).
     keep = []
@@ -1317,7 +1528,7 @@ def _analyze_page(payload):
 
     fields = []
     for box, kind in keep:
-        name = _label(widx, box, kind, pt)
+        name = named.get((box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2)) or _label(widx, box, kind, pt)
         if kind in ("text", "multiline") and SIGNATURE.search(name) and box[2] - box[0] >= 60 * pt:
             kind = "signature"
         entry = {"box": box, "type": kind, "name": name}
