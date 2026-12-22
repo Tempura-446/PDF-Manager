@@ -46,25 +46,42 @@ def _chars(textpage, rect, across=None):
     if across is not None:
         slack_y = min(slack_y, across)
     found = []
+    raw = _raw()
+    tp_raw = textpage.raw
+    get_loose = raw.FPDFText_GetLooseCharBox
+    rect = raw.FS_RECTF()
+    rect_ref = ctypes.byref(rect)
+    lo_x, hi_x = x0 - slack_x, x1 + slack_x
+    lo_y, hi_y = y0 - slack_y, y1 + slack_y
+    append = found.append
     for i in range(textpage.count_chars()):
-        left, bottom, right, top = textpage.get_charbox(i, loose=True)
+        if not get_loose(tp_raw, i, rect_ref):
+            continue
+        left, bottom, right, top = rect.left, rect.bottom, rect.right, rect.top
         if right <= left or top <= bottom:
             continue  # spaces and line breaks added by pdfium
-        cx, cy = (left + right) / 2, (bottom + top) / 2
-        if x0 - slack_x <= cx <= x1 + slack_x and y0 - slack_y <= cy <= y1 + slack_y:
-            found.append(i)
+        cx, cy = (left + right) * 0.5, (bottom + top) * 0.5
+        if lo_x <= cx <= hi_x and lo_y <= cy <= hi_y:
+            append(i)
     return found
 
 
 def _nearest_char(textpage, x, y):
     best, distance = None, None
+    raw = _raw()
+    tp_raw = textpage.raw
+    get_loose = raw.FPDFText_GetLooseCharBox
+    rect = raw.FS_RECTF()
+    rect_ref = ctypes.byref(rect)
     for i in range(textpage.count_chars()):
-        left, bottom, right, top = textpage.get_charbox(i, loose=True)
+        if not get_loose(tp_raw, i, rect_ref):
+            continue
+        left, bottom, right, top = rect.left, rect.bottom, rect.right, rect.top
         if right <= left or top <= bottom:
             continue
-        dx = max(left - x, 0, x - right)
-        dy = max(bottom - y, 0, y - top)
-        d = dx * dx + dy * dy * 4  # the line it's on counts more than the column
+        dx = left - x if x < left else (x - right if x > right else 0.0)
+        dy = bottom - y if y < bottom else (y - top if y > top else 0.0)
+        d = dx * dx + dy * dy * 4.0  # the line it's on counts more than the column
         if distance is None or d < distance:
             best, distance = i, d
     return best
@@ -104,12 +121,34 @@ def _space_fonts(textpage):
     raw = _raw()
     found = set()
     try:
-        for i in range(textpage.count_chars()):
-            if raw.FPDFText_GetUnicode(textpage.raw, i) != 32 or raw.FPDFText_IsGenerated(textpage.raw, i) == 1:
-                continue
-            handle = _font_handle(textpage, i)
-            if handle:
-                found.add(ctypes.cast(handle, ctypes.c_void_p).value)
+        tp_raw = textpage.raw
+        n = textpage.count_chars()
+        is_gen = raw.FPDFText_IsGenerated
+        get_obj = raw.FPDFText_GetTextObject
+        get_font = raw.FPDFTextObj_GetFont
+        cast = ctypes.cast
+        void_p = ctypes.c_void_p
+        text = textpage.get_text_range()
+        if len(text) == n:
+            pos = text.find(" ")
+            while pos != -1:
+                if is_gen(tp_raw, pos) != 1:
+                    obj = get_obj(tp_raw, pos)
+                    if obj:
+                        handle = get_font(obj)
+                        if handle:
+                            found.add(cast(handle, void_p).value)
+                pos = text.find(" ", pos + 1)
+        else:
+            get_uni = raw.FPDFText_GetUnicode
+            for i in range(n):
+                if get_uni(tp_raw, i) != 32 or is_gen(tp_raw, i) == 1:
+                    continue
+                obj = get_obj(tp_raw, i)
+                if obj:
+                    handle = get_font(obj)
+                    if handle:
+                        found.add(cast(handle, void_p).value)
     except AttributeError:  # an older pdfium
         return None
     return found

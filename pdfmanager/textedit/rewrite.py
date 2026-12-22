@@ -92,43 +92,60 @@ class _Page:
         get_font_info = raw.FPDFText_GetFontInfo
         get_font_size = raw.FPDFText_GetFontSize
         get_origin = raw.FPDFText_GetCharOrigin
-        get_charbox = self.textpage.get_charbox
+        get_loose = raw.FPDFText_GetLooseCharBox
         buf, flags = ctypes.create_string_buffer(256), ctypes.c_int()
         ox, oy = ctypes.c_double(), ctypes.c_double()
+        rect = raw.FS_RECTF()
         ox_ref, oy_ref = ctypes.byref(ox), ctypes.byref(oy)
+        rect_ref = ctypes.byref(rect)
         flags_ref = ctypes.byref(flags)
         buf_len = len(buf)
         moved = self._flow.moved_letters if self._flow is not None else {}
         touched = self.touched
+        has_covers = bool(self.hidden.boxes)
         hides = self.hidden.hides
+        n = self.textpage.count_chars()
+        full_text = self.textpage.get_text_range() if n > 0 else ""
+        use_text = len(full_text) == n
         out = []
         append = out.append
-        for i in range(self.textpage.count_chars()):
-            code = get_unicode(tp_raw, i)
-            if code in (0, 9, 10, 13, 32):
-                continue
-            if code < 32 or code == 45 or code >= 0xD800:
-                ch = self.textpage.get_text_range(i, 1)
-                if not ch or ch.isspace():
+        for i in range(n):
+            if use_text:
+                ch = full_text[i]
+                if not ch or ch == " " or ch == "\n" or ch == "\r" or ch == "\t" or ch.isspace():
                     continue
             else:
-                ch = chr(code)
-                if ch.isspace():
+                code = get_unicode(tp_raw, i)
+                if code in (0, 9, 10, 13, 32):
                     continue
-            loose = get_charbox(i, loose=True)
-            if loose[2] <= loose[0] or loose[3] <= loose[1]:
+                if code < 32 or code == 45 or code >= 0xD800:
+                    ch = self.textpage.get_text_range(i, 1)
+                    if not ch or ch.isspace():
+                        continue
+                else:
+                    ch = chr(code)
+                    if ch.isspace():
+                        continue
+            if not get_loose(tp_raw, i, rect_ref):
                 continue
-            cx, cy = (loose[0] + loose[2]) * 0.5, (loose[1] + loose[3]) * 0.5
-            hit_touched = False
-            for b in touched:
-                if b[0] <= cx <= b[2] and b[1] <= cy <= b[3]:
-                    hit_touched = True
-                    break
-            if hit_touched or hides(self.textpage, i, loose):
+            rl, rb, rr, rt = rect.left, rect.bottom, rect.right, rect.top
+            if rr <= rl or rt <= rb:
+                continue
+            if touched:
+                cx, cy = (rl + rr) * 0.5, (rb + rt) * 0.5
+                hit_touched = False
+                for b in touched:
+                    if b[0] <= cx <= b[2] and b[1] <= cy <= b[3]:
+                        hit_touched = True
+                        break
+                if hit_touched:
+                    continue
+            if has_covers and hides(self.textpage, i, (rl, rb, rr, rt)):
                 continue
             get_origin(tp_raw, i, ox_ref, oy_ref)
             get_font_info(tp_raw, i, buf, buf_len, flags_ref)
-            append((ch, ox.value, oy.value + moved.get(i, 0.0), buf.value, get_font_size(tp_raw, i)))
+            y_val = oy.value + moved.get(i, 0.0) if moved else oy.value
+            append((ch, ox.value, y_val, buf.value, get_font_size(tp_raw, i)))
         return {"letters": out, "bands": list(self.bands), "strict": self.strict and not moved,
                 "texts": list(self.texts), "touched": list(self.touched), "flowed": bool(moved),
                 "crop_bottom": float(self.page.cropbox.bottom)}
@@ -1944,30 +1961,45 @@ def _intact(path, expect):
                         get_font_info = raw.FPDFText_GetFontInfo
                         get_font_size = raw.FPDFText_GetFontSize
                         get_origin = raw.FPDFText_GetCharOrigin
-                        get_charbox = textpage.get_charbox
+                        get_loose = raw.FPDFText_GetLooseCharBox
                         buf, flags = ctypes.create_string_buffer(256), ctypes.c_int()
                         ox, oy = ctypes.c_double(), ctypes.c_double()
+                        rect = raw.FS_RECTF()
                         ox_ref, oy_ref = ctypes.byref(ox), ctypes.byref(oy)
+                        rect_ref = ctypes.byref(rect)
                         flags_ref = ctypes.byref(flags)
                         buf_len = len(buf)
+                        has_covers = bool(covers.boxes)
                         hides = covers.hides
+                        n = textpage.count_chars()
+                        full_text = textpage.get_text_range() if n > 0 else ""
+                        use_text = len(full_text) == n
                         have, everything = {}, []
                         append_ev = everything.append
                         floor = math.floor
-                        for i in range(textpage.count_chars()):
-                            code = get_unicode(tp_raw, i)
-                            if code in (0, 9, 10, 13, 32):
-                                continue
-                            if code < 32 or code == 45 or code >= 0xD800:
-                                ch = textpage.get_text_range(i, 1)
-                                if not ch or ch.isspace():
+                        for i in range(n):
+                            if use_text:
+                                ch = full_text[i]
+                                if not ch or ch == " " or ch == "\n" or ch == "\r" or ch == "\t" or ch.isspace():
                                     continue
                             else:
-                                ch = chr(code)
-                                if ch.isspace():
+                                code = get_unicode(tp_raw, i)
+                                if code in (0, 9, 10, 13, 32):
                                     continue
-                            loose = get_charbox(i, loose=True)
-                            if loose[2] <= loose[0] or loose[3] <= loose[1] or hides(textpage, i, loose):
+                                if code < 32 or code == 45 or code >= 0xD800:
+                                    ch = textpage.get_text_range(i, 1)
+                                    if not ch or ch.isspace():
+                                        continue
+                                else:
+                                    ch = chr(code)
+                                    if ch.isspace():
+                                        continue
+                            if not get_loose(tp_raw, i, rect_ref):
+                                continue
+                            rl, rb, rr, rt = rect.left, rect.bottom, rect.right, rect.top
+                            if rr <= rl or rt <= rb:
+                                continue
+                            if has_covers and hides(textpage, i, (rl, rb, rr, rt)):
                                 continue
                             get_origin(tp_raw, i, ox_ref, oy_ref)
                             x, y = ox.value, oy.value

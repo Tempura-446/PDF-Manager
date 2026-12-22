@@ -226,6 +226,115 @@ def test_detect_underline_fields_align_with_label_and_line(tmp_path):
     assert r[1] < 415.0 and 11.0 <= r[3] - r[1] <= 16.0
 
 
+def test_shaded_borderless_boxes_and_guards(tmp_path):
+    """Borderless light-tinted input boxes (modern HR/gov/SaaS forms) are detected
+    when empty and labeled, while shaded banners with text or unlabeled decorative
+    bars are ignored."""
+    path = tmp_path / "modern_shaded.pdf"
+    c = canvas.Canvas(str(path), pagesize=letter)
+    # Shaded section banner with dark text inside -> MUST NOT become a field.
+    c.setFillColorRGB(0.92, 0.94, 0.97)
+    c.rect(72, 720, 460, 24, stroke=0, fill=1)
+    c.setFillColorRGB(0, 0, 0)
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(82, 728, "SECTION 1: APPLICANT DETAILS")
+
+    # Labeled borderless light-gray single-line input box.
+    c.setFont("Helvetica", 10)
+    c.drawString(72, 680, "Applicant Name:")
+    c.setFillColorRGB(0.94, 0.94, 0.94)
+    c.rect(160, 674, 220, 18, stroke=0, fill=1)
+
+    # Labeled borderless light-blue date input box.
+    c.setFillColorRGB(0, 0, 0)
+    c.drawString(72, 640, "Date of birth:")
+    c.setFillColorRGB(0.91, 0.94, 0.99)
+    c.rect(160, 634, 140, 18, stroke=0, fill=1)
+
+    # Labeled borderless multiline notes box.
+    c.setFillColorRGB(0, 0, 0)
+    c.drawString(72, 595, "Notes:")
+    c.setFillColorRGB(0.93, 0.93, 0.93)
+    c.rect(72, 520, 320, 66, stroke=0, fill=1)
+
+    # Unlabeled decorative shaded bar -> MUST NOT become a field.
+    c.setFillColorRGB(0.92, 0.92, 0.92)
+    c.rect(72, 300, 200, 18, stroke=0, fill=1)
+
+    c.showPage()
+    c.save()
+
+    found = formdetect.detect(path)[1]
+    by_name = {f["name"]: f for f in found}
+    assert set(by_name) == {"Applicant Name", "Date of birth", "Notes"}
+    assert by_name["Applicant Name"]["type"] == "text"
+    assert by_name["Date of birth"]["type"] == "text"
+    assert by_name["Date of birth"].get("format") == "date"
+    assert by_name["Notes"]["type"] == "multiline"
+
+
+def test_smart_date_row_tab_order_and_flatten_autofit(tmp_path):
+    """Smart date detection avoids false positives ('Update'), add_fields orders
+    same-row fields left-to-right with /Tabs /R, and archive.flatten shrinks
+    long auto-fit single-line and multiline values into the box."""
+    from pdfmanager import archive
+
+    src = tmp_path / "dates.pdf"
+    c = canvas.Canvas(str(src), pagesize=letter)
+    c.setFont("Helvetica", 10)
+    c.drawString(72, 700, "DOB:")
+    c.line(110, 698, 220, 698)
+    c.drawString(240, 700, "Start Date YYYY-MM-DD:")
+    c.line(375, 698, 500, 698)
+    c.drawString(72, 650, "Update:")
+    c.line(120, 648, 260, 648)
+    c.showPage()
+    c.save()
+
+    detected = {f["name"]: f for f in formdetect.detect(src)[1]}
+    assert detected["DOB"].get("format") == "date"
+    assert detected["DOB"].get("date") == "mm/dd/yyyy"
+    assert detected["Start Date YYYY-MM-DD"].get("format") == "date"
+    assert detected["Start Date YYYY-MM-DD"].get("date") == "yyyy-mm-dd"
+    assert "format" not in detected["Update"]
+
+    # Row-banded tab order: right field has y1=713 vs left field y1=711 (same row).
+    base = tmp_path / "tab.pdf"
+    c2 = canvas.Canvas(str(base), pagesize=letter)
+    c2.drawString(72, 700, "Row")
+    c2.showPage()
+    c2.save()
+    form_pdf = tmp_path / "tab_form.pdf"
+    forms.add_fields(base, form_pdf, [
+        {"page": 1, "type": "text", "name": "RightField", "rect": [300, 695, 420, 713]},
+        {"page": 1, "type": "text", "name": "LeftField", "rect": [100, 695, 220, 711]},
+        {"page": 1, "type": "multiline", "name": "LongNotes", "rect": [100, 610, 200, 660]},
+    ])
+    r = PdfReader(str(form_pdf))
+    assert str(r.pages[0].get("/Tabs")) == "/R"
+    annot_names = [str(a.get_object().get("/T")) for a in r.pages[0]["/Annots"]]
+    assert annot_names == ["LeftField", "RightField", "LongNotes"]
+
+    # Fill with overflowing text and flatten: appearance streams shrink font size.
+    filled_pdf = tmp_path / "filled.pdf"
+    forms.fill_form(form_pdf, filled_pdf, {
+        "LeftField": "Alexandria Bartholomew-Montgomery-Fitzgerald III",
+        "LongNotes": "This is a deliberately long paragraph that must wrap and shrink to fit neatly inside a small 100x50 multiline box without clipping.",
+    })
+    flat_pdf = tmp_path / "flat.pdf"
+    archive.flatten(filled_pdf, flat_pdf)
+    fr = PdfReader(str(flat_pdf))
+    xobjs = fr.pages[0]["/Resources"]["/XObject"]
+    streams = [v.get_object().get_data().decode("latin-1", "replace") for v in xobjs.values()]
+    joined = "\n".join(streams)
+    assert "Alexandria Bartholomew-Montgomery-Fitzgerald III" in joined
+    assert "without clipping." in joined
+    # Both auto-fit fields shrunk below 10pt to fit the compact boxes.
+    import re as _re
+    sizes = [float(m) for m in _re.findall(r"/Helv\s+([0-9.]+)\s+Tf", joined)]
+    assert len(sizes) >= 2 and all(0 < s < 10.0 for s in sizes)
+
+
 # --------------------------------------------------------------------------
 # Radio buttons and dropdowns
 # --------------------------------------------------------------------------

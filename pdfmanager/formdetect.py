@@ -30,6 +30,19 @@ MAX_PAGES = 300
 BOX_GLYPHS = set("☐□▢❏❐❑❒⬜")
 CIRCLE_GLYPHS = set("○◯❍⚪")
 SIGNATURE = re.compile(r"\b(signature|signed|sign here|unterschrift|firma)\b", re.I)
+DATE_FIELD = re.compile(
+    r"\b(date|dob|date of birth|birth\s*date|mm/dd/yyyy|dd/mm/yyyy|yyyy-mm-dd)\b",
+    re.I,
+)
+
+
+def _date_pattern(name):
+    low = name.lower()
+    if "yyyy-mm-dd" in low or "yyyy/mm/dd" in low:
+        return "yyyy-mm-dd"
+    if "dd/mm/yyyy" in low or "dd-mm-yyyy" in low or "dd.mm.yyyy" in low:
+        return "dd/mm/yyyy"
+    return "mm/dd/yyyy"
 
 
 # --------------------------------------------------------------------------
@@ -718,21 +731,25 @@ def _merge_vector_lines(segs, gap=2.5):
 
 
 def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
-    """Extract horizontal and vertical vector lines directly from PDFium
-    FPDF_PAGEOBJ_PATH objects (including nested Form XObjects). Returns
-    ``(flat, upright, too_many)`` in pixel coords, or ``None`` if the page
-    is a scan / image-based form that needs pixel line tracing."""
+    """Extract horizontal and vertical vector lines (plus borderless light-tinted
+    input rectangles) directly from PDFium FPDF_PAGEOBJ_PATH objects (including
+    nested Form XObjects). Returns ``(flat, upright, shaded, too_many)`` in pixel
+    coords, or ``None`` if the page is a scan / image-based form that needs pixel
+    line tracing."""
     import ctypes
     import math
     import pypdfium2.raw as raw
 
-    flat_raw, upright_raw = [], []
+    flat_raw, upright_raw, shaded_raw = [], [], []
     has_printed_text = False
     has_any_image = False
     has_scan_image = False
     seg_budget = 0
     max_thick = MAX_THICK * SCALE
     page_area = max(1.0, page_w * page_h)
+    min_shaded_w = MIN_LINE * SCALE
+    min_shaded_h = 10 * SCALE
+    max_shaded_h = 160 * SCALE
 
     r_c, g_c, b_c, a_c = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
     fill_mode, stroke_flag = ctypes.c_int(), ctypes.c_int()
@@ -748,6 +765,43 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
             return False
         lum = 0.299 * r_c.value + 0.587 * g_c.value + 0.114 * b_c.value
         return lum < 235.0
+
+    def _is_shaded_fill(obj_raw):
+        if not raw.FPDFPageObj_GetFillColor(
+                obj_raw, ctypes.byref(r_c), ctypes.byref(g_c), ctypes.byref(b_c), ctypes.byref(a_c)):
+            return False
+        if a_c.value < 40:
+            return False
+        rv, gv, bv = r_c.value, g_c.value, b_c.value
+        if min(rv, gv, bv) >= 252:
+            return False
+        lum = 0.299 * rv + 0.587 * gv + 0.114 * bv
+        if not (180.0 <= lum <= 250.5):
+            return False
+        return (max(rv, gv, bv) - min(rv, gv, bv)) <= 70
+
+    def _maybe_add_rect(pts, is_bar_fill, is_shaded):
+        if not (4 <= len(pts) <= 5):
+            return
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        rx0, rx1, ry0, ry1 = min(xs), max(xs), min(ys), max(ys)
+        rw, rh = rx1 - rx0, ry1 - ry0
+        if is_bar_fill:
+            if rh <= max_thick and rw >= min_len:
+                flat_raw.append(((ry0 + ry1) / 2, rx0, rx1, max(1.0, rh), ry0, ry1))
+                return
+            if rw <= max_thick and rh >= min_len:
+                upright_raw.append(((rx0 + rx1) / 2, ry0, ry1, max(1.0, rw), rx0, rx1))
+                return
+        if (is_shaded and rw >= min_shaded_w and min_shaded_h <= rh <= max_shaded_h
+                and rw >= rh and rw * rh <= 0.35 * page_area):
+            # Every vertex must lie on a corner of the bounding box (rejects triangles/diamonds).
+            for px, py in pts:
+                if (min(abs(px - rx0), abs(px - rx1)) > 1.5
+                        or min(abs(py - ry0), abs(py - ry1)) > 1.5):
+                    return
+            shaded_raw.append((rx0, ry0, rx1, ry1))
 
     def _compose(p, c):
         pa, pb, pc, pd, pe, pf = p
@@ -814,7 +868,8 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
                     return
                 stroke_ok = bool(stroke_flag.value) and _is_visible_color(raw.FPDFPageObj_GetStrokeColor, obj)
                 fill_ok = bool(fill_mode.value) and _is_visible_color(raw.FPDFPageObj_GetFillColor, obj)
-                if not stroke_ok and not fill_ok:
+                shaded_ok = bool(fill_mode.value) and not stroke_ok and _is_shaded_fill(obj)
+                if not stroke_ok and not fill_ok and not shaded_ok:
                     continue
                 raw.FPDFPageObj_GetMatrix(obj, ctypes.byref(mat_c))
                 ma, mb, mc, md, me, mf = _compose(
@@ -826,7 +881,7 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
                         thick = max(1.0, stroke_w.value * mscale * SCALE)
                     if thick > max_thick:
                         stroke_ok = False
-                if not stroke_ok and not fill_ok:
+                if not stroke_ok and not fill_ok and not shaded_ok:
                     continue
                 sub_pts = []
                 sx = sy = cx = cy = 0.0
@@ -842,15 +897,8 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
                     nx, ny = to_px(gx, gy)
                     closed = bool(raw.FPDFPathSegment_GetClose(seg))
                     if stype == raw.FPDF_SEGMENT_MOVETO:
-                        if fill_ok and 4 <= len(sub_pts) <= 5:
-                            xs = [p[0] for p in sub_pts]
-                            ys = [p[1] for p in sub_pts]
-                            rx0, rx1, ry0, ry1 = min(xs), max(xs), min(ys), max(ys)
-                            rw, rh = rx1 - rx0, ry1 - ry0
-                            if rh <= max_thick and rw >= min_len:
-                                flat_raw.append(((ry0 + ry1) / 2, rx0, rx1, max(1.0, rh), ry0, ry1))
-                            elif rw <= max_thick and rh >= min_len:
-                                upright_raw.append(((rx0 + rx1) / 2, ry0, ry1, max(1.0, rw), rx0, rx1))
+                        if fill_ok or shaded_ok:
+                            _maybe_add_rect(sub_pts, fill_ok, shaded_ok)
                         sx = cx = nx
                         sy = cy = ny
                         has_cur = True
@@ -863,37 +911,24 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
                         if closed:
                             if stroke_ok:
                                 _emit_seg(cx, cy, sx, sy, thick)
-                            if fill_ok and 4 <= len(sub_pts) <= 5:
-                                xs = [p[0] for p in sub_pts]
-                                ys = [p[1] for p in sub_pts]
-                                rx0, rx1, ry0, ry1 = min(xs), max(xs), min(ys), max(ys)
-                                rw, rh = rx1 - rx0, ry1 - ry0
-                                if rh <= max_thick and rw >= min_len:
-                                    flat_raw.append(((ry0 + ry1) / 2, rx0, rx1, max(1.0, rh), ry0, ry1))
-                                elif rw <= max_thick and rh >= min_len:
-                                    upright_raw.append(((rx0 + rx1) / 2, ry0, ry1, max(1.0, rw), rx0, rx1))
+                            if fill_ok or shaded_ok:
+                                _maybe_add_rect(sub_pts, fill_ok, shaded_ok)
                             sub_pts = []
                             has_cur = False
                     elif stype == raw.FPDF_SEGMENT_BEZIERTO:
                         cx, cy = nx, ny
                         sub_pts = []  # curved subpath: not a straight bar rule
-                if fill_ok and 4 <= len(sub_pts) <= 5:
-                    xs = [p[0] for p in sub_pts]
-                    ys = [p[1] for p in sub_pts]
-                    rx0, rx1, ry0, ry1 = min(xs), max(xs), min(ys), max(ys)
-                    rw, rh = rx1 - rx0, ry1 - ry0
-                    if rh <= max_thick and rw >= min_len:
-                        flat_raw.append(((ry0 + ry1) / 2, rx0, rx1, max(1.0, rh), ry0, ry1))
-                    elif rw <= max_thick and rh >= min_len:
-                        upright_raw.append(((rx0 + rx1) / 2, ry0, ry1, max(1.0, rw), rx0, rx1))
+                if fill_ok or shaded_ok:
+                    _maybe_add_rect(sub_pts, fill_ok, shaded_ok)
 
     top_count = raw.FPDFPage_CountObjects(page.raw)
     _walk(top_count, raw.FPDFPage_GetObject, page.raw, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 0)
     if quick and seg_budget > QUICK_MAX_STROKES:
-        return [], [], True
-    if (not has_printed_text and has_scan_image) or (has_any_image and not flat_raw and not upright_raw and not has_printed_text):
+        return [], [], [], True
+    if (not has_printed_text and has_scan_image) or (
+            has_any_image and not flat_raw and not upright_raw and not shaded_raw and not has_printed_text):
         return None
-    return _merge_vector_lines(flat_raw), _merge_vector_lines(upright_raw), False
+    return _merge_vector_lines(flat_raw), _merge_vector_lines(upright_raw), shaded_raw, False
 
 
 def overlap(a, b):
@@ -1097,7 +1132,7 @@ def _extract_page(page, textpage, quick=False):
 
     vec = _vector_lines(page, to_px, 5 * pt, page_w, page_h, quick=quick)
     if vec is not None:
-        flat, upright, too_many = vec
+        flat, upright, shaded, too_many = vec
         if too_many:
             return None
         chars = [(box, ch) for w in words for ch, box in zip(w[4], w[5])]
@@ -1106,7 +1141,7 @@ def _extract_page(page, textpage, quick=False):
             flat = sorted(list(flat) + underscores)
         dotted = _dot_leaders(chars, pt)
         arr = None
-        if flat or upright or dotted:
+        if flat or upright or dotted or shaded:
             bitmap = page.render(scale=1, grayscale=True, rotation=extra)
             try:
                 raw_arr = bitmap.to_numpy()
@@ -1117,7 +1152,7 @@ def _extract_page(page, textpage, quick=False):
                     _blank_pictures(page, arr, to_px, coord_scale=1.0 / SCALE)
             finally:
                 bitmap.close()
-        return ("vector", page_w, page_h, words, chars, flat, upright, dotted, arr, to_pdf, quick)
+        return ("vector", page_w, page_h, words, chars, flat, upright, dotted, shaded, arr, to_pdf, quick)
 
     bitmap = page.render(scale=SCALE, grayscale=True, rotation=extra)
     try:
@@ -1131,14 +1166,14 @@ def _extract_page(page, textpage, quick=False):
     finally:
         bitmap.close()
     chars = [(box, ch) for w in words for ch, box in zip(w[4], w[5])]
-    return ("scan", page_w, page_h, words, chars, None, None, None, arr, to_pdf, quick)
+    return ("scan", page_w, page_h, words, chars, None, None, None, (), arr, to_pdf, quick)
 
 
 def _analyze_page(payload):
     """Pure-CPU page analysis (thread-safe, no PDFium calls)."""
     if payload is None:
         return []
-    mode, page_w, page_h, words, chars, flat, upright, dotted, arr, to_pdf, quick = payload
+    mode, page_w, page_h, words, chars, flat, upright, dotted, shaded, arr, to_pdf, quick = payload
     pt = SCALE
     widx = _WordIndex(words)
     if mode == "vector":
@@ -1237,6 +1272,33 @@ def _analyze_page(payload):
                 box_y0, box_y1 = _line_field_span(widx, fx0, box_x1, ltop, lbottom, clear, page_h, pt)
                 found.append(((fx0, box_y0, box_x1, box_y1), "text"))
 
+    # Borderless light-tinted / shaded input boxes (modern government/HR/SaaS PDFs).
+    # Strict guards: must be empty of dark ink/text inside AND have a nearby label
+    # so shaded headers, callouts, banners and decorative blocks never trigger.
+    if ink is not None and shaded:
+        for rx0, ry0, rx1, ry1 in sorted(shaded, key=lambda b: (b[2] - b[0]) * (b[3] - b[1])):
+            w, h = (rx1 - rx0) / pt, (ry1 - ry0) / pt
+            if w < MIN_LINE or h < 10 or h > 160:
+                continue
+            box = (rx0 + 2, ry0 + 2, rx1 - 2, ry1 - 2)
+            if any(box[2] > f[0][0] and box[0] < f[0][2] and box[3] > f[0][1] and box[1] < f[0][3]
+                   and overlap(box, f[0]) > 0.3 for f in found):
+                continue
+            inner = (rx0 + 3, ry0 + 3, rx1 - 3, ry1 - 3)
+            if not ink.empty(inner, specks=3):
+                continue
+            has_text = any(
+                wd[2] > inner[0] and wd[0] < inner[2] and wd[3] > inner[1] and wd[1] < inner[3]
+                and overlap(wd[:4], inner) > 0.3
+                for wd in widx.band(inner[1] - 6 * pt, inner[3] + 6 * pt)
+            )
+            if has_text:
+                continue
+            if not _label(widx, box, "text", pt):
+                continue
+            kind = "multiline" if h > 40 and w > 60 else "text"
+            found.append((box, kind))
+
     # Tick boxes and round buttons drawn as characters.
     for box in _glyph_boxes(words, BOX_GLYPHS):
         found.append((box, "checkbox"))
@@ -1258,7 +1320,11 @@ def _analyze_page(payload):
         name = _label(widx, box, kind, pt)
         if kind in ("text", "multiline") and SIGNATURE.search(name) and box[2] - box[0] >= 60 * pt:
             kind = "signature"
-        fields.append({"box": box, "type": kind, "name": name})
+        entry = {"box": box, "type": kind, "name": name}
+        if kind == "text" and name and DATE_FIELD.search(name):
+            entry["format"] = "date"
+            entry["date"] = _date_pattern(name)
+        fields.append(entry)
     fields += _radio_groups(circles, widx, pt, keep)
 
     out = []
@@ -1268,7 +1334,7 @@ def _analyze_page(payload):
         item = {"rect": [round(min(ax, bx), 1), round(min(ay, by), 1),
                          round(max(ax, bx), 1), round(max(ay, by), 1)],
                 "type": f["type"], "name": f["name"], "border": False}
-        for key in ("value", "group"):
+        for key in ("value", "group", "format", "date"):
             if key in f:
                 item[key] = f[key]
         out.append(item)

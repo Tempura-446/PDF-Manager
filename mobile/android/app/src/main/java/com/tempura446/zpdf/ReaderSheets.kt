@@ -18,10 +18,12 @@ import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import android.app.AlertDialog
@@ -315,6 +317,30 @@ internal object ReaderSheets {
                         }
                         fieldsBox.addView(cb)
                         getters[f.fullyQualifiedName] = { if (cb.isChecked) "true" else "false" }
+                    } else if ((f.fieldType == "choice" || f.fieldType == "radio") && f.options.isNotEmpty()) {
+                        fieldsBox.addView(TextView(act).apply {
+                            text = f.label
+                            textSize = 12.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                            setPadding(0, host.dp(8), 0, host.dp(4))
+                        })
+                        val items = ArrayList<String>(f.options.size + 1).apply {
+                            add("")
+                            addAll(f.options)
+                        }
+                        val adapter = ArrayAdapter(act, android.R.layout.simple_spinner_item, items).apply {
+                            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+                        }
+                        val sp = Spinner(act).apply {
+                            this.adapter = adapter
+                            background = UiTokens.shapeBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+                            setPadding(host.dp(10), host.dp(6), host.dp(10), host.dp(6))
+                            val idx = items.indexOfFirst { it.equals(f.value, ignoreCase = true) }
+                            if (idx >= 0) setSelection(idx)
+                        }
+                        fieldsBox.addView(sp)
+                        getters[f.fullyQualifiedName] = { sp.selectedItem?.toString() ?: "" }
                     } else {
                         fieldsBox.addView(TextView(act).apply {
                             text = if (f.options.isNotEmpty()) "${f.label} (${f.options.joinToString(", ")})" else f.label
@@ -323,6 +349,7 @@ internal object ReaderSheets {
                             setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
                             setPadding(0, host.dp(8), 0, host.dp(4))
                         })
+                        val isMultiline = f.fieldType == "multiline"
                         val ed = EditText(act).apply {
                             setText(f.value)
                             hint = f.label
@@ -331,6 +358,15 @@ internal object ReaderSheets {
                             textSize = 14f
                             background = UiTokens.shapeBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
                             setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(10))
+                            if (isMultiline) {
+                                isSingleLine = false
+                                minLines = 3
+                                maxLines = 6
+                                gravity = Gravity.TOP or Gravity.START
+                            } else {
+                                isSingleLine = true
+                                imeOptions = EditorInfo.IME_ACTION_NEXT
+                            }
                         }
                         fieldsBox.addView(ed)
                         getters[f.fullyQualifiedName] = { ed.text.toString() }
