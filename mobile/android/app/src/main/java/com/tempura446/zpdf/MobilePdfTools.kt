@@ -581,7 +581,12 @@ object MobilePdfTools {
                     val label = field.alternateFieldName?.takeIf { it.isNotBlank() } ?: fqn
                     when (field) {
                         is PDTextField -> out.add(
-                            PdfFormFieldInfo(fqn, label, "text", field.valueAsString ?: "")
+                            PdfFormFieldInfo(
+                                fqn,
+                                label,
+                                if (field.isMultiline) "multiline" else "text",
+                                field.valueAsString ?: "",
+                            )
                         )
                         is PDCheckBox -> out.add(
                             PdfFormFieldInfo(fqn, label, "checkbox", if (field.isChecked) "true" else "false")
@@ -610,6 +615,44 @@ object MobilePdfTools {
             }
         } finally {
             try { tmpIn.delete() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Switch a text field's Default Appearance (/DA) to auto-fit (`0 Tf`) when
+     * the filled value would overflow its widget box at the existing fixed font
+     * size, matching desktop ZPDF's auto-fit behavior so long text never clips.
+     */
+    private fun applyAutoFitDefaultAppearance(field: PDTextField, value: String) {
+        if (value.isEmpty()) return
+        try {
+            val da = field.defaultAppearance?.trim().orEmpty()
+            if (da.isEmpty()) {
+                field.defaultAppearance = "/Helv 0 Tf 0 g"
+                return
+            }
+            val tfRegex = Regex("""(/\S+)\s+([0-9]+(?:\.[0-9]+)?)\s+Tf""")
+            val match = tfRegex.find(da) ?: return
+            val fontSize = match.groupValues[2].toFloatOrNull() ?: return
+            if (fontSize <= 0f) return // already auto-fit
+            val rect = field.widgets?.firstOrNull()?.rectangle ?: return
+            val boxW = (rect.width - 4f).coerceAtLeast(8f)
+            val boxH = (rect.height - 4f).coerceAtLeast(8f)
+            val overflows = if (field.isMultiline) {
+                val charsPerLine = (boxW / (fontSize * 0.56f)).coerceAtLeast(1f)
+                val estLines = value.split('\n').sumOf { line ->
+                    max(1, kotlin.math.ceil(line.length / charsPerLine.toDouble()).toInt())
+                }
+                estLines * fontSize * 1.2f > boxH
+            } else {
+                value.length * fontSize * 0.56f > boxW
+            }
+            if (overflows) {
+                val fontName = match.groupValues[1]
+                field.defaultAppearance = da.replaceRange(match.range, "$fontName 0 Tf")
+            }
+        } catch (_: Exception) {
+            // Keep original /DA if field metadata is non-standard
         }
     }
 
@@ -655,6 +698,7 @@ object MobilePdfTools {
                                 }
                             }
                             is PDTextField -> {
+                                applyAutoFitDefaultAppearance(field, v)
                                 field.setValue(v)
                                 updated++
                             }

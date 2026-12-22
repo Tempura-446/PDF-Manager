@@ -364,8 +364,11 @@ def add_fields(path, output, fields, border=True, font_size=0, password=None):
         annots = _child(page, "/Annots", ArrayObject)
         if "/Tabs" not in page:
             page[NameObject("/Tabs")] = NameObject("/R")  # Tab moves along rows
-        # In reading order, so Tab goes from field to field down the page.
-        for kind, rect, field in sorted(by_page[page_number], key=lambda f: (-f[1][3], f[1][0])):
+        # In reading order (row-banded within 8pt so same-row fields of slightly
+        # different heights still Tab left-to-right).
+        for kind, rect, field in sorted(
+                by_page[page_number],
+                key=lambda f: (round(-((f[1][1] + f[1][3]) * 0.5) / 8.0), f[1][0])):
             width, height = rect[2] - rect[0], rect[3] - rect[1]
             if rotation in (90, 270):
                 width, height = height, width
