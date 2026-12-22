@@ -4,6 +4,15 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.4.0
+
+Make Fillable v2, Faster Text Editing, Android Form Parity & SDK 37:
+
+- **Borderless Shaded Form Detection & Smart Date Fields (`formdetect.py`, `forms/fields.py`)**: Make Fillable now detects modern borderless light-tinted input boxes (government, HR, and SaaS PDFs) with strict empty-interior and nearby-label guards so shaded headers, banners, and callouts never false-trigger; labels matching `Date`, `DOB`, `Date of birth`, `YYYY-MM-DD`, `DD/MM/YYYY`, or `MM/DD/YYYY` automatically receive `format: "date"` (without false-triggering on words like `Update`); and `forms.add_fields` row-bands vertical midpoints within 8pt under `/Tabs /R` so same-row fields of slightly different heights tab cleanly left-to-right.
+- **~1.65x Faster In-Place Text Editing (`textedit/extract.py`, `textedit/rewrite.py`)**: Eliminated per-character `FS_RECTF` ctypes allocations, redundant `FPDFText_GetUnicode` FFI calls, and empty-cover checks across `_chars_in`, `_nearest_char`, `_space_fonts`, `_Page.expected`, and `_intact` (20-page edit wall-clock time: `~1.46s -> 0.89s`).
+- **Android Form Parity & SDK 37 (`MobilePdfTools.kt`, `ReaderSheets.kt`, `build.gradle.kts`)**: Android's offline AcroForm filler now detects multiline text fields, automatically switches overflowing text fields to auto-fit `0 Tf` in `/DA` so long values never clip, renders native `Spinner` dropdowns for `choice`/`radio` fields, uses multiline `EditText` and `IME_ACTION_NEXT` navigation, and upgrades to `compileSdk = 37` with `androidx.core:core-ktx:1.20.0`.
+- **Engine Refresh Track 3 Report**: Added `docs/superpowers/reports/2026-12-22-engine-refresh-track3.md` comparing current offline Translation, Manga AI, and Neural TTS stacks against 2026 permissive CPU-viable candidates.
+
 ## 3.3.2
 
 Make Fillable Deep Performance Optimization (Digital & Scanned Forms):
