@@ -69,6 +69,16 @@ def post(base, token, path, fields, files=(), host=None):
 
 
 # ---- the server: by id ---------------------------------------------------------------
+def _same_fields(a, b):
+    """The same fields in the same places. The quick look reads the page at
+    half the resolution, so its edges can be off by a point or two."""
+    def key(f):
+        return f["type"], f["name"], f.get("format")
+    return a.keys() == b.keys() and all(
+        [key(f) for f in a[n]] == [key(f) for f in b[n]]
+        and all(abs(x - y) <= 3 for f, g in zip(a[n], b[n]) for x, y in zip(f["rect"], g["rect"])) for n in a)
+
+
 def test_form_detection_by_id_matches_the_uploaded_copy(app, tmp_path):
     base, token, srv = app
     form = make_form(tmp_path / "form.pdf")
@@ -78,7 +88,7 @@ def test_form_detection_by_id_matches_the_uploaded_copy(app, tmp_path):
     status, uploaded = post(base, token, "/api/form/detect", {"pages": "1-2"}, [("file", form.read_bytes())])
     assert status == 200 and uploaded == by_id
     # (Without "pages" too: the Add form fields editor's question.)
-    assert post(base, token, "/api/form/detect", {"id": key})[1] == by_id
+    assert _same_fields(post(base, token, "/api/form/detect", {"id": key})[1]["fields"], by_id["fields"])
 
 
 def test_signatures_by_id_and_the_quick_look(app, tmp_path):
@@ -168,7 +178,7 @@ def test_the_quick_look_leaves_drawing_sheets_alone(tmp_path, monkeypatch):
     assert formdetect.detect(sheet, pages=range(1, 3))  # asked for (Add form fields): looked at all the same
     # A page of ordinary size with more strokes than any form has.
     form = make_form(tmp_path / "form.pdf")
-    assert formdetect.detect(form, quick=True) == formdetect.detect(form)
+    assert _same_fields(formdetect.detect(form, quick=True), formdetect.detect(form))
     monkeypatch.setattr(formdetect, "QUICK_MAX_STROKES", 10)
     assert formdetect.detect(form, quick=True) == {}
     assert formdetect.detect(form)
