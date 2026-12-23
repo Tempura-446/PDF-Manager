@@ -31,7 +31,11 @@ off it may be. Not a goal here: scales (step 2), DXF and arc lengths (3), scans 
    are apart, and the measurement keeps "±" with a Check button that zooms in on that point. Tab (choosing
    by hand) settles it. A point placed freely is ± 1.5 pixels.
 6. **Knows the file's own steps.** Many CAD programs write a PDF on a grid of 0.12 pt (600 dpi): 4 mm at
-   1:100. The list says so once, and ± is never smaller than that.
+   1:100, 0.08" at 1/4" = 1', 0.16" at 1/8" = 1'. The list says so once, and ± is never smaller than that.
+   Added after the user said lengths on house plans at those two scales are always off by fractions: with
+   automatic rounding, a length is shown as the roundest one within a step of what was measured (whole
+   inches, then 1/2, 1/4, 1/8; or 1 cm, 5 mm, 1 mm). AutoCAD cuts its points off instead of rounding them,
+   so rounding to the nearest fraction can't mend it. Totals are made of the lengths shown.
 7. **Lets the user choose how finely to round**: automatic (by the scale: 0.01 mm at full size, 0.1 mm to
    1:10, else 1 mm), or 1 cm to 0.01 mm, 1 to 1/64 inch, 1 to 4 decimals of a foot.
 
@@ -59,3 +63,6 @@ run; whole sheet on screen, 100%, 300%, turned and cropped pages): every one wit
 "±". Before, walls were off by 100 to 200 mm and thicknesses by up to 893 mm, and nothing said so.
 Line ends where nothing shows: 1.1% (most of them inside thick lines or solid shapes), at worst 6.5%.
 167,000 lines are read in 0.4 seconds.
+On a house plan of known size on a 600 dpi grid, at 1/4" = 1' and 1/8" = 1': 47 of 48 lengths right at 250%
+(25 before) and 43 at 100% (17 before), the others shown with "±". In a real set at 1/4" = 1', 104 of 106
+printed dimensions come out as printed (37 before).

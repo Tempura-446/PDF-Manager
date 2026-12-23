@@ -61,5 +61,5 @@ def test_measuring_says_when_it_is_not_sure(tmp_path):
     assert out["movedWhole"] and out["nudged"][1].endswith("placed by hand")
     assert out["older"] == ["7.156 m"] * 3
 
-    assert out["choices"] == ["Automatic (1 mm)", "1 cm", "5 mm", "1 mm", "0.1 mm", "0.01 mm"]
+    assert out["choices"] == ["Automatic", "1 cm", "5 mm", "1 mm", "0.1 mm", "0.01 mm"]
     assert out["fine"] == ["7.15556 m"] and out["coarse"] == ["7.16 m"]

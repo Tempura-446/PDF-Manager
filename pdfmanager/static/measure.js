@@ -34,6 +34,10 @@ function number(text) {
   return /^\d*\.?\d+$/.test(t) ? +t : NaN;
 }
 
+/** Fractions written as one character (¼) the long way: 1½ is 1 1/2. */
+const longFractions = (text) => text.replace(/(\d?)([¼½¾⅛⅜⅝⅞])/g, (_, before, c) =>
+  before + (before ? " " : "") + { "¼": "1/4", "½": "1/2", "¾": "3/4", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8" }[c]);
+
 const INCH = String.raw`(?:"|''|”|″|\s*in(?:ch(?:es)?)?\.?)`;
 const FOOT = String.raw`(?:'|’|′|\s*f(?:ee)?t\.?|\s*foot)`;
 const NUM = String.raw`(\d+(?:\s*-?\s*\d+\/\d+|\/\d+|\.\d+)?)`;
@@ -59,6 +63,7 @@ const PATTERNS = [
  *  written most often (a sheet may have details at other scales), preferring
  *  ones after the word "scale". null when there is none. */
 export function findScale(text) {
+  text = longFractions(text);
   const found = new Map();
   for (const [re, make] of PATTERNS) {
     for (const m of text.matchAll(re)) {
@@ -148,21 +153,6 @@ function stepOf(units, sheet, round, ratio) {
   if (kinds === ROUND_INCHES) return [1 / 16, 1 / 32, 1 / 64][fine];
   return [1, 0.1, 0.01][fine];
 }
-/** The automatic rounding, as one of roundings(): by the scale (see stepOf),
- *  but never finer than the file holds. ``grid`` is how far apart its points
- *  are, in points of the page (0: too fine to matter). Many CAD programs put
- *  them 1/600 inch apart: at 1/8" = 1' that's 0.16", and showing sixteenths
- *  would be wrong two times out of three with every click exactly right. */
-export function automatic(units = "auto", sheet = "ft", ratio = 0, grid = 0) {
-  const kinds = roundings(units, sheet), value = (id) => { const [n, d] = id.split("/"); return +n / (+d || 1); };
-  if (!kinds.length) return "";
-  const real = grid / PT_PER_IN * ratio * (kinds === ROUND_FEET ? 1 / 12 : kinds === ROUND_INCHES ? 1 : MM_PER_IN);
-  // Half as much again: then a length on the drawing's own fractions comes out right 95 times in 100 or more
-  // (decimal feet go in steps of ten: there the next one would take away more than it saves).
-  const least = Math.max(stepOf(units, sheet, "", ratio), real * (kinds === ROUND_FEET ? 0.5 : 1.5));
-  const fits = kinds.map(([id]) => id).filter((id) => id && value(id) >= least * (1 - 1e-9));
-  return fits.at(-1) || kinds[1][0];
-}
 const places = (step) => Math.max(0, Math.round(-Math.log10(step)));
 
 /** A real length (in inches) shown in ``units`` (see UNITS); ``sheet`` is
@@ -204,6 +194,71 @@ export function formatArea(points2, scale, units = "auto", round = "") {
   const paperIn2 = points2 / (PT_PER_IN * PT_PER_IN);
   if (!scale) return `${paperIn2.toFixed(3)} sq in on paper`;
   return formatSquareInches(paperIn2 * scale.ratio * scale.ratio, units, scale.units, round, scale.ratio);
+}
+
+// Many CAD programs put a PDF's points on a grid, 1/600 inch or so apart: at
+// 1/4" = 1' that's 0.08", at 1/8" = 1' 0.16", so a room of 15' comes out as
+// 14' 11 15/16". Of the lengths it can have been, the roundest is shown.
+const ROUND_IN = [1, 1 / 2, 1 / 4, 1 / 8, 1 / 16, 1 / 32, 1 / 64], ROUND_MM = [10, 5, 1, 0.5, 0.1, 0.05, 0.01];
+const SLACK = 1.1;  // (the grid is itself written rounded)
+
+/** What to round to on a sheet, roundest first: [the steps, inches in one].
+ *  None on a site plan in feet: those go in hundredths, which aren't rounder one than another. */
+function roundest(scale) {
+  if (scale.units === "m") return [ROUND_MM.filter((v) => v >= stepOf("mm", "m", "", scale.ratio)), 1 / MM_PER_IN];
+  if (scale.ratio > 192.5 || Math.abs(scale.ratio - 120) < 1) return [[], 1];
+  return [ROUND_IN.filter((v) => v >= stepOf("in", "ft", "", scale.ratio)), 1];
+}
+
+/** A length on the page (PDF points) as the roundest real length it can have
+ *  been, in points of the page again; ``grid``: how far apart the file's
+ *  points are (0: too fine to matter, the length stays as it is). */
+export function fit(points, scale, grid = 0) {
+  if (!scale || !(grid > 0)) return points;
+  const [steps, unit] = roundest(scale), real = realInches(points, scale) / unit, slack = realInches(grid, scale) / unit * SLACK;
+  for (const step of steps) {
+    const round = Math.round(real / step) * step;
+    if (Math.abs(round - real) <= slack) return round * unit / scale.ratio * PT_PER_IN;
+  }
+  return points;
+}
+
+/** The finest step ``fit`` goes to, as one of roundings() for the sheet; "" if the file doesn't limit it. */
+export function finest(scale, grid = 0) {
+  if (!scale || !(grid > 0)) return "";
+  const [steps, unit] = roundest(scale), slack = realInches(grid, scale) / unit * SLACK, k = steps.findIndex((step) => step / 2 <= slack);
+  if (k < 0 || steps[k] === steps.at(-1)) return "";
+  return scale.units === "m" ? String(steps[k]) : steps[k] === 1 ? "1" : `1/${1 / steps[k]}`;
+}
+
+/** The length of a run of lines (or round a closed one), each line fitted, so what is shown adds up. */
+export function fitPath(pts, scale, grid = 0, uu = 1, closed = false) {
+  let sum = 0;
+  for (let i = closed ? 0 : 1; i < pts.length; i++) {
+    const a = pts[(i + pts.length - 1) % pts.length], b = pts[i], len = distance(a, b);
+    // Both ways a point can be off count, for a line at an angle.
+    sum += len ? fit(len * uu, scale, grid * (Math.abs(b[0] - a[0]) + Math.abs(b[1] - a[1])) / len) : 0;
+  }
+  return sum;
+}
+
+/** An area less its cut-outs, in square points. With square corners it's what its fitted sides make. */
+export function fitArea(pts, holes, scale, grid = 0, uu = 1) {
+  const ring = (points) => {
+    const square = scale && grid > 0 && points.every((p, i) => {
+      const q = points[(i + 1) % points.length];
+      return Math.min(Math.abs(q[0] - p[0]), Math.abs(q[1] - p[1])) * uu <= grid * SLACK;
+    });
+    if (!square) return polygonArea(points) * uu * uu;
+    let at = [0, 0];
+    const corners = points.map((p, i) => {
+      const q = points[(i + 1) % points.length], k = Math.abs(q[0] - p[0]) > Math.abs(q[1] - p[1]) ? 0 : 1, by = (q[k] - p[k]) * uu;
+      at = k ? [at[0], at[1] + Math.sign(by) * fit(Math.abs(by), scale, grid)] : [at[0] + Math.sign(by) * fit(Math.abs(by), scale, grid), at[1]];
+      return at;
+    });
+    return Math.hypot(...at) < 1e-6 ? polygonArea(corners) : polygonArea(points) * uu * uu;  // (sides that don't meet again: as it is)
+  };
+  return Math.max(0, ring(pts) - (holes || []).reduce((sum, h) => sum + ring(h), 0));
 }
 
 /** How far off a measurement of ``kind`` may be when each of its points may
@@ -259,6 +314,7 @@ export function nearestScale(ratio, units = "ft") {
  *  3500 mm, 45 cm; a bare number counts in ``bare`` units ("ft" or "m").
  *  Returns { inches, units } or null. */
 export function parseLength(text, bare = "ft") {
+  text = longFractions(String(text));
   const t = text.trim().toLowerCase().replace(/[’′]/g, "'").replace(/[”″]|''/g, '"');
   let m = t.match(/^(\d+(?:\.\d+)?)\s*(mm|cm|m)$/);
   if (m) {

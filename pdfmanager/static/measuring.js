@@ -561,9 +561,26 @@ export const Measuring = (Base) => class extends Base {
     if (next) this._drawMeasures(next);
   }
 
-  /** How finely to round on page ``n`` with ``scale``: as chosen, or by the scale and what the file holds. */
-  #round(scale, n) {
-    return this.rounds[measure.roundKind(this.units, scale?.units)] || measure.automatic(this.units, scale?.units, scale?.ratio, this.#fileGrid(n));
+  /** How finely to round with ``scale``, as chosen ("": automatic, by the scale). */
+  #round(scale) { return this.rounds[measure.roundKind(this.units, scale?.units)] || ""; }
+
+  /** The same for "±" and the like: no finer than the file holds. */
+  #roundOff(scale, n) {
+    const steps = measure.roundings(this.units, scale?.units), id = measure.finest(scale, this.#fileGrid(n));
+    return this.#round(scale) || (steps.some(([v]) => v === id) ? id : "");
+  }
+
+  /** What is measured on page ``n``, in points: with automatic rounding, the
+   *  roundest that the file's own points allow (see measure.fit). */
+  #sizes(n, scale) {
+    const uu = this.pdfViewer.getPageView(n - 1)?.pdfPage?.userUnit || 1, grid = this.#round(scale) ? 0 : this.#fileGrid(n);
+    return {
+      length: (points) => measure.fit(points * uu, scale, grid),
+      path: (pts) => measure.fitPath(pts, scale, grid, uu),
+      around: (pts) => measure.fitPath(pts, scale, grid, uu, true),
+      area: (pts, holes = []) => measure.fitArea(pts, holes, scale, grid, uu),
+      circle: (pts) => { const d = measure.fit(measure.distance(pts[0], pts[1]) * 2 * uu, scale, grid); return { radius: d / 2, diameter: d, area: Math.PI * d * d / 4 }; },
+    };
   }
 
   /** How far apart the file's own points are on page ``n``, in points (0: too
@@ -579,9 +596,8 @@ export const Measuring = (Base) => class extends Base {
    *  inches on paper). */
   _dimensionOf(n, a, b, own = undefined) {
     const scale = own === undefined ? this.#scaleAt(n, a) : own;   // (``own``: the scale a dimension was drawn with)
-    const uu = this.pdfViewer.getPageView(n - 1)?.pdfPage?.userUnit || 1;
-    const length = measure.distance(a, b) * uu;
-    return { value: scale ? measure.formatLength(length, scale, this.units, this.#round(scale, n)) : `${(length / 72).toFixed(2)} in`, scale };
+    const length = this.#sizes(n, scale).path([a, b]);
+    return { value: scale ? measure.formatLength(length, scale, this.units, this.#round(scale)) : `${(length / 72).toFixed(2)} in`, scale };
   }
 
   /** The lines of page ``n`` (see snap.js), read from the file the first
@@ -707,7 +723,7 @@ export const Measuring = (Base) => class extends Base {
    *  measurement from before this was kept. */
   #accuracy(m, scale = this.#scaleAt(m.page, m.pts?.[0])) {
     const offs = (list) => list.map((p) => this.#accOf(m, p)?.[0] ?? null);
-    const uu = this.pdfViewer.getPageView(m.page - 1)?.pdfPage?.userUnit || 1, round = this.#round(scale, m.page);
+    const uu = this.pdfViewer.getPageView(m.page - 1)?.pdfPage?.userUnit || 1, round = this.#roundOff(scale, m.page);
     const worst = m.acc && measure.spread(m.kind, m.pts, offs(m.pts), m.holes || [], (m.holes || []).map(offs));
     if (!Number.isFinite(worst)) return null;
     const text = m.kind === "area" ? measure.formatOffArea(worst * uu * uu, scale, this.units, round)
@@ -1007,7 +1023,7 @@ export const Measuring = (Base) => class extends Base {
     const units = current?.units || "ft";
     const name = (scale) => (scale.custom ? scale.label.replace(/^Set from a dimension \((.*)\)$/, "≈ $1") : scale.label);
     const now = el("p", { class: "rd-now" }, current
-      ? `At the current scale (${name(current)}), that line measures ${measure.formatLength(length, current, this.units, this.#round(current, d.page))}.`
+      ? `At the current scale (${name(current)}), that line measures ${measure.formatLength(length, current, this.units, this.#round(current))}.`
       : `On the paper, that line is ${(length / 72).toFixed(3)} in long.`);
     const uu = this.pdfViewer.getPageView(d.page - 1).pdfPage?.userUnit || 1;
     const accs = d.pts.map((p) => this.#accOf(d, p)), loose = accs.reduce((sum, a) => sum + (a && a[1] !== 1 ? a[0] : 0), 0) * uu / length;
@@ -1222,8 +1238,7 @@ export const Measuring = (Base) => class extends Base {
   }
 
   #valueOf(m, scale) {
-    const round = this.#round(scale, m.page);
-    const uu = this.pdfViewer.getPageView(m.page - 1)?.pdfPage?.userUnit || 1;
+    const round = this.#round(scale), size = this.#sizes(m.page, scale);
     if (m.kind === "count") {
       const n = m.pts.length;
       return { text: `${n} ${n === 1 ? "item" : "items"}`, sub: "", real: null, count: n, units: scale?.units };
@@ -1233,8 +1248,7 @@ export const Measuring = (Base) => class extends Base {
       return { text: `${deg.toFixed(1)}°`, sub: "", real: null, angle: deg, units: scale?.units };
     }
     if (m.kind === "circle") {
-      const cm = measure.circleMetrics(m.pts[0], m.pts[1]);
-      const rPts = cm.radius * uu, dPts = cm.diameter * uu, aPts2 = cm.area * uu * uu;
+      const { radius: rPts, diameter: dPts, area: aPts2 } = size.circle(m.pts);
       return {
         text: "R " + measure.formatLength(rPts, scale, this.units, round),
         sub: "Ø " + measure.formatLength(dPts, scale, this.units, round) + " · " + measure.formatArea(aPts2, scale, this.units, round),
@@ -1244,14 +1258,14 @@ export const Measuring = (Base) => class extends Base {
       };
     }
     if (m.kind === "area") {
-      const a = measure.netArea(m.pts, m.holes) * uu * uu, holes = m.holes?.length || 0;
+      const a = size.area(m.pts, m.holes), around = size.around(m.pts), holes = m.holes?.length || 0;
       return { text: measure.formatArea(a, scale, this.units, round),
-        sub: "perimeter " + measure.formatLength(measure.perimeter(m.pts) * uu, scale, this.units, round)
+        sub: "perimeter " + measure.formatLength(around, scale, this.units, round)
           + (holes ? ` · less ${holes} cut-out${holes === 1 ? "" : "s"}` : ""),
         real: scale ? a / 5184 * scale.ratio * scale.ratio : null, units: scale?.units,
-        perimeter: scale ? measure.realInches(measure.perimeter(m.pts) * uu, scale) : null };
+        perimeter: scale ? measure.realInches(around, scale) : null };
     }
-    const len = measure.pathLength(m.pts) * uu;
+    const len = size.path(m.pts);
     return { text: measure.formatLength(len, scale, this.units, round), sub: m.kind === "path" ? `${m.pts.length - 1} segments` : "",
       real: scale ? measure.realInches(len, scale) : null, units: scale?.units };
   }
@@ -1284,8 +1298,9 @@ export const Measuring = (Base) => class extends Base {
     const vp = view.viewport;
     let scale = this.#pageScale(n);
     const uu = view.pdfPage?.userUnit || 1;  // a page can declare its unit bigger than a point
-    const length = (pts) => measure.formatLength(pts * uu, scale, this.units, this.#round(scale, n));
-    const area = (pts2) => measure.formatArea(pts2 * uu * uu, scale, this.units, this.#round(scale, n));
+    const length = (points) => measure.formatLength(points, scale, this.units, this.#round(scale));
+    const area = (points2) => measure.formatArea(points2, scale, this.units, this.#round(scale));
+    const size = () => this.#sizes(n, scale);  // (each measurement has its own scale)
     const xy = (p) => vp.convertToViewportPoint(...p);
     let into = layer;  // where the measurement being drawn goes (its own group, in its colour)
     this.labelBoxes ||= new Map();
@@ -1319,7 +1334,7 @@ export const Measuring = (Base) => class extends Base {
       let extra = `${s.angleDeg.toFixed(1)}°`;
       if (scale?.units === "m" && s.gradePct !== null && s.gradePct > 0.2 && s.gradePct < 200) extra += ` (${s.gradePct.toFixed(1)}%)`;
       else if (scale?.units !== "m" && s.pitch12 !== null && s.pitch12 > 0.2 && s.pitch12 < 36) extra += ` (${s.pitch12.toFixed(1)}:12)`;
-      return `ΔX ${length(s.dx)} · ΔY ${length(s.dy)} · ${extra}`;
+      return `ΔX ${length(size().length(s.dx))} · ΔY ${length(size().length(s.dy))} · ${extra}`;
     };
     const drawLine = (a, b, { draft = false, calibrate = false, hot = "", id = null } = {}) => {
       const [ax, ay] = xy(a), [bx, by] = xy(b);
@@ -1331,7 +1346,7 @@ export const Measuring = (Base) => class extends Base {
       const len = Math.hypot(nx, ny);
       nx /= len; ny /= len;
       if (ny > 0) { nx = -nx; ny = -ny; }
-      const lines = [length(measure.distance(a, b))];
+      const lines = [length(size().path([a, b]))];
       if (draft) { const sl = slopeLine(a, b); if (sl) lines.push(sl); }
       label((ax + bx) / 2 + nx * (draft ? 22 : 15), (ay + by) / 2 + ny * (draft ? 22 : 15), lines, (draft ? " area" : "") + hot, id);
     };
@@ -1344,7 +1359,7 @@ export const Measuring = (Base) => class extends Base {
       into.append(make("line", { x1: cx, y1: cy, x2: ex, y2: ey, class: "rd-measure-line" + (draft ? " draft" : "") + hot }));
       dot(cx, cy, isPicked(id, 0)); dot(ex, ey, isPicked(id, 1));
       if (r < 3) return;
-      const cm = measure.circleMetrics(pts[0], pts[1]);
+      const cm = size().circle(pts);
       label(cx, cy - Math.min(r + 16, r * 0.45 + 16), ["R " + length(cm.radius), "Ø " + length(cm.diameter) + " · " + area(cm.area)], " area" + hot, id);
     };
     const drawArea = (pts, { draft = false, hot = "", id = null, holes = [], cutout = false } = {}) => {
@@ -1364,8 +1379,8 @@ export const Measuring = (Base) => class extends Base {
       screen.forEach(([x, y], i) => dot(x, y, isPicked(id, i)));
       if (pts.length < 3) return;
       const [cx, cy] = xy(measure.labelPoint(pts, holes));
-      if (cutout) { label(cx, cy, ["cut-out " + area(measure.polygonArea(pts))], " area"); return; }
-      label(cx, cy, [area(measure.netArea(pts, holes)), "perimeter " + length(measure.perimeter(pts))], " area" + hot, id);
+      if (cutout) { label(cx, cy, ["cut-out " + area(size().area(pts))], " area"); return; }
+      label(cx, cy, [area(size().area(pts, holes)), "perimeter " + length(size().around(pts))], " area" + hot, id);
     };
     // Counted things: a numbered mark on each, the count by the first.
     const drawCount = (pts, { hot = "", id = null } = {}) => {
@@ -1415,12 +1430,12 @@ export const Measuring = (Base) => class extends Base {
           const len = Math.hypot(nx, ny);
           nx /= len; ny /= len;
           if (ny > 0) { nx = -nx; ny = -ny; }
-          label((ax + bx) / 2 + nx * 13, (ay + by) / 2 + ny * 13, [length(measure.distance(pts[i - 1], pts[i]))], " seg" + hot);
+          label((ax + bx) / 2 + nx * 13, (ay + by) / 2 + ny * 13, [length(size().path([pts[i - 1], pts[i]]))], " seg" + hot);
         }
       }
       const [ex, ey] = screen.at(-1), [px, py] = screen.at(-2);
       const ux = ex - px, uy = ey - py, ul = Math.hypot(ux, uy) || 1;
-      const lines = [(pts.length > 2 ? "total " : "") + length(measure.pathLength(pts))];
+      const lines = [(pts.length > 2 ? "total " : "") + length(size().path(pts))];
       if (draft) { const sl = slopeLine(pts.at(-2), pts.at(-1)); if (sl) lines.push(sl); }
       label(ex + (ux / ul) * 34, ey + (uy / ul) * 18 - 4, lines, (draft ? " area" : "") + " total" + hot, id);
     };
@@ -1487,9 +1502,9 @@ export const Measuring = (Base) => class extends Base {
     const hint = make("text", { x: x + 12, y: y - 10, class: "rd-measure-label rd-snap-hint" });
     // Another point as likely: how many, and how far apart, so it's clear what is at stake.
     scale = this.#scaleAt(n, aim.pdf);
-    const doubt = aim.doubt && measure.formatOff(aim.doubt.gap * uu, scale, this.units, this.#round(scale, n)) ? aim.doubt : null;
+    const doubt = aim.doubt && measure.formatOff(aim.doubt.gap * uu, scale, this.units, this.#roundOff(scale, n)) ? aim.doubt : null;
     hint.textContent = (words[aim.snapped] || aim.snapped)
-      + (doubt ? `  ·  ${doubt.n} points within ${length(doubt.gap)}${many ? "" : ": zoom in to choose"}` : "")
+      + (doubt ? `  ·  ${doubt.n} points within ${length(size().length(doubt.gap))}${many ? "" : ": zoom in to choose"}` : "")
       + (many ? `  ·  Tab: next (${aim.index + 1} of ${aim.cands.length})` : "");
     if (doubt) hint.setAttribute("class", "rd-measure-label rd-snap-hint doubt");
     layer.append(hint);
@@ -1557,9 +1572,7 @@ export const Measuring = (Base) => class extends Base {
       if (m.kind === "angle") continue;
       if (v.real === null) { t.unscaled++; continue; }
       t.sheet ||= v.units;
-      const ratio = this.#scaleAt(m.page, m.pts?.[0])?.ratio || 0;
-      t.ratio = Math.max(t.ratio || 0, ratio);
-      t.grid = Math.max(t.grid || 0, ratio * this.#fileGrid(m.page));  // (the coarsest sheet's, in real terms)
+      t.ratio = Math.max(t.ratio || 0, this.#scaleAt(m.page, m.pts?.[0])?.ratio || 0);
       if (m.kind === "area") { t.areas += v.real; t.nAreas++; }
       else if (m.kind === "circle") { t.areas += v.areaReal || 0; t.nAreas++; }
       else { t.lengths += v.real; t.nLengths++; }
@@ -1569,7 +1582,7 @@ export const Measuring = (Base) => class extends Base {
 
   /** A total of lengths or areas, rounded like the measurements in it. */
   #sum(t, isArea) {
-    const round = this.rounds[measure.roundKind(this.units, t.sheet)] || measure.automatic(this.units, t.sheet, t.ratio, t.ratio ? t.grid / t.ratio : 0);
+    const round = this.rounds[measure.roundKind(this.units, t.sheet)] || "";
     return isArea ? measure.formatSquareInches(t.areas, this.units, t.sheet, round, t.ratio) : measure.formatInches(t.lengths, this.units, t.sheet, round, t.ratio);
   }
 
@@ -1612,9 +1625,8 @@ export const Measuring = (Base) => class extends Base {
     close.addEventListener("click", () => this._toggleMeasPanel(false));
     const head = el("div", { class: "rd-mhead" }, el("strong", {}, "Measurements"), close);
     const scale = this.doc ? this.#pageScale(this.pdfViewer?.currentPageNumber || 1) : null, kind = measure.roundKind(this.units, scale?.units);
-    const steps = measure.roundings(this.units, scale?.units), n = this.pdfViewer?.currentPageNumber || 1;
-    const auto = measure.automatic(this.units, scale?.units, scale?.ratio, this.#fileGrid(n));
-    const round = el("select", { class: "rd-zoom", "aria-label": "Round to" }, ...steps.map(([v, l]) => el("option", { value: v }, v ? l : `Automatic (${steps.find(([id]) => id === auto)?.[1]})`)));
+    const steps = measure.roundings(this.units, scale?.units);
+    const round = el("select", { class: "rd-zoom", "aria-label": "Round to" }, ...steps.map(([v, l]) => el("option", { value: v }, l)));
     round.value = this.rounds[kind] || "";
     round.addEventListener("change", () => { this.rounds[kind] = round.value; store.set("pdfm-measure-round", this.rounds); this._drawAllMeasures(); });
     const unitRow = el("div", {}, el("label", { class: "rd-munits" }, "Show in", units), steps.length ? el("label", { class: "rd-munits" }, "Round to", round) : null);
@@ -1708,13 +1720,11 @@ export const Measuring = (Base) => class extends Base {
   /** How exact the file itself is, when that's coarser than the scale allows:
    *  many CAD programs put a PDF's points on a grid of 1/600 inch. */
   #fileSteps(scale) {
-    const n = this.pdfViewer?.currentPageNumber || 1, grid = this.#fileGrid(n), sheet = scale?.units;
-    const units = measure.roundings(this.units, sheet).length ? this.units : "ftin";  // (those that say it themselves)
-    const holds = scale && measure.automatic(units, sheet, scale.ratio, grid);
-    if (!holds || holds === measure.automatic(units, sheet, scale.ratio)) return null;
-    const label = measure.roundings(units, sheet).find(([id]) => id === holds)[1];
+    const grid = this.#fileGrid(this.pdfViewer?.currentPageNumber || 1), sheet = scale?.units;
+    if (!measure.finest(scale, grid)) return null;
     const apart = measure.formatInches(measure.realInches(grid, scale), sheet === "m" ? "mm" : "in", sheet, sheet === "m" ? "1" : "1/16");
-    return el("p", { class: "rd-mnote" }, `The program that made this PDF put its points about ${apart} apart at this scale, so it can't be measured closer than ${label}.`);
+    return el("p", { class: "rd-mnote" }, `The program that made this PDF put its points about ${apart} apart at this scale, so any length can be that much off. `
+      + (this.#round(scale) ? "Automatic rounding shows the roundest length within that." : "The roundest length within that is shown."));
   }
 
   /** Zoom in on the point of ``m`` that may have been another one, to put it

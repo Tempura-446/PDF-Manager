@@ -73,25 +73,49 @@ def test_how_far_off_a_measurement_may_be():
     assert out["feet"] == "±4\""
 
 
-def test_automatic_rounding_is_no_finer_than_the_file():
-    """1/4" and 1/8" to a foot from a program that puts its points 1/600 inch apart (0.12 pt)."""
+def test_the_roundest_length_the_file_allows():
+    """1/4" and 1/8" to a foot from a program that puts its points 1/600 inch apart (0.12 pt): rounded, or cut off."""
     out = js("""
-      const grid = 0.12, on = (v) => Math.round(v / grid) * grid;
-      const right = (ratio, round) => {
+      const grid = 0.12, round = (v) => Math.round(v / grid) * grid, cut = (v) => Math.floor(v / grid) * grid;
+      const shown = (points, ratio, g = grid) => M.formatLength(M.fit(points, feet(ratio), g), feet(ratio));
+      const right = (ratio, on, part, g = grid) => {
         let ok = 0, n = 0;
-        for (let q = 12; q < 1200; q++) for (let at = 100.005; at < 100.12; at += 0.01) {   // 3 inches to 25 feet, every quarter inch
-          const real = q / 4 / ratio * 72, sheet = feet(ratio); n++;
-          if (M.formatLength(on(at + real) - on(at), sheet, "auto", round) === M.formatLength(real, sheet, "auto", round)) ok++;
+        for (let real = 3; real < 300; real += part) for (let at = 100.005; at < 100.12; at += 0.01) {
+          n++;
+          if (shown(on(at + real / ratio * 72) - on(at), ratio, g) === M.feetInches(real)) ok++;
         }
         return ok / n;
       };
-      const auto = (units, sheet, ratio, grid) => M.automatic(units, sheet, ratio, grid);
-      say({ feet: [auto("auto", "ft", 48, 0), auto("auto", "ft", 48, grid), auto("auto", "ft", 96, grid), auto("auto", "ft", 96, 0.24), auto("auto", "ft", 1, grid), auto("auto", "ft", 480, 0.24)],
-        rest: [auto("ft", "ft", 96, grid), auto("ft", "ft", 480, 0.24), auto("auto", "m", 100, 0), auto("auto", "m", 100, grid), auto("auto", "m", 50, grid), auto("auto", "m", 1, grid), auto("ftin4", "ft", 96, grid)],
-        right: [right(48, "1/16"), right(48, auto("auto", "ft", 48, grid)), right(96, "1/16"), right(96, auto("auto", "ft", 96, grid))],
-        five: [M.formatLength(mm(7352.4, 100), metric(100), "auto", "5"), M.formatLength(mm(117, 100), metric(100), "auto", "5")] });""")
-    assert out["feet"] == ["1/16", "1/8", "1/4", "1/2", "1/64", "1"]
-    assert out["rest"] == ["0.01", "0.1", "1", "10", "5", "0.1", ""]
-    assert out["right"][0] < 0.75 and out["right"][2] < 0.45          # what sixteenths gave
-    assert out["right"][1] > 0.95 and out["right"][3] > 0.95
-    assert out["five"] == ["7.350 m", "115 mm"]
+      say({ before: [right(48, round, 0.25, 0), right(96, round, 0.25, 0)], halves: [48, 96].flatMap((r) => [right(r, round, 0.5), right(r, cut, 0.5)]),
+        quarters: [48, 96].flatMap((r) => [right(r, round, 0.25), right(r, cut, 0.25)]), eighths: right(48, round, 0.125),
+        real: [shown(269.88, 48), shown(17.88, 48), shown(M.distance([0, 0], [0, 107.88]), 96)],
+        never: [shown(269.88, 48, 0), M.fit(269.88, null, grid), M.fit(100, { ratio: 240, units: "ft" }, grid)],
+        metres: [M.formatLength(M.fit(mm(7350, 100) - 0.11, metric(100), grid), metric(100)), M.formatLength(M.fit(mm(1187, 20) - 0.01, metric(20), grid), metric(20))],
+        finest: [M.finest(feet(48), grid), M.finest(feet(96), grid), M.finest(feet(48), 0.01), M.finest(feet(240), grid), M.finest(metric(100), grid)] });""")
+    assert out["before"][0] < 0.75 and out["before"][1] < 0.45          # what sixteenths gave
+    assert out["halves"] == [1, 1, 1, 1]
+    assert out["quarters"][:2] == [1, 1] and min(out["quarters"][2:]) > 0.85
+    assert out["eighths"] > 0.85
+    assert out["real"] == ["15' 0\"", "1' 0\"", "12' 0\""]              # AutoCAD: 14' 11 15/16", 11 15/16", 11' 11 7/8"
+    assert out["never"][0] == "14' 11 15/16\"" and out["never"][1:] == [269.88, 100]
+    assert out["metres"] == ["7.350 m", "1.187 m"]
+    assert out["finest"] == ["1/8", "1/4", "", "", "5"]
+
+
+def test_totals_and_areas_add_up():
+    """A room of 15' by 12' whose sides come out a little short."""
+    out = js("""
+      const S = feet(48), room = [[10.04, 10.04], [279.92, 10.04], [279.92, 225.92], [10.04, 225.92]], hole = [[100, 100], [117.88, 100], [117.88, 117.88], [100, 117.88]];
+      const L = [[0, 0], [269.88, 0], [269.88, 107.88], [180, 107.88], [180, 215.88], [0, 215.88]], slant = [[0, 0], [269.88, 0], [100, 215.88]];
+      const area = (p, h, g) => M.formatArea(M.fitArea(p, h, S, g), S), len = (v) => M.formatLength(v, S);
+      say({ area: [area(room, [], 0.12), area(room, [], 0), area(room, [hole], 0.12), area(L, [], 0.12)], slant: M.fitArea(slant, [], S, 0.12) === M.polygonArea(slant),
+        round: len(M.fitPath(room, S, 0.12, 1, true)), path: len(M.fitPath(room.slice(0, 3), S, 0.12)), before: len(M.perimeter(room)), unit: M.fitPath([[0, 0], [134.94, 0]], S, 0.12, 2) });""")
+    assert out["area"] == ["180.00 sq ft", "179.82 sq ft", "179.00 sq ft", "150.00 sq ft"]
+    assert out["slant"] and out["round"] == "54' 0\"" and out["path"] == "27' 0\"" and out["unit"] == 270
+
+
+def test_fractions_written_as_one_character():
+    out = js("""
+      say({ scales: [`\u00bc" = 1\u2019-0"`, `SCALE: \u215b\u201d=1'-0\u201d`, `1\u00bd" = 1'-0"`].map((t) => M.findScale(t)?.ratio),
+        typed: [`12' 6\u00bd"`, `3\u00be"`].map((t) => M.parseLength(t).inches) });""")
+    assert out["scales"] == [48, 96, 8] and out["typed"] == [150.5, 3.75]
