@@ -311,6 +311,24 @@ def _fonts(writer, acroform):
     return fonts
 
 
+def _in_reading_order(found):
+    """Fields, [(kind, (x0, y0, x1, y1), field)], as they are read: rows from
+    the top down, each from left to right. A field is in a row when it's
+    beside most of what the others there have in common: they can differ in
+    height, and a tall box can stand beside several rows (it's in the first)."""
+    rows, band = [], (0, 0)
+    for item in sorted(found, key=lambda f: (-f[1][3], f[1][0])):
+        low, high = item[1][1], item[1][3]
+        shared = max(band[0], low), min(band[1], high)
+        if rows and shared[1] - shared[0] > 0.5 * min(band[1] - band[0], high - low):
+            rows[-1].append(item)
+            band = shared
+        else:
+            rows.append([item])
+            band = (low, high)
+    return [item for row in rows for item in sorted(row, key=lambda f: (f[1][0], -f[1][3]))]
+
+
 def add_fields(path, output, fields, border=True, font_size=0, password=None):
     """Add form fields to a PDF. ``fields`` is a list of {"page" (1-based),
     "rect": [x0, y0, x1, y1] in PDF points, "type": text/multiline/
@@ -364,11 +382,7 @@ def add_fields(path, output, fields, border=True, font_size=0, password=None):
         annots = _child(page, "/Annots", ArrayObject)
         if "/Tabs" not in page:
             page[NameObject("/Tabs")] = NameObject("/R")  # Tab moves along rows
-        # In reading order (row-banded within 8pt so same-row fields of slightly
-        # different heights still Tab left-to-right).
-        for kind, rect, field in sorted(
-                by_page[page_number],
-                key=lambda f: (round(-((f[1][1] + f[1][3]) * 0.5) / 8.0), f[1][0])):
+        for kind, rect, field in _in_reading_order(by_page[page_number]):
             width, height = rect[2] - rect[0], rect[3] - rect[1]
             if rotation in (90, 270):
                 width, height = height, width

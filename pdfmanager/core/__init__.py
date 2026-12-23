@@ -36,4 +36,5 @@ from pdfmanager.core.stamp import (
 from pdfmanager.core.convert import (
     MAX_RENDER_PIXELS, PDFIUM_LOCK, _EXIF_TURNS, _draw_turned, _jpeg_turn,
     _page_image, images_to_pdf, ocr, pdf_to_images, render_scale, show_whole_page,
+    text_by_char,
 )

@@ -804,7 +804,8 @@ function renderAiModels(models) {
     const title = document.createElement("div");
     title.style.fontWeight = "600";
     const szMb = m.size_bytes > 0 ? `${Math.max(1, Math.round(m.size_bytes / 1_000_000))} MB` : `~${m.approx_mb} MB`;
-    title.textContent = m.builtin ? `${m.name} (Built in)` : `${m.name} (${m.installed ? `Installed · ${szMb}` : `Not installed · ${szMb}`})`;
+    const oldCopy = m.builtin && m.size_bytes > 0;  // (downloaded before it was built in)
+    title.textContent = m.builtin ? `${m.name} (Built in${oldCopy ? ` · old download, ${szMb}` : ""})` : `${m.name} (${m.installed ? `Installed · ${szMb}` : `Not installed · ${szMb}`})`;
     const desc = document.createElement("div");
     desc.className = "dlg-hint";
     desc.style.margin = "2px 0 0";
@@ -814,7 +815,7 @@ function renderAiModels(models) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = m.installed ? "btn secondary pb-small" : "btn pb-small";
-    btn.textContent = m.installed ? "Remove" : "Download";
+    btn.textContent = oldCopy ? "Remove old download" : m.installed ? "Remove" : "Download";
     btn.addEventListener("click", async () => {
       btn.disabled = true;
       if (m.installed) {
@@ -889,7 +890,7 @@ function renderAiModels(models) {
         btn.disabled = false;
       }
     });
-    if (m.builtin) li.append(infoBox);
+    if (m.builtin && !oldCopy) li.append(infoBox);
     else li.append(infoBox, btn);
     return li;
   }));

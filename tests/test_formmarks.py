@@ -253,3 +253,230 @@ def test_underscore_dates_get_a_field_for_each_part(tmp_path, size):
         c.setFont("Helvetica", size)
         c.drawString(72, 600, "Date: __/__/____")
     assert len(_found(_page(tmp_path / "a.pdf", draw))) == 3
+
+
+# ---- what a review of 3.4.2 found -----------------------------------------------------------------
+
+def _raw(c, operators):
+    c._code.append(operators)
+
+
+def _name_line(c):
+    c.drawString(72, 700, "Name:")
+    c.line(110, 698, 420, 698)
+
+
+def _logo():
+    from PIL import ImageDraw
+
+    logo = Image.new("RGB", (200, 60), (30, 60, 160))
+    ImageDraw.Draw(logo).ellipse((20, 10, 80, 50), fill=(255, 200, 0))
+    return ImageReader(logo)
+
+
+def test_a_scan_with_something_printed_on_it_is_still_a_scan(tmp_path):
+    def form(c):
+        for i, label in enumerate(("Name:", "Street:", "City:")):
+            c.drawString(72, 700 - 30 * i, label)
+            c.line(110, 698 - 30 * i, 420, 698 - 30 * i)
+    image = ImageReader(pdfium.PdfDocument(str(_page(tmp_path / "f.pdf", form)))[0].render(scale=200 / 72).to_pil())
+
+    def stamped(c):
+        c.drawImage(image, 0, 0, 612, 792)
+        c.drawString(500, 20, "ABC000123")
+        c.rect(495, 14, 80, 18)  # (the stamp has a box)
+    found = _found(_page(tmp_path / "s.pdf", stamped), "text")
+    assert [sum(_covers(f, 200, 703 - 30 * i) for f in found) for i in range(3)] == [1, 1, 1]
+
+
+def test_a_scan_in_strips_and_a_photo_behind_text(tmp_path):
+    def form(c):
+        for i, label in enumerate(("Name:", "Street:", "City:")):
+            c.drawString(72, 700 - 30 * i, label)
+            c.line(110, 698 - 30 * i, 420, 698 - 30 * i)
+    page = pdfium.PdfDocument(str(_page(tmp_path / "f.pdf", form)))[0].render(scale=2).to_pil()
+
+    def strips(c):
+        for i in range(8):
+            c.drawImage(ImageReader(page.crop((0, i * 198, 1224, (i + 1) * 198))), 0, 792 - 99 * (i + 1), 612, 99)
+        c.drawString(500, 20, "Page 1")
+
+    def photo(c):  # (a dark one, with things in it that look like boxes)
+        from PIL import ImageDraw
+
+        dark = Image.new("RGB", (612, 792), (70, 90, 60))
+        for i in range(4):
+            ImageDraw.Draw(dark).rectangle((100, 200 + 60 * i, 400, 230 + 60 * i), fill=(230, 230, 220), outline=(0, 0, 0), width=2)
+        c.drawImage(ImageReader(dark), 0, 0, 612, 792)
+        c.drawString(200, 700, "Our holiday brochure")
+    found = _found(_page(tmp_path / "strips.pdf", strips), "text")
+    assert [sum(_covers(f, 200, 703 - 30 * i) for f in found) for i in range(3)] == [1, 1, 1]
+    assert _found(_page(tmp_path / "photo.pdf", photo)) == []
+    assert formdetect.detect(tmp_path / "photo.pdf", quick=True).get(1, []) == []
+
+
+def test_dust_on_a_line_and_the_divider_between_two_blanks(tmp_path):
+    def dust(c):
+        _name_line(c)
+        c.rect(250, 702, 1.5, 1.5, stroke=0, fill=1)
+
+    def divider(c):
+        _name_line(c)
+        c.line(260, 698, 260, 712)
+    one = _found(_page(tmp_path / "dust.pdf", dust))
+    assert [f["name"] for f in one] == ["Name"] and _covers(one[0], 120, 703) and _covers(one[0], 410, 703)
+    two = sorted(_found(_page(tmp_path / "div.pdf", divider)), key=lambda f: f["rect"][0])
+    assert len(two) == 2 and two[0]["rect"][2] <= 260 <= two[1]["rect"][0]
+
+
+@pytest.mark.parametrize("drawn", [
+    "90 690 200 20 re S",
+    "90 690 200 20 re 91 691 198 18 re f*",                       # one shape with a hole
+    "90 690 200 20 re 91 691 m 91 709 l 289 709 l 289 691 l h f",  # the hole drawn the other way round
+    "0 g 90 690 200 20 re f 1 g 91 691 198 18 re f 0 g",          # a white box on a black one
+])
+def test_a_box_is_a_box_however_its_edge_is_drawn(tmp_path, drawn):
+    def draw(c):
+        c.drawString(50, 695, "Name:")
+        _raw(c, drawn)
+    found = _found(_page(tmp_path / "a.pdf", draw))
+    assert [(f["type"], f["name"]) for f in found] == [("text", "Name")]
+    assert _covers(found[0], 95, 700) and _covers(found[0], 285, 700)
+
+
+def test_no_field_goes_over_a_picture(tmp_path):
+    def cell(c):
+        c.rect(72, 640, 150, 50)
+        c.rect(222, 640, 300, 50)
+        c.drawImage(_logo(), 76, 644, 142, 42)
+        c.drawString(300, 662, "ACME Ltd application")
+
+    def on_line(c):
+        _name_line(c)
+        c.drawImage(_logo(), 150, 699, 120, 20)
+    assert not any(_covers(f, 147, 665) for f in _found(_page(tmp_path / "cell.pdf", cell)))
+    found = _found(_page(tmp_path / "line.pdf", on_line))
+    assert found and not any(_covers(f, x, 703) for f in found for x in (155, 210, 265))
+    assert any(_covers(f, 350, 703) for f in found)
+
+
+@pytest.mark.parametrize("how", ["covered", "clipped"])
+def test_lines_that_dont_show_get_no_field(tmp_path, how):
+    def draw(c):
+        c.drawString(72, 700, "Name:")
+        if how == "clipped":
+            _raw(c, "q 0 0 10 10 re W n 110 698 m 420 698 l S Q")
+        else:
+            c.line(110, 698, 420, 698)
+            c.setFillGray(1)
+            c.rect(105, 690, 330, 15, stroke=0, fill=1)
+    assert _found(_page(tmp_path / "a.pdf", draw)) == []
+
+
+def test_the_edge_of_a_shaded_box_shows(tmp_path):
+    """(A line has only to be darker than one side of it.)"""
+    def draw(c):
+        c.setFillGray(0.85)
+        c.rect(72, 700, 300, 16, stroke=0, fill=1)
+        c.setFillGray(0)
+        c.drawString(150, 704, "Business name")
+        c.setStrokeGray(0.85)
+        c.rect(72, 680, 300, 20)
+    assert [f["name"] for f in _found(_page(tmp_path / "a.pdf", draw))] == ["Business name"]
+
+
+def _dated(path, label, after="", size=letter):
+    c = canvas.Canvas(str(path), pagesize=size)
+    c.setFont("Helvetica", 10)
+    c.drawString(72, 700, label)
+    x = 80 + c.stringWidth(label, "Helvetica", 10)
+    c.line(x, 698, x + 130, 698)
+    c.drawString(x + 136, 700, after)
+    c.save()
+    [field] = _found(path)
+    return field["type"], field.get("date")
+
+
+@pytest.mark.parametrize("label, after, expected", [
+    ("Date:", "", "mm/dd/yyyy"),
+    ("Start date:", "", "mm/dd/yyyy"),
+    ("Date:", "(DD/MM/YYYY)", "dd/mm/yyyy"),   # it says so itself, after the line
+    ("Date (dd.mm.yy):", "", "dd.mm.yy"),
+    ("Date (YYYY-MM-DD):", "", "yyyy-mm-dd"),
+    ("Date:", "Start (DD/MM/YYYY):", "mm/dd/yyyy"),  # (that is about the next blank)
+    ("Date de naissance:", "", None),          # day first, most likely: any text is taken
+    ("Is your address up to date?", "", None),
+    ("Date and place:", "", None),
+    ("Place and date of birth:", "", None),
+    ("What is your date of birth?", "", "mm/dd/yyyy"),
+    ("Update:", "", None),
+])
+def test_dates_are_asked_for_in_the_order_of_the_form(tmp_path, label, after, expected):
+    assert _dated(tmp_path / "a.pdf", label, after) == ("text", expected)
+
+
+def test_a_date_on_a4_paper_is_not_made_american(tmp_path):
+    from reportlab.lib.pagesizes import A4
+
+    assert _dated(tmp_path / "a.pdf", "Date:", size=A4) == ("text", None)
+    assert _dated(tmp_path / "b.pdf", "Date (mm/dd/yyyy):", size=A4) == ("text", "mm/dd/yyyy")
+
+
+@pytest.mark.parametrize("label, kind", [("Signature:", "signature"), ("Signed:", "signature"), ("Date signed:", "text"),
+                                         ("Signature date:", "text"), ("Signature and date:", "signature")])
+def test_a_date_next_to_a_signature_is_not_one(tmp_path, label, kind):
+    assert _dated(tmp_path / "a.pdf", label)[0] == kind
+
+
+def test_rows_of_touching_tick_boxes_and_of_boxes_for_letters(tmp_path):
+    def ticks(c):
+        for row in range(3):
+            c.drawString(72, 600 - 30 * row, f"Question {row + 1}")
+            for k in range(3):
+                c.rect(300 + 14 * k, 596 - 30 * row, 14, 14)
+        c.setFont("Helvetica", 6)
+        for k, answer in enumerate(("Yes", "No", "N/A")):
+            c.drawString(301 + 14 * k, 614, answer)
+
+    def letters(c):
+        for row, (label, count) in enumerate((("Zip", 5), ("SSN", 9), ("Phone", 9))):
+            c.drawString(72, 600 - 20 * row, label)
+            for k in range(count):
+                c.rect(120 + 14 * k, 596 - 20 * row, 14, 14)
+    found = _found(_page(tmp_path / "ticks.pdf", ticks))
+    assert len(found) == 9 and {f["type"] for f in found} == {"checkbox"}
+    assert [(f["type"], f["name"]) for f in _found(_page(tmp_path / "letters.pdf", letters))] == [
+        ("text", "Zip"), ("text", "SSN"), ("text", "Phone")]
+
+
+def test_boxes_for_a_date_over_two_rows_are_not_ticks(tmp_path):
+    def draw(c):
+        for row, label in enumerate(("From", "To")):
+            c.setFont("Helvetica", 11)
+            c.drawString(72, 600 - 22 * row, label)
+            for k in range(8):
+                c.rect(120 + 14 * k, 596 - 22 * row, 14, 14)
+        c.setFont("Helvetica", 7)
+        for k, mark in enumerate("DDMMYYYY"):
+            c.drawString(124.5 + 14 * k, 613, mark)
+    assert [(f["type"], f["name"]) for f in _found(_page(tmp_path / "a.pdf", draw))] == [("text", "From"), ("text", "To")]
+
+
+def test_a_line_too_thin_to_show_in_a_small_picture_is_kept():
+    """(A border drawn through a clip thinner than a pixel, by a word processor.)"""
+    import numpy as np
+
+    line = (100.0, 20.0, 180.0, 1.0, 99.5, 100.5)
+    small, big = np.full((200, 200), 255, np.uint8), np.full((400, 400), 255, np.uint8)
+
+    def look(arr, closer):
+        return formdetect._visible_lines([line], [], arr, 1.0, closer)[0]
+    assert look(small, lambda: big) == []          # it's nowhere
+    assert look(small, lambda: None) == [line]     # too large a page to look closer: not given up
+    big[200, 40:360] = 0
+    assert look(small, lambda: big) == [line]
+    small[100, 20:180] = 0
+    assert look(small, lambda: pytest.fail("no need to look closer")) == [line]
+    small[100, 60:180] = 255                       # what shows of it, painted over from there
+    big[200, 120:360] = 255
+    assert look(small, lambda: big) == [(100.0, 20.0, 60.0, 1.0, 99.5, 100.5)]

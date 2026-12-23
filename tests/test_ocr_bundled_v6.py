@@ -69,3 +69,38 @@ def test_other_packs_are_not_marked_built_in(tmp_path, monkeypatch, no_fetch):
     by_id = {m["id"]: m for m in models_manager.list_models()}
     assert by_id["ppocr_v6_tiny"]["builtin"] is False
     assert by_id["ppocr_v6"]["builtin"] is False
+
+
+def _packs(tmp_path, *tiers):
+    base = tmp_path / "ocr-models"
+    base.mkdir(exist_ok=True)
+    for tier in tiers:
+        for kind in ("det", "rec"):
+            (base / f"v6_{tier}_{kind}.onnx").write_bytes(b"x" * 1000)
+    return base
+
+
+@pytest.mark.parametrize("bundled, installed, used", [
+    (True, ("small", "tiny"), "tiny"),    # (Small was downloaded before it was built in)
+    (True, ("small",), None),             # the engine's own
+    (True, ("tiny",), "tiny"),
+    (True, (), None),
+    (False, ("small", "tiny"), "tiny"),
+    (False, ("small",), "small"),
+])
+def test_tiny_is_used_once_installed(tmp_path, monkeypatch, no_fetch, bundled, installed, used):
+    _fake_rapidocr(tmp_path, monkeypatch, with_v6_small=bundled)
+    _packs(tmp_path, *installed)
+    found = ocr_models._installed_standard_v6()
+    assert (found and found[0]) == used
+
+
+def test_an_old_download_of_a_built_in_pack_can_be_removed(tmp_path, monkeypatch, no_fetch):
+    _fake_rapidocr(tmp_path, monkeypatch, with_v6_small=True)
+    base = _packs(tmp_path, "small", "tiny")
+    small = {m["id"]: m for m in models_manager.list_models()}["ppocr_v6_small"]
+    assert small["builtin"] is True and small["size_bytes"] == 2000
+    res = models_manager.delete_model("ppocr_v6_small")
+    small = {m["id"]: m for m in res["models"]}["ppocr_v6_small"]
+    assert res["freed_bytes"] == 2000 and small["installed"] is True and small["size_bytes"] == 0
+    assert sorted(p.name for p in base.iterdir()) == ["v6_tiny_det.onnx", "v6_tiny_rec.onnx"]

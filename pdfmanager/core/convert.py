@@ -12,6 +12,7 @@ from pypdf import PdfWriter
 from pdfmanager import progress
 from pdfmanager.engines import (  # noqa: F401
     MAX_RENDER_PIXELS, PDFIUM_LOCK, open_pdfium, render_scale, show_whole_page,
+    text_by_char,
 )
 from pdfmanager.errors import PdfManagerError
 from pdfmanager.pageranges import parse_page_ranges

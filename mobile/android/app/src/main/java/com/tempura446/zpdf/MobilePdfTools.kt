@@ -565,6 +565,9 @@ object MobilePdfTools {
         return out
     }
 
+    /** What is chosen in a dropdown or list (the first, of several): PDFBox's valueAsString is "[Red]". */
+    private fun choiceValue(field: PDChoice): String = field.value.firstOrNull() ?: ""
+
     /**
      * Inspect interactive AcroForm fields in a PDF 100% offline.
      */
@@ -605,7 +608,7 @@ object MobilePdfTools {
                                 fqn,
                                 label,
                                 "choice",
-                                field.valueAsString ?: "",
+                                choiceValue(field),
                                 field.options ?: emptyList(),
                             )
                         )
@@ -692,8 +695,12 @@ object MobilePdfTools {
                                 }
                             }
                             is PDChoice -> {
-                                if (v.isNotBlank()) {
+                                // Left alone when it wasn't changed: a list can have
+                                // more than one choice, and only the first is shown.
+                                if (v != choiceValue(field)) {
                                     field.setValue(v)
+                                    updated++
+                                } else if (v.isNotBlank()) {
                                     updated++
                                 }
                             }

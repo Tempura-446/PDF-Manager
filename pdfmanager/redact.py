@@ -69,6 +69,8 @@ def find_text(path, terms=(), patterns=(), case_sensitive=False, whole_words=Fal
     are plain text, ``patterns`` regular expressions."""
     import pypdfium2 as pdfium
 
+    from pdfmanager import redactcontent
+
     regexes = _regexes(terms, patterns, case_sensitive, whole_words)
     luhn_pattern = PRESETS["credit_card"]
     found = {}
@@ -89,14 +91,14 @@ def find_text(path, terms=(), patterns=(), case_sensitive=False, whole_words=Fal
             for number, page in enumerate(doc):
                 progress.report(number, len(doc), "searching page")
                 textpage = page.get_textpage()
-                text = textpage.get_text_range()
                 boxes = []
-                for regex in regexes:
-                    check_luhn = regex.pattern == luhn_pattern
-                    for match in regex.finditer(text):
-                        if check_luhn and not luhn_valid(match.group(0)):
-                            continue
-                        boxes.extend(_match_boxes(textpage, match.start(), match.end()))
+                for text, index in redactcontent.page_texts(textpage):
+                    for regex in regexes:
+                        check_luhn = regex.pattern == luhn_pattern
+                        for match in regex.finditer(text):
+                            if not match.group(0) or check_luhn and not luhn_valid(match.group(0)):
+                                continue
+                            boxes.extend(_match_boxes(textpage, index[match.start()], index[match.end() - 1] + 1))
                 textpage.close()
                 if boxes:
                     found[number] = _distinct(boxes)
@@ -253,12 +255,15 @@ def _is_safe_sanitization_term(term):
 
 def _normalize_extracted_terms(raw_texts):
     """Normalize extracted text snippets into deduplicated sanitization terms."""
+    from pdfmanager import redactcontent
+
     terms, seen = [], set()
     for raw in raw_texts:
         if not raw:
             continue
-        for line in str(raw).splitlines():
-            cleaned = " ".join(line.split())
+        whole = re.sub("[\x02\ufffe]\\s*", "", str(raw))  # (a word broken over two lines)
+        for line in whole.splitlines():
+            cleaned = " ".join(redactcontent.shown(line).split())
             if not _is_safe_sanitization_term(cleaned):
                 continue
             key = cleaned.lower()
@@ -996,6 +1001,8 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
     ``status == "verified_clean"`` (R-003, SEC-003)."""
     import pypdfium2 as pdfium
 
+    from pdfmanager import redactcontent
+
     regexes = _regexes(terms, patterns, case_sensitive, whole_words)
     found, seen = [], set()
     skipped, warnings, checks = [], [], {}
@@ -1040,11 +1047,13 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
                 textpage = page.get_textpage()
                 try:
                     before = len(found)
-                    search(textpage.get_text_range(), f"the text of page {number + 1}")
+                    for text, _index in redactcontent.page_texts(textpage):
+                        search(text, f"the text of page {number + 1}")
                     in_pages.update(f["what"] for f in found[before:])
                     for x0, y0, x1, y1 in (areas or {}).get(number, ()):
                         left = textpage.get_text_bounded(min(x0, x1) + 0.5, min(y0, y1) + 0.5,
-                                                         max(x0, x1) - 0.5, max(y0, y1) - 0.5).strip()
+                                                         max(x0, x1) - 0.5, max(y0, y1) - 0.5)
+                        left = redactcontent.shown(left)  # (a space left behind says nothing)
                         if left:
                             before_boxes += 1
                             box_hits = True

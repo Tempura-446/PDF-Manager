@@ -973,7 +973,6 @@ export const ReaderRender = (Base) => class extends Base {
   /** Resolves once the shown document's first page is on screen and the page is idle. */
   shown() { return new Promise((resolve) => { if (this.doc) this._whenShown(resolve); else resolve(); }); }
 
-  /** A signed document says so (and whether the signatures hold) in a bar. */
   /** Form fields' names for screen readers: pdf.js leaves its inputs
    *  unnamed (it puts the tooltip on the box around them). */
   async _nameFields(layer) {
@@ -1001,45 +1000,47 @@ export const ReaderRender = (Base) => class extends Base {
    *  scrolling out of view and disappearing. */
   _wireAutoFitFields(layer, annots) {
     if (!layer || !Array.isArray(annots)) return;
+    // field -> its fit(), to do again at another zoom: those made smaller (a
+    // field's edge doesn't grow with the page) and those there was no room to measure.
+    this._refit ??= new WeakMap();
     for (const a of annots) {
       if (a.fieldType !== "Tx" || a.comb) continue;
       if (a.defaultAppearanceData?.fontSize > 0) continue;  // fixed font size: leave alone
       const sec = layer.querySelector(`[data-annotation-id="${CSS.escape(a.id)}"]`);
       if (!sec) continue;
       const el = sec.querySelector('textarea, input[type="text"], input:not([type])');
-      if (!el || el.dataset.zpdfAutoFitWired) continue;
+      if (!el) continue;
+      if (el.dataset.zpdfAutoFitWired) {  // (zoomed: the layer is hidden meanwhile)
+        if (this._refit.has(el)) requestAnimationFrame(this._refit.get(el));
+        continue;
+      }
       el.dataset.zpdfAutoFitWired = "1";
       const isMulti = el.tagName === "TEXTAREA";
+      // pdf.js gives the size as a calc() of the page's scale, so that zooming
+      // only changes a variable: a smaller size has to be a part of that one.
       const baseStyle = el.style.fontSize || "";
       const fit = () => {
         if (!el.isConnected) return;
-        let basePx = parseFloat(el.dataset.zpdfBaseFontPx || "0");
-        if (!basePx || !Number.isFinite(basePx)) {
-          if (baseStyle) el.style.fontSize = baseStyle;
-          basePx = parseFloat(getComputedStyle(el).fontSize) || 12;
-          el.dataset.zpdfBaseFontPx = String(basePx);
-        }
-        el.style.fontSize = basePx + "px";
+        el.style.fontSize = baseStyle;
+        this._refit.delete(el);
         if (!el.value) return;
         const avail = isMulti ? el.clientHeight : el.clientWidth;
-        if (!avail) return;
+        if (!avail) { this._refit.set(el, fit); return; }
         const overflows = () => (isMulti
           ? el.scrollHeight > el.clientHeight + 1
           : el.scrollWidth > el.clientWidth + 1);
         if (!overflows()) return;
-        const minPx = Math.max(4.5, basePx * 0.35);
-        let lo = minPx, hi = basePx, best = minPx;
+        this._refit.set(el, fit);
+        const base = baseStyle || getComputedStyle(el).fontSize;
+        const setPart = (part) => { el.style.fontSize = `calc(${part.toFixed(4)} * ${base})`; };
+        let lo = 0.35, hi = 1;
         for (let step = 0; step < 7; step++) {
           const mid = (lo + hi) / 2;
-          el.style.fontSize = mid.toFixed(2) + "px";
-          if (overflows()) {
-            hi = mid;
-          } else {
-            best = mid;
-            lo = mid;
-          }
+          setPart(mid);
+          if (overflows()) hi = mid;
+          else lo = mid;
         }
-        el.style.fontSize = best.toFixed(2) + "px";
+        setPart(lo);
       };
       el.addEventListener("input", fit);
       el.addEventListener("change", fit);

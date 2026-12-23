@@ -288,11 +288,12 @@ def bundled_standard_v6():
 
 
 def _installed_standard_v6():
-    """If PP-OCRv6 Small (preferred) or PP-OCRv6 Tiny det+rec weights are
+    """If PP-OCRv6 Tiny (asked for, to be fast) or Small det+rec weights are
     already installed in ``models_dir()``, return ``(tier, det_path, rec_path)``;
-    otherwise ``None``."""
+    otherwise ``None``. A copy of Small downloaded before rapidocr came with
+    it isn't used: it is the engine's own model."""
     base = Path(_ocr_attr("models_dir", models_dir)())
-    for tier in ("small", "tiny"):
+    for tier in ("tiny",) if bundled_standard_v6() else ("tiny", "small"):
         det_p = base / f"v6_{tier}_det.onnx"
         rec_p = base / f"v6_{tier}_rec.onnx"
         if det_p.is_file() and det_p.stat().st_size > 0 and rec_p.is_file() and rec_p.stat().st_size > 0:

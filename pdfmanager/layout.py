@@ -772,8 +772,8 @@ class Document:
 def _chars(textpage, geometry):
     import pypdfium2.raw as raw
 
-    text = textpage.get_text_range()
-    count = min(len(text), textpage.count_chars())
+    text = core.text_by_char(textpage)
+    count = len(text)
     chars, space = [], False
     name = ctypes.create_string_buffer(256)
     flags = ctypes.c_int()
@@ -784,7 +784,7 @@ def _chars(textpage, geometry):
     fonts = {}
     for i in range(count):
         ch = text[i]
-        if ch.isspace() or ch == "\x00":
+        if ch.isspace() or ch in "\x00\x03":  # (3: glyph number 3, the space of most fonts)
             space = True
             continue
         obj = raw.FPDFText_GetTextObject(textpage, i)

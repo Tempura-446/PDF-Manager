@@ -31,18 +31,42 @@ MAX_PAGES = 300
 BOX_GLYPHS = set("☐□▢❏❐❑❒⬜")
 CIRCLE_GLYPHS = set("○◯❍⚪")
 SIGNATURE = re.compile(r"\b(signature|signed|sign here|unterschrift|firma)\b", re.I)
-DATE_FIELD = re.compile(
-    r"\b(date|dob|date of birth|birth\s*date|mm/dd/yyyy|dd/mm/yyyy|yyyy-mm-dd)\b",
-    re.I,
-)
+DATE_SIGNED = re.compile(r"\b(date\s+(of\s+)?(signed|signature)|(signed|signature)\s+date)\b", re.I)
+DATE_ORDER = re.compile(r"\b(mm|dd|yyyy|yy)([/.\-])(mm|dd)\2(yyyy|yy|dd)\b", re.I)
+BIRTH_DATE = re.compile(r"\b(dob|date of birth|birth\s*date)\b", re.I)
+# (A question or a mix of things to give isn't answered with a date alone.)
+NOT_A_DATE = re.compile(r"[/,&]|\b(up|out|to|time|place|and|or)\b", re.I)
+# Paper of the USA, where a date is written month first: letter, legal, tabloid.
+US_PAPER = ((612, 792), (612, 1008), (792, 1224))
 
 
-def _date_pattern(name):
-    low = name.lower()
-    if "yyyy-mm-dd" in low or "yyyy/mm/dd" in low:
-        return "yyyy-mm-dd"
-    if "dd/mm/yyyy" in low or "dd-mm-yyyy" in low or "dd.mm.yyyy" in low:
-        return "dd/mm/yyyy"
+def _is_date(name):
+    """Whether a field with this label holds a date and nothing else."""
+    if DATE_ORDER.search(name):
+        return True
+    if NOT_A_DATE.search(name):
+        return False
+    return bool(BIRTH_DATE.search(name)) or "?" not in name and bool(re.search(r"\bdate\b", name, re.I))
+
+
+def _is_signature(name):
+    """Whether a field with this label is to be signed ("Date signed" isn't)."""
+    return bool(SIGNATURE.search(DATE_SIGNED.sub(" ", name)))
+
+
+def _date_pattern(name, around, page_w, page_h):
+    """The order the form asks for a date in: as it says itself, in the
+    label or next to the line, or month first on American paper. None when
+    it can't be known: a field that insists on the wrong order refuses
+    good dates, so it's better left to take any text."""
+    for text in (name, around):
+        m = DATE_ORDER.search(text)
+        if m and len({part.lower()[0] for part in (m[1], m[3], m[4])}) == 3:
+            return m[0].lower()
+    size = sorted((page_w / SCALE, page_h / SCALE))
+    if re.search(r"\bdate\s+d(e|u|')", name, re.I) or not any(
+            abs(size[0] - w) <= 6 and abs(size[1] - h) <= 6 for w, h in US_PAPER):
+        return None
     return "mm/dd/yyyy"
 
 
@@ -443,8 +467,8 @@ def _chars(textpage):
     import ctypes
     import pypdfium2.raw as raw
 
-    text = textpage.get_text_range()
-    n = min(len(text), textpage.count_chars())
+    text = core.text_by_char(textpage)
+    n = len(text)
     if n <= 0:
         return []
     tp = textpage.raw
@@ -455,7 +479,7 @@ def _chars(textpage):
     append = out.append
     for i in range(n):
         ch = text[i]
-        if not ch or ch.isspace():
+        if ch < "!" or ch.isspace():  # (or a control character)
             append((None, None))
             continue
         get_box(tp, i, pl, pr, pb, pt)
@@ -652,6 +676,18 @@ def _label(words, box, kind, pt):
     return _clean(text)
 
 
+def _date_hint(words, box, pt):
+    """The order of a date printed by itself right after a field or under
+    it, "(DD/MM/YYYY)"; one in the label of the next field isn't its."""
+    x0, y0, x1, y1 = box
+    after = [w for w in _row_words(words, y0 - 2 * pt, y1 + 6 * pt) if -2 * pt <= w[0] - x1 <= 24 * pt]
+    under = [w for w in _row_words(words, y1, y1 + 14 * pt) if w[2] > x0 and w[0] < x1]
+    for text in (after[0][4] if after else "", " ".join(w[4] for w in under)):
+        if DATE_ORDER.fullmatch(text.strip("()[]:*., ")):
+            return text
+    return ""
+
+
 # --------------------------------------------------------------------------
 # A page
 # --------------------------------------------------------------------------
@@ -777,7 +813,7 @@ def _merge_vector_lines(segs, gap=2.5):
     return sorted(tuple(m) for m in merged)
 
 
-def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
+def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False, seen=None):
     """Extract horizontal and vertical vector lines (plus borderless light-tinted
     input rectangles) directly from PDFium FPDF_PAGEOBJ_PATH objects (including
     nested Form XObjects). Returns ``(flat, upright, shaded, too_many)`` in pixel
@@ -791,9 +827,11 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
     has_printed_text = False
     has_any_image = False
     has_scan_image = False
+    pictures = []
     seg_budget = 0
     max_thick = MAX_THICK * SCALE
     page_area = max(1.0, page_w * page_h)
+    solids = []  # dark boxes: a light one on top leaves a frame
     min_shaded_w = MIN_LINE * SCALE
     min_shaded_h = 10 * SCALE
     max_shaded_h = 160 * SCALE
@@ -827,7 +865,30 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
             return False
         return (max(rv, gv, bv) - min(rv, gv, bv)) <= 70
 
-    def _maybe_add_rect(pts, is_bar_fill, is_shaded):
+    def _emit_sides(box):
+        x0, y0, x1, y1 = box
+        flat_raw.extend((y, x0, x1, 1.0, y - 0.5, y + 0.5) for y in (y0, y1))
+        upright_raw.extend((x, y0, y1, 1.0, x - 0.5, x + 0.5) for x in (x0, x1))
+
+    def _frames(rects, dark):
+        """The boxes left open by filled shapes: holes in a dark one (a frame
+        is often drawn as a box in a box), or a light box on a dark one a
+        little larger."""
+        if dark:
+            if len(rects) > 1:
+                ox0, oy0, ox1, oy1 = outer = max(rects, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+                for b in rects:
+                    if b != outer and b[0] >= ox0 and b[1] >= oy0 and b[2] <= ox1 and b[3] <= oy1:
+                        _emit_sides(b)
+            solids.extend(rects)
+            del solids[:-40]
+            return
+        for b in rects:
+            if any(0 < b[0] - o[0] <= max_thick and 0 < b[1] - o[1] <= max_thick
+                   and 0 < o[2] - b[2] <= max_thick and 0 < o[3] - b[3] <= max_thick for o in solids):
+                _emit_sides(b)
+
+    def _maybe_add_rect(pts, is_bar_fill, is_shaded, rects):
         if not (4 <= len(pts) <= 5):
             return
         xs = [p[0] for p in pts]
@@ -841,6 +902,10 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
             if rw <= max_thick and rh >= min_len:
                 upright_raw.append(((rx0 + rx1) / 2, ry0, ry1, max(1.0, rw), rx0, rx1))
                 return
+        if rw >= min_len and rh >= min_len and all(
+                min(abs(px - rx0), abs(px - rx1)) <= 0.5 and min(abs(py - ry0), abs(py - ry1)) <= 0.5
+                for px, py in pts):
+            rects.append((rx0, ry0, rx1, ry1))
         if (is_shaded and rw >= min_shaded_w and min_shaded_h <= rh <= max_shaded_h
                 and rw >= rh and rw * rh <= 0.35 * page_area):
             # Every vertex must lie on a corner of the bounding box (rejects triangles/diamonds).
@@ -889,11 +954,13 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
                         has_printed_text = True
             elif otype == raw.FPDF_PAGEOBJ_IMAGE:
                 has_any_image = True
-                if not has_scan_image and raw.FPDFPageObj_GetBounds(
+                if raw.FPDFPageObj_GetBounds(
                         obj, ctypes.byref(bl), ctypes.byref(bb), ctypes.byref(br), ctypes.byref(bt)):
-                    xs, ys = zip(to_px(bl.value, bb.value), to_px(br.value, bt.value))
-                    area = max(0.0, max(xs) - min(xs)) * max(0.0, max(ys) - min(ys))
-                    if area >= 0.5 * page_area:
+                    pa, pb, pc, pd, pe, pf = parent_m
+                    xs, ys = zip(*(to_px(pa * x + pc * y + pe, pb * x + pd * y + pf)
+                                   for x in (bl.value, br.value) for y in (bb.value, bt.value)))
+                    pictures.append((min(xs), min(ys), max(xs), max(ys)))
+                    if (max(xs) - min(xs)) * (max(ys) - min(ys)) >= 0.5 * page_area:
                         has_scan_image = True
             elif otype == raw.FPDF_PAGEOBJ_FORM and depth < 4:
                 raw.FPDFPageObj_GetMatrix(obj, ctypes.byref(mat_c))
@@ -916,7 +983,8 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
                 stroke_ok = bool(stroke_flag.value) and _is_visible_color(raw.FPDFPageObj_GetStrokeColor, obj)
                 fill_ok = bool(fill_mode.value) and _is_visible_color(raw.FPDFPageObj_GetFillColor, obj)
                 shaded_ok = bool(fill_mode.value) and not stroke_ok and _is_shaded_fill(obj)
-                if not stroke_ok and not fill_ok and not shaded_ok:
+                covers = bool(fill_mode.value) and not fill_ok and bool(solids)
+                if not stroke_ok and not fill_ok and not shaded_ok and not covers:
                     continue
                 raw.FPDFPageObj_GetMatrix(obj, ctypes.byref(mat_c))
                 ma, mb, mc, md, me, mf = _compose(
@@ -928,8 +996,9 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
                         thick = max(1.0, stroke_w.value * mscale * SCALE)
                     if thick > max_thick:
                         stroke_ok = False
-                if not stroke_ok and not fill_ok and not shaded_ok:
+                if not stroke_ok and not fill_ok and not shaded_ok and not covers:
                     continue
+                filled, rects = fill_ok or shaded_ok or covers, []
                 sub_pts = []
                 sx = sy = cx = cy = 0.0
                 has_cur = False
@@ -944,8 +1013,8 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
                     nx, ny = to_px(gx, gy)
                     closed = bool(raw.FPDFPathSegment_GetClose(seg))
                     if stype == raw.FPDF_SEGMENT_MOVETO:
-                        if fill_ok or shaded_ok:
-                            _maybe_add_rect(sub_pts, fill_ok, shaded_ok)
+                        if filled:
+                            _maybe_add_rect(sub_pts, fill_ok, shaded_ok, rects)
                         sx = cx = nx
                         sy = cy = ny
                         has_cur = True
@@ -958,24 +1027,36 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False):
                         if closed:
                             if stroke_ok:
                                 _emit_seg(cx, cy, sx, sy, thick)
-                            if fill_ok or shaded_ok:
-                                _maybe_add_rect(sub_pts, fill_ok, shaded_ok)
+                            if filled:
+                                _maybe_add_rect(sub_pts, fill_ok, shaded_ok, rects)
                             sub_pts = []
                             has_cur = False
                     elif stype == raw.FPDF_SEGMENT_BEZIERTO:
                         cx, cy = nx, ny
                         sub_pts = []  # curved subpath: not a straight bar rule
-                if fill_ok or shaded_ok:
-                    _maybe_add_rect(sub_pts, fill_ok, shaded_ok)
+                if filled:
+                    _maybe_add_rect(sub_pts, fill_ok, shaded_ok, rects)
+                    if rects:
+                        _frames(rects, fill_ok)
 
     top_count = raw.FPDFPage_CountObjects(page.raw)
     _walk(top_count, raw.FPDFPage_GetObject, page.raw, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 0)
     if quick and seg_budget > QUICK_MAX_STROKES:
         return [], [], [], True
+    lines = _merge_vector_lines(flat_raw), _merge_vector_lines(upright_raw), shaded_raw, False
+    if seen is not None:
+        seen.update(pictures=pictures, printed=has_printed_text)
     if (not has_printed_text and has_scan_image) or (
             has_any_image and not flat_raw and not upright_raw and not shaded_raw and not has_printed_text):
         return None
-    return _merge_vector_lines(flat_raw), _merge_vector_lines(upright_raw), shaded_raw, False
+    # A scan can have a page number or a stamp printed on it, in a box even.
+    # (It fills the page, in one picture or in strips; a screenshot doesn't.)
+    if seen is not None and len(flat_raw) + len(upright_raw) <= 5 and not shaded_raw and sum(
+            (min(x1, page_w) - max(x0, 0)) * (min(y1, page_h) - max(y0, 0)) for x0, y0, x1, y1 in pictures
+            if x1 > 0 and y1 > 0 and x0 < page_w and y0 < page_h) >= 0.8 * page_area:
+        seen["lines"] = lines
+        return None
+    return lines
 
 
 def overlap(a, b):
@@ -1080,40 +1161,71 @@ QUICK_MAX_SIDE = 1500      # points: just over the long side of A3 and Tabloid
 QUICK_MAX_STROKES = 12000
 
 
-def _blank_pictures(page, arr, to_px, coord_scale=1.0, lines_known=False):
-    """Paint the page's photos and screenshots white before lines are
-    looked for: the edges in a picture are not boxes to write in (found on
-    Windows: a brochure and a software guide were offered "Make it
+def _without_pictures(arr, pictures, printed, lines_known=False):
+    """The page with its photos and screenshots painted white, to look for
+    lines and shapes in: the edges in a picture are not boxes to write in
+    (found on Windows: a brochure and a software guide were offered "Make it
     fillable" for boxes inside their pictures). A picture filling most of
     a page with no text of its own to read is its scan, and is left alone;
     a cover photo behind printed text is not, unless the page's lines are
-    known without looking (``lines_known``): then what is printed over the
-    picture has to stay, or every label would look like an empty cell."""
-    import pypdfium2 as pdfium
-    import pypdfium2.raw as raw
-
-    printed = False  # text people read (a scan's recognised text is invisible)
-    for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_TEXT], max_depth=3):
-        if raw.FPDFTextObj_GetTextRenderMode(obj.raw) not in (raw.FPDF_TEXTRENDERMODE_INVISIBLE,
-                                                               raw.FPDF_TEXTRENDERMODE_CLIP):
-            printed = True
-            break
+    known without looking (``lines_known``): what is drawn over it counts."""
     height, width = arr.shape
-    for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], max_depth=3):
-        try:
-            left, bottom, right, top = obj.get_bounds()
-        except pdfium.PdfiumError:
-            continue
-        xs, ys = zip(to_px(left, bottom), to_px(right, top))
-        x0 = max(int(min(xs) * coord_scale), 0)
-        y0 = max(int(min(ys) * coord_scale), 0)
-        x1 = min(int(max(xs) * coord_scale + 0.5), width)
-        y1 = min(int(max(ys) * coord_scale + 0.5), height)
+    out = arr
+    for left, top, right, bottom in pictures:
+        x0, y0 = max(int(left), 0), max(int(top), 0)
+        x1, y1 = min(int(right + 0.5), width), min(int(bottom + 0.5), height)
         if x1 <= x0 or y1 <= y0:
             continue
         if (lines_known or not printed) and (x1 - x0) * (y1 - y0) >= 0.6 * width * height:
             continue  # the page's own scan, or its background
-        arr[y0:y1, x0:x1] = 255
+        if out is arr:
+            out = arr.copy()
+        out[y0:y1, x0:x1] = 255
+    return out
+
+
+def _visible(line, arr, scale):
+    """What shows of a line (as drawn in the file) in a picture of the page,
+    ``scale`` times the line's coordinates; None when nothing does."""
+    import numpy as np
+
+    height, width = arr.shape
+    _at, a, b, _t, lo, hi = line
+    x0, x1 = max(int(a * scale), 0), min(int(b * scale + 0.5), width)
+    y0, y1 = max(int(lo * scale) - 1, 0), min(int(hi * scale + 0.5) + 1, height)
+    if x1 - x0 < 2 or y1 <= y0:
+        return None
+    here = arr[y0:y1, x0:x1].min(axis=0)
+    # (Darker than one side of it is enough: it can be the edge of a shaded box.)
+    near = np.maximum(arr[max(y0 - 2, 0), x0:x1], arr[min(y1 + 1, height - 1), x0:x1])
+    shown = np.flatnonzero((here < 200) | (here.astype(np.int16) < near.astype(np.int16) - 6))
+    if len(shown) < 0.15 * (x1 - x0):
+        return None
+    first, last = (x0 + int(shown[0])) / scale, (x0 + int(shown[-1]) + 1) / scale
+    if first - a <= 3 * SCALE and b - last <= 3 * SCALE:
+        return line
+    return (line[0], max(a, first), min(b, last), *line[3:])
+
+
+def _visible_lines(flat, upright, arr, scale, closer):
+    """The lines that show on the page: not those clipped away or painted
+    over since. A thin one can be missing just because the page is drawn
+    small, so ``closer()`` (the page at twice the size, or None) is asked too."""
+    big = []
+
+    def look(line, turned):
+        seen = _visible(line, arr.T if turned else arr, scale)
+        if seen == line:
+            return line
+        if not big:
+            big.append(closer())
+        if big[0] is None:
+            return line
+        again = _visible(line, big[0].T if turned else big[0], 2 * scale)
+        return max((x for x in (seen, again) if x), key=lambda x: x[2] - x[1], default=None)
+
+    return [[x for x in (look(line, turned) for line in lines) if x]
+            for lines, turned in ((flat, False), (upright, True))]
 
 
 class _BlankCells:
@@ -1176,6 +1288,27 @@ def _text_at(ink, a, b, top, bottom, pt):
         and abs(filled[-1] - 14 * pt) <= 4 * pt
 
 
+def _free_stretches(ink, band, least, pt):
+    """The empty stretches of the band above a line, as (start, end, its
+    parts without the specks of dust in it). A mark as tall as a letter
+    isn't dust, however thin: the divider between two blanks."""
+    x0, y0, _x1, y1 = band
+    cols = ink.columns(band)
+    out = []
+    for a, b in _empty_runs(cols, least, specks=1, bridge=2 * pt):
+        free = _empty_runs(cols[a:b], 1, specks=1)
+        groups = [[free[0]]]
+        for part in free[1:]:
+            rows = [i for i, c in enumerate(ink.rows((x0 + a + groups[-1][-1][1], y0, x0 + a + part[0], y1))) if c]
+            if rows and rows[-1] - rows[0] + 1 > 3 * pt:
+                groups.append([part])
+            else:
+                groups[-1].append(part)
+        out += [(a + g[0][0], a + g[-1][1], [(a + p, a + q) for p, q in g])
+                for g in groups if g[-1][1] - g[0][0] >= least]
+    return out
+
+
 def _starts_a_blank(text, mode):
     """Whether the little there is at the left of a cell comes before what is
     to be filled in ("$"), rather than being what the cell holds ("12",
@@ -1229,9 +1362,37 @@ def _merge_comb_boxes(square_cells, words, pt):
                     break
         if not placed:
             runs.append([cell])
+    # Boxes to tick stand under each other, row after row, below a heading for
+    # each column or beside a question; boxes for letters come one row at a
+    # time, or without headings (a name over two rows).
+    def columns(run):
+        return [((c[0] + c[2]) / 2) for c in run]
+
+    def headed(run):
+        """Whether there is a word or number over each box, in its width."""
+        top, high = min(c[1] for c in run), run[0][3] - run[0][1]
+        over = [w for w in words if top - 1.6 * high < w[1] and w[3] <= top + 2 * pt]
+        if over and all(w[4].upper() in "DMYJAT" for w in over):  # (a date: DD MM YY)
+            return False
+        return all(any(c[0] - 2 * pt <= (w[0] + w[2]) / 2 <= c[2] + 2 * pt and w[2] - w[0] <= 1.3 * (c[2] - c[0])
+                       for w in over) for c in run)
+
+    def beneath(run, other):
+        """Whether two rows have their boxes in the same columns, close by."""
+        gap = min(abs(run[0][1] - other[0][3]), abs(other[0][1] - run[0][3]))
+        return (run is not other and len(run) == len(other) and gap <= 1.5 * (run[0][3] - run[0][1])
+                and all(abs(a - b) <= 2 * pt for a, b in zip(columns(run), columns(other))))
+
+    rows = [run for run in runs if len(run) >= 3]
+    ticks = [run for run in rows if headed(run) and any(beneath(run, other) for other in rows)]
+    for _ in rows:  # (and the rows below those)
+        more = [run for run in rows if run not in ticks and any(beneath(run, other) for other in ticks)]
+        if not more:
+            break
+        ticks += more
     out = []
     for run in runs:
-        if len(run) >= 3:
+        if len(run) >= 3 and run not in ticks:
             fx0 = min(c[0] for c in run) + 2
             fy0 = min(c[1] for c in run) + 2
             fx1 = max(c[2] for c in run) - 2
@@ -1293,6 +1454,19 @@ def _line_field_span(words, fx0, fx1, ltop, lbottom, clear, page_h, pt):
     return y0, y1
 
 
+def _drawn(page, scale, turn):
+    """The page as a grayscale numpy array; None when that would be too large."""
+    width, height = page.get_size()
+    if abs(width * height) * scale * scale > core.MAX_RENDER_PIXELS:
+        return None
+    bitmap = page.render(scale=scale, grayscale=True, rotation=turn)
+    try:
+        arr = bitmap.to_numpy()
+        return (arr[:, :, 0] if arr.ndim == 3 else arr).copy()
+    finally:
+        bitmap.close()
+
+
 def _extract_page(page, textpage, quick=False):
     """Extract PDFium page data (text, vector paths, and grayscale numpy array)
     under PDFIUM_LOCK so pure-CPU analysis can run concurrently off-lock."""
@@ -1313,7 +1487,8 @@ def _extract_page(page, textpage, quick=False):
     page_w = max(1, round(abs(p1x - p0x)))
     page_h = max(1, round(abs(p1y - p0y)))
 
-    vec = _vector_lines(page, to_px, 5 * pt, page_w, page_h, quick=quick)
+    seen = {"pictures": (), "printed": False, "lines": None}
+    vec = _vector_lines(page, to_px, 5 * pt, page_w, page_h, quick=quick, seen=seen)
     if vec is not None:
         flat, upright, shaded, too_many = vec
         if too_many:
@@ -1323,43 +1498,36 @@ def _extract_page(page, textpage, quick=False):
         if underscores:
             flat = sorted(list(flat) + underscores)
         dotted = _dot_leaders(chars, pt)
-        arr = None
+        arr = shapes = None
         if flat or upright or dotted or shaded or not quick:
             # (A tick box is 8 points wide: at 72 dpi its shape is gone.)
-            bitmap = page.render(scale=1 if quick else SCALE, grayscale=True, rotation=extra)
-            try:
-                raw_arr = bitmap.to_numpy()
-                if raw_arr.ndim == 3:
-                    raw_arr = raw_arr[:, :, 0]
-                arr = raw_arr.copy()
-                if quick:
-                    _blank_pictures(page, arr, to_px, coord_scale=1.0 / SCALE, lines_known=True)
-                else:
-                    _blank_pictures(page, arr, to_px, lines_known=True)
-            finally:
-                bitmap.close()
-        return ("vector", page_w, page_h, words, chars, flat, upright, dotted, shaded, arr, to_pdf, quick)
+            scale = 1 if quick else SCALE
+            arr = _drawn(page, scale, extra)
+            flat, upright = _visible_lines(flat, upright, arr, scale / SCALE, lambda: _drawn(page, 2 * scale, extra))
+            # (A cell with a logo in it isn't empty: only shapes are looked for without.)
+            shapes = arr if quick else _without_pictures(arr, seen["pictures"], seen["printed"], lines_known=True)
+        return ("vector", page_w, page_h, words, chars, flat, upright, dotted, shaded, arr, shapes, to_pdf, quick)
 
-    bitmap = page.render(scale=SCALE, grayscale=True, rotation=extra)
-    try:
-        raw_arr = bitmap.to_numpy()
-        if raw_arr.ndim == 3:
-            raw_arr = raw_arr[:, :, 0]
-        arr = raw_arr.copy()
-        if quick:
-            _blank_pictures(page, arr, to_px)
-        page_h, page_w = arr.shape
-    finally:
-        bitmap.close()
+    arr = _drawn(page, SCALE, extra)
     chars = [(box, ch) for w in words for ch, box in zip(w[4], w[5])]
-    return ("scan", page_w, page_h, words, chars, None, None, None, (), arr, to_pdf, quick)
+    if seen["lines"] is None:
+        if quick:
+            arr = _without_pictures(arr, seen["pictures"], seen["printed"])
+    elif (arr < 180).mean() > 0.5:  # not paper: a photo behind the page's text
+        flat, upright, shaded, _too_many = seen["lines"]
+        flat = sorted(list(flat) + _underscore_lines(chars, pt))
+        if quick:
+            arr = arr[::SCALE, ::SCALE].copy()
+        return ("vector", page_w, page_h, words, chars, flat, upright, _dot_leaders(chars, pt), shaded, arr, arr, to_pdf, quick)
+    page_h, page_w = arr.shape
+    return ("scan", page_w, page_h, words, chars, None, None, None, (), arr, arr, to_pdf, quick)
 
 
 def _analyze_page(payload):
     """Pure-CPU page analysis (thread-safe, no PDFium calls)."""
     if payload is None:
         return []
-    mode, page_w, page_h, words, chars, flat, upright, dotted, shaded, arr, to_pdf, quick = payload
+    mode, page_w, page_h, words, chars, flat, upright, dotted, shaded, arr, shapes, to_pdf, quick = payload
     pt = SCALE
     widx = _WordIndex(words)
     if mode == "vector":
@@ -1381,11 +1549,11 @@ def _analyze_page(payload):
     named = {}  # cell to write in -> the text of the cell that names it
 
     # Closed boxes: checkboxes, comb character boxes, and boxes or table cells to write in.
-    marks = _tick_marks(arr, chars, pt, (LINE, 140, 228) if mode == "scan" else (LINE, 228)) if arr is not None and not quick else []
+    marks = _tick_marks(shapes, chars, pt, (LINE, 140, 228) if mode == "scan" else (LINE, 228)) if arr is not None and not quick else []
     used = {}
     edges = []
     if not quick and arr is not None and upright:
-        edges = _bar_edges(arr, flat, pt) + [
+        edges = _bar_edges(shapes, flat, pt) + [
             (y, x0, x1, 1, y, y) for x0, y0, x1, y1 in shaded for y in (y0, y1)]
     if ink is not None and (flat or edges) and upright:
         cells = _cells(sorted(flat + edges) if edges else flat, upright)
@@ -1507,13 +1675,14 @@ def _analyze_page(payload):
                     (x0 + 4, (o[0] + y) / 2, x1 - 4, max(o[0], y) - 3 * pt)) <= 0.05 * (x1 - x0) for o in near)
             top = ltop - 1
             band = (x0, top - 11 * pt, x1, top)
-            for a, b in _empty_runs(ink.columns(band), 0.8 * (x1 - x0) if short else 30 * pt, specks=1, bridge=2 * pt):
+            least = 0.8 * (x1 - x0) if short else 30 * pt
+            for a, b, parts in _free_stretches(ink, band, least, pt):
                 fx0, fx1 = x0 + a, x0 + b
                 if listed and a < 4 * pt:
                     continue
                 if _covered(used.get(i, ()), fx0, fx1) > 0.3 * (fx1 - fx0):
                     continue
-                rows = ink.rows((fx0, top - 22 * pt, fx1, top))
+                rows = [sum(n) for n in zip(*(ink.rows((x0 + p, top - 22 * pt, x0 + q, top)) for p, q in parts))]
                 clear = next((n for n, c in enumerate(reversed(rows)) if c > 1), len(rows))
                 if clear < 9 * pt:
                     continue
@@ -1575,13 +1744,14 @@ def _analyze_page(payload):
     fields = []
     for box, kind in keep:
         name = named.get((box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2)) or _label(widx, box, kind, pt)
-        if kind in ("text", "multiline") and SIGNATURE.search(name) and box[2] - box[0] >= 60 * pt:
+        if kind in ("text", "multiline") and _is_signature(name) and box[2] - box[0] >= 60 * pt:
             kind = "signature"
         entry = {"box": box, "type": kind, "name": name}
         # (A shorter one is for the day, the month or the year alone.)
-        if kind == "text" and name and box[2] - box[0] >= MIN_LINE * pt and DATE_FIELD.search(name):
-            entry["format"] = "date"
-            entry["date"] = _date_pattern(name)
+        if kind == "text" and name and box[2] - box[0] >= MIN_LINE * pt and _is_date(name):
+            pattern = _date_pattern(name, _date_hint(widx, box, pt), page_w, page_h)
+            if pattern:
+                entry["format"], entry["date"] = "date", pattern
         fields.append(entry)
     fields += _radio_groups(circles, widx, pt, keep)
 

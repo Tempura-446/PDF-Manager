@@ -144,7 +144,8 @@ def list_models():
         paths = _pack_paths(pid)
         builtin = _is_builtin(pid)
         installed = builtin or (bool(paths) and all(Path(p).is_file() and Path(p).stat().st_size > 0 for p in paths))
-        size_bytes = _dir_or_files_size(paths) if installed and not builtin else 0
+        # (Of a pack that is built in now: what an older ZPDF had downloaded, no longer used.)
+        size_bytes = _dir_or_files_size(paths) if installed else 0
         out.append({
             **spec,
             "installed": installed,
@@ -196,9 +197,7 @@ def download_model(pack_id):
 
 def delete_model(pack_id):
     """Delete cached ONNX weights for ``pack_id`` and return freed bytes + updated list."""
-    if _is_builtin(pack_id):
-        return {"deleted": pack_id, "freed_bytes": 0, "models": list_models()}
-    paths = list(_pack_paths(pack_id))
+    paths = list(_pack_paths(pack_id))  # (of a built-in pack: an old download of it)
     # Release open ONNX Runtime sessions BEFORE unlinking so RAM is freed and
     # Windows does not hit PermissionError on mapped model files.
     if pack_id in _MANGA_MAP:

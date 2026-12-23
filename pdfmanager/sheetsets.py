@@ -53,7 +53,7 @@ def _extract_lines_in_region(page, x0: float, y0: float, x1: float, y1: float) -
         n = tp.count_chars()
         if n <= 0:
             return []
-        text = tp.get_text_range(0, n)
+        text = core.text_by_char(tp)
         chars = []
         for idx, ch in enumerate(text):
             if ch in ("\r", "\n"):
@@ -266,7 +266,7 @@ def _find_reference_rects(page, known_sheets: dict[str, int], current_page: int)
         n = tp.count_chars()
         if n <= 0:
             return []
-        text = tp.get_text_range(0, n)
+        text = core.text_by_char(tp)
         found = []
         seen_spans: set[tuple[int, int]] = set()
         for m in _REF_CONTEXT_RE.finditer(text):
