@@ -65,3 +65,107 @@ def test_a_picture_with_too_few_colours_in_its_table_stays_as_it_is(tmp_path):
     with pikepdf.open(tmp_path / "b.pdf") as pdf:
         assert int(pdf.pages[0].Resources.XObject.Im1.Width) == 160
     assert np.array_equal(seen(src), seen(tmp_path / "b.pdf"))
+
+
+# -- noticing a page that changed -------------------------------------------------------
+
+def report(path, pages=3, logo=(200, 30, 30), words="Quarterly report", quality=90):
+    """Pages with a heading, text and a photo-like logo."""
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    rng = np.random.default_rng(3)
+    photo = np.clip(np.array(logo) + rng.normal(0, 14, (400, 500, 3)), 0, 255).astype("uint8")
+    buf = path.parent / f"{path.stem}.jpg"
+    Image.fromarray(photo).save(buf, quality=quality)
+    c = canvas.Canvas(str(path), pagesize=(612, 792))
+    for n in range(pages):
+        c.drawImage(ImageReader(str(buf)), 450, 700, 100, 60)
+        c.setFont("Helvetica-Bold", 18)
+        c.drawString(72, 720, f"{words} {n + 1}")
+        c.setFont("Helvetica", 11)
+        for k in range(20):
+            c.drawString(72, 680 - 16 * k, f"Line {k} of the text on page {n + 1}, as long as such lines are.")
+        c.showPage()
+    c.save()
+    return path
+
+
+def test_a_changed_page_is_noticed_and_re_encoding_is_not(tmp_path):
+    from pdfmanager import looks
+
+    src = report(tmp_path / "a.pdf")
+    assert looks.changed_pages(src, src) == []
+    assert looks.changed_pages(src, report(tmp_path / "q.pdf", quality=25)) == []
+    assert looks.changed_pages(src, report(tmp_path / "black.pdf", logo=(0, 0, 0))) == [0, 1, 2]
+    assert looks.changed_pages(src, report(tmp_path / "word.pdf", words="report")) == [0, 1, 2]
+    assert looks.changed_pages(src, report(tmp_path / "short.pdf", pages=2)) == [2]
+    (tmp_path / "bad.pdf").write_bytes(b"not a PDF")
+    assert looks.changed_pages(tmp_path / "bad.pdf", src) == looks.changed_pages(src, tmp_path / "bad.pdf") == []
+
+
+def test_only_what_went_missing_counts_when_a_tool_may_add(tmp_path):
+    from pdfmanager import looks
+
+    less, more = report(tmp_path / "a.pdf", words=" "), report(tmp_path / "b.pdf", words="Quarterly report of the year")
+    assert looks.changed_pages(less, more, lost_only=True) == []
+    assert looks.changed_pages(more, less, lost_only=True) == [0, 1, 2]
+
+
+def test_a_picture_compress_would_spoil_stays_as_it_was(tmp_path, monkeypatch):
+    """Whatever goes wrong in reading a picture: the others are still made smaller."""
+    from PIL import Image
+
+    from pdfmanager import imaging
+
+    core.merge([report(tmp_path / "a.pdf", 1), report(tmp_path / "b.pdf", 1, logo=(30, 90, 200))], tmp_path / "c.pdf")
+    read = imaging._decode
+
+    def spoilt(obj, size=None):
+        image = read(obj, size)
+        return Image.new("RGB", image.size) if np.asarray(image)[:, :, 0].mean() > 128 else image
+    monkeypatch.setattr(imaging, "_decode", spoilt)
+    notes = []
+    core.compress(tmp_path / "c.pdf", tmp_path / "d.pdf", level="high", notes=notes)
+    assert notes == ["1 page kept its original pictures"]
+    with pikepdf.open(tmp_path / "d.pdf") as pdf:
+        widths = [int(next(iter(page.Resources.XObject.values())).Width) for page in pdf.pages]
+    assert widths[0] == 500 and widths[1] < 200
+    assert np.abs(seen(tmp_path / "c.pdf") - seen(tmp_path / "d.pdf")).mean() < 1
+
+
+@pytest.mark.parametrize("over_itself", [False, True])
+def test_a_tool_that_spoils_a_page_saves_nothing_and_says_which(tmp_path, over_itself):
+    from pdfmanager import looks
+
+    @looks.kept("Tidying")
+    def tidy(path, output, password=None):
+        with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+            pdf.pages[1].Contents = pdf.make_stream(b"")
+            pdf.save(output)
+
+    src = report(tmp_path / "a.pdf")
+    whole = src.read_bytes()
+    out = src if over_itself else tmp_path / "b.pdf"
+    with pytest.raises(core.PdfManagerError, match="^Tidying would have changed how page 2 looks, so nothing was saved"):
+        tidy(src, out)
+    assert src.read_bytes() == whole and out.exists() == over_itself
+    assert looks.pages_text([0, 2]) == "pages 1 and 3"
+    assert looks.pages_text([0, 2, 4, 5, 6]) == "pages 1, 3, 5 and 2 more"
+
+
+def test_what_was_asked_to_go_may_go(tmp_path):
+    """Comments taken out on request change the page, and that's right."""
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.annotations import Highlight
+    from pypdf.generic import ArrayObject, FloatObject
+
+    from pdfmanager import archive
+
+    writer = PdfWriter(clone_from=PdfReader(report(tmp_path / "a.pdf", 1)))
+    quad = ArrayObject(FloatObject(v) for v in (72, 735, 300, 735, 72, 715, 300, 715))
+    writer.add_annotation(0, Highlight(rect=(72, 715, 300, 735), quad_points=quad, highlight_color="ff0000"))
+    writer.write(tmp_path / "b.pdf")
+    assert archive.sanitize(tmp_path / "b.pdf", tmp_path / "c.pdf", comments=True)["comments"] == 1
+    assert archive.sanitize(tmp_path / "b.pdf", tmp_path / "d.pdf")["comments"] == 0

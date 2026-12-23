@@ -581,13 +581,14 @@ def _store_layers(writer, obj, encoded):
         obj.decoded_self = None
 
 
-def downsample_images(writer, max_dpi, jpeg_quality, scan_layers=None):
+def downsample_images(writer, max_dpi, jpeg_quality, scan_layers=None, keep=()):
     """Downsample/re-encode images. With ``scan_layers`` (a SCAN_LAYERS
     entry), a page's scan is kept as a sharp text shape over a small
-    background when that is no larger. Returns (images changed, bytes
-    saved, scanned pages kept sharp)."""
+    background when that is no larger. The pictures on the pages ``keep``
+    (0-based) stay as they are. Returns (images changed, bytes saved,
+    scanned pages kept sharp)."""
     changed = saved = sharp = 0
-    done = set()
+    done = {key for number in keep for key, _ in _page_images(writer.pages[number])}
     # A picture used on several pages is resized for the largest of them.
     sizes, uses = {}, {}
     for page in writer.pages:

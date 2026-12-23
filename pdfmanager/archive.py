@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject
 
-from pdfmanager import core
+from pdfmanager import core, looks
 
 # Annotation flags (PDF 32000-1, 12.5.3).
 HIDDEN, NO_VIEW = 2, 32
@@ -150,6 +150,7 @@ def _flatten_page(writer, page, forms, comments, number):
     return removed_widgets
 
 
+@looks.kept("Flattening", lost_only=True)
 def flatten(path, output, forms=True, comments=True, password=None):
     """Make form fields and/or comments (highlights, notes, drawings,
     stamps) part of the page, so they look the same everywhere and can no
@@ -238,6 +239,7 @@ def _walk(start, *keys):
         pending.extend(item.get(key) for key in keys)
 
 
+@looks.kept("Removing hidden data", unless=lambda counts, _: counts["comments"] or counts["attachments"])
 def sanitize(path, output, metadata=True, javascript=True, attachments=True, comments=False,
              password=None):
     """Remove hidden data. Returns a dict counting what was removed:
@@ -405,6 +407,7 @@ def _ps_text(text):
 PDFA_ENGINES = ("auto", "builtin", "ghostscript")
 
 
+@looks.kept("Converting to PDF/A")
 def to_pdfa(path, output, level="2", password=None, engine="auto", notes=None, with_engine=False):
     """Convert to PDF/A-1b, -2b (default) or -3b for long-term archiving:
     fonts embedded, colours tied to an sRGB profile, no encryption or

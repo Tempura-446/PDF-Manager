@@ -11,7 +11,7 @@ from pypdf import PdfWriter
 from pypdf.errors import PyPdfError
 from pypdf.generic import NameObject, NumberObject, StreamObject
 
-from pdfmanager import imaging, progress
+from pdfmanager import imaging, looks, progress
 from pdfmanager.errors import PdfManagerError
 from pdfmanager.core.io import (
     _mended, _own_info, _write, clone_document, keep_size, open_pdf, open_pikepdf,
@@ -38,7 +38,27 @@ def _finish_compression(writer):
         pass
 
 
-def _compress_once(path, output, level, image_quality, max_dpi, password, sharp_scans, notes):
+def _compress_once(path, output, level, image_quality, max_dpi, password, sharp_scans, notes, before):
+    """Compress, and look at the result (``before``: a looks.Before of the
+    file): the pictures of a page that changed are put back as they were."""
+    told = []
+    done = _compress_try(path, output, level, image_quality, max_dpi, password, sharp_scans, told)
+    changed = before.changed(output)
+    if changed:
+        told = []
+        done = _compress_try(path, output, level, image_quality, max_dpi, password, sharp_scans, told, changed)
+        still = before.changed(output)
+        if still:
+            Path(output).unlink(missing_ok=True)
+            raise looks.refusal("Compressing", still)
+        told.append(f"{len(changed)} page{'s' if len(changed) != 1 else ''} kept "
+                    f"{'their' if len(changed) != 1 else 'its'} original pictures")
+    if notes is not None:
+        notes.extend(told)
+    return done
+
+
+def _compress_try(path, output, level, image_quality, max_dpi, password, sharp_scans, notes, keep=()):
     preset_dpi, preset_quality = imaging.COMPRESSION_LEVELS[level]
     asked_dpi, asked_quality = max_dpi, image_quality
     eff_dpi = preset_dpi if max_dpi is None else max_dpi
@@ -52,8 +72,8 @@ def _compress_once(path, output, level, image_quality, max_dpi, password, sharp_
             layers = imaging.SCAN_LAYERS.get(level) if sharp_scans else None
             if layers:
                 layers = (asked_dpi or layers[0], asked_quality or layers[1], *layers[2:])
-            sharp = imaging.downsample_images(writer, eff_dpi, eff_quality or 85, layers)[2]
-            if sharp and notes is not None:
+            sharp = imaging.downsample_images(writer, eff_dpi, eff_quality or 85, layers, keep)[2]
+            if sharp:
                 notes.append(f"{sharp} scanned page{'s' if sharp != 1 else ''} kept sharp")
         _finish_compression(writer)
     except PyPdfError as exc:  # a stream pypdf can't rewrite
@@ -139,6 +159,7 @@ def compress(path, output, level="medium", image_quality=None, max_dpi=None, pas
     was_encrypted = False
     kept_original = False
     target_met = None
+    before = looks.Before(src_path, password)
 
     if target_bytes is not None:
         best_path = None
@@ -153,7 +174,7 @@ def compress(path, output, level="medium", image_quality=None, max_dpi=None, pas
                 cand_notes = []
                 was_encrypted, eff_dpi, eff_q = _compress_once(
                     src_path, cand_out, cand_level, cand_q, cand_dpi,
-                    password, sharp_scans, cand_notes,
+                    password, sharp_scans, cand_notes, before,
                 )
                 cand_size = cand_out.stat().st_size
                 if best_size is None or cand_size < best_size:
@@ -189,7 +210,7 @@ def compress(path, output, level="medium", image_quality=None, max_dpi=None, pas
             with tempfile.TemporaryDirectory(prefix="pdfm-comp-") as tmp:
                 tmp_out = Path(tmp) / "compressed.pdf"
                 was_encrypted, used_dpi, used_quality = _compress_once(
-                    src_path, tmp_out, level, image_quality, max_dpi, password, sharp_scans, notes,
+                    src_path, tmp_out, level, image_quality, max_dpi, password, sharp_scans, notes, before,
                 )
                 cand_size = tmp_out.stat().st_size
                 if not was_encrypted and raw_ok and original_bytes > 0 and cand_size > original_bytes:
@@ -198,7 +219,7 @@ def compress(path, output, level="medium", image_quality=None, max_dpi=None, pas
                     shutil.copyfile(tmp_out, out_path)
         else:
             was_encrypted, used_dpi, used_quality = _compress_once(
-                src_path, out_path, level, image_quality, max_dpi, password, sharp_scans, notes,
+                src_path, out_path, level, image_quality, max_dpi, password, sharp_scans, notes, before,
             )
 
     output_bytes = out_path.stat().st_size if out_path.is_file() else 0

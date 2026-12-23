@@ -7,7 +7,7 @@ from collections import Counter
 from io import BytesIO
 from pathlib import Path
 
-from pdfmanager import core, progress
+from pdfmanager import core, looks, progress
 from pdfmanager.accessibility.geometry import (
     ARTIFACT, ARTIFACT_BACKGROUND, ARTIFACT_FOOTER, ARTIFACT_HEADER, UNMARKED,
     BOOKMARK_PAGES, CAPTION, DEFAULT_LANG, LANG_RE, NUMBERED_HEADING, PAGE_NUMBER, TABLE_CAPTION,
@@ -628,6 +628,7 @@ def _parse_alt(alt):
 # Tagging
 # --------------------------------------------------------------------------
 
+@looks.kept("Tagging")
 def autotag(path, output, password=None, lang=None, title=None, alt=None, force=False):
     """Write a tagged copy of ``path`` to ``output`` (see the module
     docstring). ``lang``: a language code such as "en" or "de-CH" (None or
