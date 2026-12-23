@@ -375,6 +375,12 @@ class Line:
         return (0.2 * char.size <= rise <= 0.75 * char.size and rise < 1.3 * self.size
                 and -0.1 * char.size <= gap <= 0.3 * char.size)
 
+    def _apart(self, char):
+        """Whether a space goes before ``char``, where pdfium only started a
+        new line: it does so at the "st" of 1st, which touches the 1. A small
+        number set against the text it is for reads better with one."""
+        return abs(char.x0 - self.x1) > 0.05 * self.size or char.size > 1.16 * self.chars[-1].size
+
     def add(self, char):
         shift = self._shifted(char)
         if shift:
@@ -388,6 +394,8 @@ class Line:
             char.space = False  # right after the mark: no space, as before it
         if not shift and not char.space and char.x0 - self.x1 > 0.25 * max(char.size, self.size):
             char.space = True
+        elif char.space is BREAK:
+            char.space = self._apart(char)
         self.chars.append(char)
         self.x0, self.x1 = min(self.x0, char.x0), max(self.x1, char.x1)
         if char.size > self.size * 1.05:  # the line's own baseline is its largest text's
@@ -397,6 +405,8 @@ class Line:
         first = other.chars[0]
         if other.x0 - self.x1 > 0.1 * self.size:
             first.space = True
+        elif first.space is BREAK:
+            first.space = self._apart(first)
         self.chars += other.chars
         self.x1 = max(self.x1, other.x1)
         if other.size > self.size * 1.05:
@@ -997,7 +1007,7 @@ def _chars(textpage, geometry):
     for i in range(count):
         ch = text[i]
         if ch.isspace() or ch in "\x00\x03":  # (3: glyph number 3, the space of most fonts)
-            space = True
+            space = True if ch not in "\r\n" else space or BREAK
             continue
         obj = raw.FPDFText_GetTextObject(textpage, i)
         if not obj:
@@ -1093,6 +1103,7 @@ def _chars(textpage, geometry):
 SEEN_DPI = 72  # the page drawn to tell which text shows
 
 
+BREAK = 2  # a Char's space where pdfium only started a new line
 LIGATURE = 3  # letters one glyph can stand for ("ffl"): neighbours that close are never a copy
 
 

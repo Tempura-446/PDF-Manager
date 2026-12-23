@@ -380,6 +380,45 @@ def test_text_tilted_by_the_page_is_italic(tmp_path):
     assert "i" in look(doc.find("tilted"), "tilted") and "i" not in look(doc.find("Upright"), "Upright")
 
 
+@pytest.mark.parametrize("words, raised", [("For 3", "rd"), ("1", "st")])
+def test_a_line_under_words_with_a_raised_part_is_their_underline(tmp_path, words, raised):
+    def draw(c):
+        c.setFont("Helvetica", 11)
+        c.drawString(72, 700, words)
+        x = 72 + c.stringWidth(words, "Helvetica", 11)
+        c.setFont("Helvetica", 7)
+        c.drawString(x, 704, raised)
+        x += c.stringWidth(raised, "Helvetica", 7)
+        c.setFont("Helvetica", 11)
+        c.drawString(x, 700, " Grade Art")
+        c.setLineWidth(0.8)
+        c.line(72, 698.2, x + c.stringWidth(" Grade Art", "Helvetica", 11), 698.2)
+
+    doc = convert(tmp_path, draw)
+    assert doc.texts() == [f"{words}{raised} Grade Art"]
+    assert all("u" in look(doc.find("Grade"), t) for t in (words, raised, "Grade"))
+    assert "wp:anchor" not in doc.xml  # and isn't drawn as well
+
+
+def test_a_new_line_of_pdfium_is_a_space_only_where_letters_are_apart():
+    from pdfmanager import layout
+
+    def text(*pieces):  # (letters, size, base), each set against the one before, on "a new line"
+        chars, x = [], 72
+        for letters, size, base in pieces:
+            for k, ch in enumerate(letters):
+                c = layout.Char()
+                c.text, c.x0, c.x1, c.base, c.size, c.angle, c.raised = ch, x, x + size / 2, base, size, 0, 0
+                c.space = layout.BREAK if k == 0 else False
+                chars.append(c)
+                x += size / 2
+        return layout.lines_of(chars)[0].text
+
+    assert text(("1", 10, 100), ("st", 6.5, 96)) == "1st"
+    assert text(("$4.00", 10, 100), (")", 10, 100)) == "$4.00)"
+    assert text(("a", 6.5, 96), ("School", 10, 100)) == "a School"
+
+
 def test_letters_outlined_to_look_bold_are_bold(tmp_path):
     def draw(c):
         for y, mode, width in ((700, 2, 0.4), (660, 0, 0.4), (620, 2, 0.02)):

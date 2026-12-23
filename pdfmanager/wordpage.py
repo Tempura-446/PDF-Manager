@@ -294,9 +294,10 @@ class _Reader:
             near = [ln for ln in rows if -0.12 * ln.size <= s.y0 - ln.base <= 0.42 * ln.size]
             over = [c for ln in near for c in ln.chars if s.x0 - 0.5 <= (c.x0 + c.x1) / 2 <= s.x1 + 0.5]
             if over:
-                size = over[0].size
+                size = max(c.size for c in over)
+                level = [c for c in over if c.size > 0.86 * size or s.y0 - c.base < 0.3 * c.size]  # (not the st of 1st)
                 if (min(c.x0 for c in over) - s.x0 < 0.7 * size and s.x1 - max(c.x1 for c in over) < 0.7 * size
-                        and all(s.y0 - c.base < 0.3 * c.size for c in over) and len({c.base for c in over}) <= 2):
+                        and all(s.y0 - c.base < 0.3 * c.size for c in level) and len({c.base for c in level}) <= 2):
                     self.under.update(id(c) for c in over)
                     self.used.add(k)
                 continue
