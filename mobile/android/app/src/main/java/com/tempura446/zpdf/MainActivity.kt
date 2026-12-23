@@ -18,6 +18,7 @@ import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Base64
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -65,7 +66,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
     private lateinit var rootFrame: FrameLayout
     private lateinit var homeContainer: LinearLayout
     private lateinit var companionContainer: FrameLayout
-    private lateinit var webView: WebView
+    private var webView: WebView? = null  // made when first connected to a desktop, see desktopView
     private lateinit var lanStatusPill: TextView
     private lateinit var lanBanner: TextView
     private lateinit var updateBanner: LinearLayout
@@ -509,16 +510,17 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         }
 
         // Top Header Bar with Official ZPDF Seal Icon + Tactile Vector Action Pills
+        val narrow = resources.configuration.screenWidthDp < 420  // most phones held upright
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(8))
+            setPadding(dp(if (narrow) 12 else 16), dp(12), dp(if (narrow) 12 else 16), dp(8))
         }
         val logoBadge = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "ZPDF"
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { setMargins(0, 0, dp(12), 0) }
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { setMargins(0, 0, dp(if (narrow) 8 else 12), 0) }
         }
         val headerTitles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -526,11 +528,12 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         }
         headerTitles.addView(TextView(this).apply {
             text = "ZPDF"
-            textSize = 20f
+            textSize = if (narrow) 17f else 20f
+            maxLines = 1
             setTypeface(null, Typeface.BOLD)
             setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
         })
-        headerTitles.addView(TextView(this).apply {
+        if (!narrow) headerTitles.addView(TextView(this).apply {
             text = "Offline Library"
             textSize = 12.5f
             setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
@@ -757,14 +760,6 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             visibility = View.GONE
             setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
         }
-        webView = WebView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
-        }
-        setupWebView()
         val backHomeChip = UiTokens.iconTextPill(
             this,
             iconRes = R.drawable.ic_zpdf_back,
@@ -780,7 +775,6 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                 Gravity.BOTTOM or Gravity.START
             ).apply { setMargins(dp(12), 0, 0, dp(16)) }
         }
-        companionContainer.addView(webView)
         companionContainer.addView(backHomeChip)
 
         rootFrame.addView(homeContainer)
@@ -797,7 +791,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (companionContainer.visibility == View.VISIBLE) {
-                    if (webView.canGoBack()) webView.goBack() else showHomeScreen(null)
+                    if (webView?.canGoBack() == true) webView?.goBack() else showHomeScreen(null)
                 } else {
                     finish()
                 }
@@ -861,8 +855,32 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         }
     }
 
+    /**
+     * The web view that shows the desktop's page, made when it is first needed: the library and the
+     * reader open without it. Null (and a message) where Android's WebView is off or being updated.
+     */
+    private fun desktopView(): WebView? {
+        webView?.let { return it }
+        return try {
+            WebView(this).also { view ->
+                view.layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                view.setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
+                setupWebView(view)
+                companionContainer.addView(view, 0)
+                webView = view
+            }
+        } catch (e: Exception) {
+            Log.w("ZPDF", "No WebView", e)
+            showHomeScreen("Android System WebView is turned off or being updated. Turn it on or try again in a minute.")
+            null
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
+    private fun setupWebView(webView: WebView) {
         with(webView.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -1126,12 +1144,13 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             }
             runOnUiThread {
                 if (attempt != connectAttemptId || isFinishing || isDestroyed) return@runOnUiThread
-                if (reachable) {
+                val view = if (reachable) desktopView() else null
+                if (view != null) {
                     homeContainer.visibility = View.GONE
                     openFab.visibility = View.GONE
                     companionContainer.visibility = View.VISIBLE
-                    webView.loadUrl(url)
-                } else {
+                    view.loadUrl(url)
+                } else if (!reachable) {
                     showHomeScreen("Could not reach desktop server (timed out). Long-press Desktop LAN to edit URL.")
                 }
             }
@@ -1383,9 +1402,9 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                 val js = "window.zpdfOpenBase64Pdf && window.zpdfOpenBase64Pdf(${JSONObject.quote(b64)}, ${JSONObject.quote(name)});"
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    val currentUrl = webView.url
-                    if (PairedComputersStore.isSameOrigin(currentUrl, expectedOrigin)) {
-                        webView.evaluateJavascript(js, null)
+                    val view = webView ?: return@runOnUiThread
+                    if (PairedComputersStore.isSameOrigin(view.url, expectedOrigin)) {
+                        view.evaluateJavascript(js, null)
                     }
                 }
             } catch (_: Exception) {
@@ -1448,7 +1467,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::webView.isInitialized) {
+        webView?.let { webView ->
             try {
                 webView.removeJavascriptInterface("ZpdfAndroid")
                 webView.stopLoading()

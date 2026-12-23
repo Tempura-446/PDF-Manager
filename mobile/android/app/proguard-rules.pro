@@ -26,5 +26,10 @@
 -keep class com.google.mlkit.vision.documentscanner.** { *; }
 -keep class com.google.mlkit.vision.text.** { *; }
 -keep class com.google.mlkit.vision.barcode.** { *; }
+
+# ML Kit starts before the first screen, and makes these classes by name. Its own rule
+# ("-keep class * implements ...ComponentRegistrar") no longer keeps their constructors since
+# Android Gradle Plugin 9: without this, the released app (not a debug one) ends at launch.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**

@@ -229,6 +229,19 @@ jobs:
       - name: Verify Android APK package integrity
         shell: bash
         run: python3 tests/e2e/verify_app_build.py android --apk dist/ZPDF-*-android.apk
+      - name: Start the finished app on an emulated phone and open a PDF in it
+        shell: bash
+        run: |
+          sudo chmod 666 /dev/kvm
+          python3 tests/e2e/android_launch.py --apk 'dist/ZPDF-*-android.apk' --pictures dist-phone
+      - uses: actions/upload-artifact@v7
+        if: always()
+        continue-on-error: true
+        with:
+          name: android-phone-pictures
+          path: dist-phone
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Set up Python for APK Ed25519 signing
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/setup-python@v7
