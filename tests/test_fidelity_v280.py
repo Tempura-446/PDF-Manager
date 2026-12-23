@@ -62,17 +62,18 @@ def test_universal_renderer_wraps_wide_code_lines_without_truncating(tmp_path: P
     assert long_token in extracted
 
 
-def test_dxf_decodes_cad_symbols_and_tessellates_lwpolyline_bulges():
+def test_dxf_decodes_cad_symbols_and_draws_lwpolyline_bulges_round():
     assert dxf._decode_cad_text("%%c25.4 %%p0.1 90%%d \\U+2205") == "Ø25.4 ±0.1 90° ∅"
 
     ezdxf = pytest.importorskip("ezdxf")
     doc = ezdxf.new("R2010")
     msp = doc.modelspace()
-    # LWPOLYLINE with bulge=1.0 (semicircle) must tessellate into >2 vertices
+    # LWPOLYLINE with bulge=1.0 (semicircle) is drawn with curves
     msp.add_lwpolyline([(0, 0, 0, 0, 1.0), (10, 0, 0, 0, 0.0)], format="xyseb")
     layers, _ = dxf._collect_dxf_geometry(msp, doc, False)
-    polys = [item[1] for items in layers.values() for item in items if item[0] == "poly"]
-    assert polys and len(polys[0]) > 4
+    [(kind, [(start, steps, closed)]), *_] = [item[0] for items in layers.values() for item in items]
+    assert kind == "path" and start == (0, 0) and not closed
+    assert len(steps) >= 2 and all(step[0] == "C" for step in steps) and steps[-1][-1] == pytest.approx((10, 0))
 
 
 def test_textlayer_uses_exact_image_size_scaling():

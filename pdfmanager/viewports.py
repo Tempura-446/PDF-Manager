@@ -46,14 +46,15 @@ def _viewport_scale(viewport, user_unit):
     ratio = per_unit * factor * 72 / user_unit
     if not 0.01 <= ratio <= 1e6:
         return None
-    return {"ratio": ratio, "units": "m" if unit in _METRIC else "ft",
+    return {"ratio": ratio, "units": "m" if unit in _METRIC else "ft", "unit": unit,
             "label": str(measure.get("/R", "")).strip()}  # (the reader names unlabelled ones)
 
 
 def stored_scales(path, password=None):
     """{page number (1-based): [viewport, ...]} for the pages that have a
-    stored scale; a viewport is {ratio, units, label, bbox: [x0, y0, x1, y1]}
-    in the page's own coordinates, the biggest first. ``label`` is the
+    stored scale; a viewport is {ratio, units, unit, label, bbox: [x0, y0, x1,
+    y1]} in the page's own coordinates, the biggest first. ``units`` is "m" or
+    "ft", ``unit`` the one the PDF names. ``label`` is the
     scale as the PDF writes it ("1/4 in = 1 ft"), "" if it doesn't."""
     reader = core.open_pdf(path, password)
     found = {}
