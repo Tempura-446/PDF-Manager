@@ -2,10 +2,11 @@
 """PDF ↔ DXF conversion (and DWG through an optional ODA File Converter).
 
 - ``pdf_to_dxf`` reads vector paths, solid fills and text from PDF content
-  streams (including Form XObjects and ``/OC`` layers), fits straight runs
-  and circular arcs, applies the page's drawing scale (``/VP /Measure`` or
+  streams (including Form XObjects and ``/OC`` layers), tells circles, arcs
+  and ellipses from the pieces they're drawn with (curves.py), applies the page's drawing scale (``/VP /Measure`` or
   an explicit scale), and writes an AutoCAD-compatible DXF via ``ezdxf``.
-- ``dxf_to_pdf`` renders a DXF's model space or paper-space layout onto a
+- ``dxf_to_pdf`` draws a DXF's model space or paper-space layout, with its
+  curves as curves (cadread.py), onto a
   chosen paper size and scale, preserving DXF layers as PDF optional content
   groups (``/OCProperties``) and writing ``/VP /Measure`` so ZPDF measures
   the result in real units right away.
@@ -28,7 +29,7 @@ from pathlib import Path
 import pikepdf
 from pikepdf import Array, Dictionary, Name, Stream
 
-from pdfmanager import core, update, viewports
+from pdfmanager import cadread, core, curves, update, viewports
 
 
 def _require_ezdxf():
@@ -180,65 +181,6 @@ def _pt_mul(m, x, y):
 
 # ---- Curve fitting (cubic Bézier → LINE / ARC / CIRCLE / SPLINE) -----------
 
-def _cubic_point(p0, p1, p2, p3, t):
-    u = 1.0 - t
-    u2, t2 = u * u, t * t
-    return (
-        u2 * u * p0[0] + 3 * u2 * t * p1[0] + 3 * u * t2 * p2[0] + t2 * t * p3[0],
-        u2 * u * p0[1] + 3 * u2 * t * p1[1] + 3 * u * t2 * p2[1] + t2 * t * p3[1],
-    )
-
-
-def _point_line_dist(p, a, b):
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    length = math.hypot(dx, dy)
-    if length < 1e-9:
-        return math.hypot(p[0] - a[0], p[1] - a[1])
-    return abs(dx * (a[1] - p[1]) - (a[0] - p[0]) * dy) / length
-
-
-def _circle_from_3(p0, p1, p2):
-    ax, ay = p0
-    bx, by = p1
-    cx, cy = p2
-    d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
-    if abs(d) < 1e-9:
-        return None
-    a2, b2, c2 = ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy
-    ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
-    uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
-    r = math.hypot(ax - ux, ay - uy)
-    return (ux, uy, r)
-
-
-def _fit_cubic(p0, p1, p2, p3, tol):
-    """Classify a cubic Bézier as ``('line', ...)``, ``('arc', cx, cy, r, a0, a1)`` or ``('spline', ...)``."""
-    if _point_line_dist(p1, p0, p3) <= tol and _point_line_dist(p2, p0, p3) <= tol:
-        return ("line", p0, p3)
-    mid = _cubic_point(p0, p1, p2, p3, 0.5)
-    circ = _circle_from_3(p0, mid, p3)
-    if circ is not None:
-        cx, cy, r = circ
-        if r > tol * 2 and r < 1e7:
-            ok = True
-            for t in (0.15, 0.3, 0.7, 0.85):
-                px, py = _cubic_point(p0, p1, p2, p3, t)
-                if abs(math.hypot(px - cx, py - cy) - r) > max(tol, r * 0.004):
-                    ok = False
-                    break
-            if ok:
-                a0 = math.degrees(math.atan2(p0[1] - cy, p0[0] - cx)) % 360.0
-                am = math.degrees(math.atan2(mid[1] - cy, mid[0] - cx)) % 360.0
-                a1 = math.degrees(math.atan2(p3[1] - cy, p3[0] - cx)) % 360.0
-                # DXF ARC runs counter-clockwise from start_angle to end_angle.
-                ccw_0m = (am - a0) % 360.0
-                ccw_01 = (a1 - a0) % 360.0
-                if ccw_0m < ccw_01:
-                    return ("arc", cx, cy, r, a0, a1)
-                return ("arc", cx, cy, r, a1, a0)
-    return ("spline", p0, p1, p2, p3)
-
-
 # ---- Simple /ToUnicode CMap reader for PDF text extraction -----------------
 
 def _parse_tounicode(font_obj) -> dict[int, str]:
@@ -331,7 +273,8 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
         if not active_scale:
             for pno in page_nums:
                 if pno in stored and stored[pno]:
-                    active_scale = {"ratio": stored[pno][0]["ratio"], "units": stored[pno][0]["units"]}
+                    first = stored[pno][0]
+                    active_scale = {"ratio": first["ratio"], "units": first["unit"] if first["unit"] in _PT_PER_UNIT else first["units"]}
                     break
 
         if active_scale:
@@ -348,6 +291,7 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
         doc.header["$INSUNITS"] = insunits
         msp = doc.modelspace()
         created_layers: set[str] = {"0"}
+        linetypes: dict[tuple, str] = {}
 
         def ensure_layer(name: str, color_int: int | None = None, lw: int | None = None) -> str:
             lname = _sanitize_layer(name)
@@ -361,9 +305,15 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
                 created_layers.add(lname)
             return lname
 
+        def hidden_layer() -> str:
+            """Where text goes that the page has but doesn't show: a layer that is off."""
+            if "Hidden text" not in created_layers:
+                doc.layers.add("Hidden text").off()
+                created_layers.add("Hidden text")
+            return "Hidden text"
+
         # Check whether document defines OCG layers.
         has_ocg = bool(pdf.Root.get("/OCProperties"))
-        tol = 0.05 * pt_factor  # curve fitting tolerance in DXF units
 
         x_offset_pt = 0.0
         entity_count = 0
@@ -373,7 +323,16 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
             mbox = [float(v) for v in page.mediabox]
             pw = abs(mbox[2] - mbox[0])
             # Shift each page's origin so page 1 starts at (0, 0) and subsequent pages sit to the right.
-            base_ctm = (1.0, 0.0, 0.0, 1.0, x_offset_pt - mbox[0], -mbox[1])
+            # A page that is shown turned comes out the way it is shown.
+            ph = abs(mbox[3] - mbox[1])
+            x0, y0 = min(mbox[0], mbox[2]), min(mbox[1], mbox[3])
+            turn = {90: (0, -1, 1, 0, -y0, pw + x0), 180: (-1, 0, 0, -1, pw + x0, ph + y0), 270: (0, 1, -1, 0, ph + y0, -x0)}
+            a, b, c, d, e, f = turn.get(int(page.get("/Rotate", 0) or 0) % 360, (1, 0, 0, 1, -x0, -y0))
+            big = float(page.get("/UserUnit", 1) or 1)
+            if int(page.get("/Rotate", 0) or 0) % 180:
+                pw = ph
+            pw *= big
+            base_ctm = (a * big, b * big, c * big, d * big, e * big + x_offset_pt, f * big)
             if len(page_nums) > 1:
                 x_offset_pt += pw + 36.0  # 0.5 in gap between sheets
 
@@ -420,12 +379,15 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
                     "stroke": (0.0, 0.0, 0.0),
                     "fill": (0.0, 0.0, 0.0),
                     "lw": 1.0,
+                    "dash": (),
+                    "seen": True,  # (text drawn invisibly, over a scan or drawn letters, isn't)
                 }
                 stack = []
                 oc_stack = [init_layer] if init_layer else []
                 subpaths = []  # list of {"pts": [(kind, ...)], "closed": bool}
                 cur_sub = None
                 cur_pt = (0.0, 0.0)
+                whole = True  # the path's points are all whole numbers
                 in_text = False
                 tm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
                 tlm = tm
@@ -443,12 +405,33 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
                     lw_code = _nearest_lw(lw_pt)
                     return ensure_layer(f"C_{cint:06X}_{lw_code:03d}", cint, lw_code)
 
+                def linetype(dash):
+                    """The DXF line type for a PDF dash pattern (in points)."""
+                    if len(dash) % 2:
+                        dash = dash * 2
+                    dash = [round(v * pt_factor, 6) for v in dash]
+                    if not dash or min(dash) < 0 or sum(dash) <= 0 or sum(dash[1::2]) <= 0:
+                        return None
+                    key = tuple(dash)
+                    if key not in linetypes:
+                        linetypes[key] = f"DASH_{len(linetypes) + 1}"
+                        pattern = [sum(dash), *(v if i % 2 == 0 else -v for i, v in enumerate(dash))]
+                        doc.linetypes.add(linetypes[key], pattern, description="Dashes " + " ".join(f"{v:g}" for v in dash))
+                    return linetypes[key]
+
                 def to_dxf(x, y):
                     px, py = _pt_mul(state["ctm"], x, y)
                     return (px * pt_factor, py * pt_factor)
 
+                def grid():
+                    # Points written as whole numbers and made small by the
+                    # matrix (AutoCAD's 600 dots an inch) are that exact.
+                    ctm = state["ctm"]
+                    step = max(math.hypot(ctm[0], ctm[1]), math.hypot(ctm[2], ctm[3]))
+                    return step * pt_factor if whole and step < 0.3 else 0.0
+
                 def emit_path(do_stroke: bool, do_fill: bool):
-                    nonlocal subpaths, cur_sub, entity_count
+                    nonlocal subpaths, cur_sub, entity_count, whole
                     if not subpaths:
                         return
                     stroke_rgb = state["stroke"]
@@ -461,22 +444,8 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
                     if do_fill:
                         layer = active_layer(fill_rgb, lw_pt)
                         fill_int = _rgb_to_int(fill_rgb)
-                        hatch_polys = []
-                        for sp in subpaths:
-                            pts = []
-                            for seg in sp["segs"]:
-                                if seg[0] == "L":
-                                    if not pts:
-                                        pts.append(seg[1])
-                                    pts.append(seg[2])
-                                elif seg[0] == "C":
-                                    _, p0, p1, p2, p3 = seg
-                                    if not pts:
-                                        pts.append(p0)
-                                    for step in range(1, 9):
-                                        pts.append(_cubic_point(p0, p1, p2, p3, step / 8.0))
-                            if len(pts) >= 3:
-                                hatch_polys.append(pts)
+                        hatch_polys = [curves.rounded(sp["segs"], sp["closed"], pt_factor, grid()) for sp in subpaths]
+                        hatch_polys = [pts for pts in hatch_polys if len(pts) >= 3 or any(p[2] for p in pts)]
                         if hatch_polys:
                             hatch = msp.add_hatch(dxfattribs={"layer": layer, "true_color": fill_int})
                             hatch.set_solid_fill(rgb=(
@@ -493,54 +462,20 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
                         stroke_int = _rgb_to_int(stroke_rgb)
                         lw_code = _nearest_lw(lw_pt)
                         attribs = {"layer": layer, "true_color": stroke_int, "lineweight": lw_code}
+                        dashes = linetype([v * ctm_scale for v in state["dash"]])
+                        if dashes:
+                            attribs["linetype"] = dashes
                         for sp in subpaths:
                             segs = sp["segs"]
                             if not segs:
                                 continue
-                            # Check for full circle (closed subpath of 4 circular arcs sharing center/radius)
-                            if len(segs) == 4 and all(s[0] == "C" for s in segs) and (
-                                sp["closed"]
-                                or math.hypot(segs[-1][4][0] - segs[0][1][0], segs[-1][4][1] - segs[0][1][1]) <= max(tol * 2, 1e-3)
-                            ):
-                                fitted = [_fit_cubic(s[1], s[2], s[3], s[4], tol) for s in segs]
-                                if all(f[0] == "arc" for f in fitted):
-                                    cx0, cy0, r0 = fitted[0][1], fitted[0][2], fitted[0][3]
-                                    if all(math.hypot(f[1] - cx0, f[2] - cy0) <= max(tol * 2, r0 * 0.01)
-                                           and abs(f[3] - r0) <= max(tol * 2, r0 * 0.01) for f in fitted[1:]):
-                                        msp.add_circle((cx0, cy0), r0, dxfattribs=attribs)
-                                        entity_count += 1
-                                        continue
-                            # Check for pure straight closed rectangle/polyline
-                            if all(s[0] == "L" for s in segs):
-                                if len(segs) == 1 and not sp["closed"]:
-                                    msp.add_line(segs[0][1], segs[0][2], dxfattribs=attribs)
-                                    entity_count += 1
-                                else:
-                                    pts = [segs[0][1]] + [s[2] for s in segs]
-                                    if sp["closed"] and len(pts) > 1 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 1e-6:
-                                        pts.pop()
-                                    msp.add_lwpolyline(pts, close=sp["closed"], dxfattribs=attribs)
-                                    entity_count += 1
-                                continue
-                            # Mixed lines and curves
-                            for s in segs:
-                                if s[0] == "L":
-                                    msp.add_line(s[1], s[2], dxfattribs=attribs)
-                                    entity_count += 1
-                                else:
-                                    fit = _fit_cubic(s[1], s[2], s[3], s[4], tol)
-                                    if fit[0] == "line":
-                                        msp.add_line(fit[1], fit[2], dxfattribs=attribs)
-                                    elif fit[0] == "arc":
-                                        _, cx, cy, r, a0, a1 = fit
-                                        msp.add_arc((cx, cy), r, a0, a1, dxfattribs=attribs)
-                                    else:
-                                        _, p0, p1, p2, p3 = fit
-                                        msp.add_spline([p0, p1, p2, p3], degree=3, dxfattribs=attribs)
-                                    entity_count += 1
+                            for shape in curves.shapes(segs, sp["closed"], pt_factor, grid()):
+                                _add_shape(msp, shape, attribs)
+                                entity_count += 1
 
                     subpaths = []
                     cur_sub = None
+                    whole = True
 
                 def emit_text(text_str: str):
                     nonlocal entity_count
@@ -555,7 +490,7 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
                         height = max(1.0, abs(t_size)) * pt_factor
                     angle = math.degrees(math.atan2(full[1], full[0])) % 360.0
                     fill_rgb = state["fill"]
-                    layer = active_layer(fill_rgb, 0.25)
+                    layer = active_layer(fill_rgb, 0.25) if state["seen"] else hidden_layer()
                     msp.add_text(
                         cleaned,
                         dxfattribs={
@@ -575,6 +510,8 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
 
                 for operands, operator in instructions:
                     op = str(operator)
+                    if whole and op in ("m", "l", "c", "v", "y", "re"):
+                        whole = all(float(v) == int(float(v)) for v in operands)
                     if op == "q":
                         stack.append(dict(state))
                     elif op == "Q":
@@ -585,6 +522,10 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
                         state["ctm"] = _mat_mul(m, state["ctm"])
                     elif op == "w" and operands:
                         state["lw"] = float(operands[0])
+                    elif op == "d" and operands and isinstance(operands[0], Array):
+                        state["dash"] = tuple(float(v) for v in operands[0])
+                    elif op == "Tr" and operands:
+                        state["seen"] = int(operands[0]) not in (3, 7)
                     elif op == "RG" and len(operands) >= 3:
                         state["stroke"] = (float(operands[0]), float(operands[1]), float(operands[2]))
                     elif op == "rg" and len(operands) >= 3:
@@ -642,7 +583,7 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
                         cur_pt = p3
                     elif op == "h":
                         if cur_sub is not None:
-                            if math.hypot(cur_pt[0] - cur_sub["start"][0], cur_pt[1] - cur_sub["start"][1]) > 1e-6:
+                            if math.dist(cur_pt, cur_sub["start"]) > 1e-6:
                                 cur_sub["segs"].append(("L", cur_pt, cur_sub["start"]))
                             cur_sub["closed"] = True
                             cur_pt = cur_sub["start"]
@@ -663,7 +604,7 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
                         emit_path(True, False)
                     elif op == "s":
                         if cur_sub is not None:
-                            if math.hypot(cur_pt[0] - cur_sub["start"][0], cur_pt[1] - cur_sub["start"][1]) > 1e-6:
+                            if math.dist(cur_pt, cur_sub["start"]) > 1e-6:
                                 cur_sub["segs"].append(("L", cur_pt, cur_sub["start"]))
                             cur_sub["closed"] = True
                         emit_path(True, False)
@@ -673,13 +614,14 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
                         emit_path(True, True)
                     elif op in ("b", "b*"):
                         if cur_sub is not None:
-                            if math.hypot(cur_pt[0] - cur_sub["start"][0], cur_pt[1] - cur_sub["start"][1]) > 1e-6:
+                            if math.dist(cur_pt, cur_sub["start"]) > 1e-6:
                                 cur_sub["segs"].append(("L", cur_pt, cur_sub["start"]))
                             cur_sub["closed"] = True
                         emit_path(True, True)
                     elif op == "n":
                         subpaths = []
                         cur_sub = None
+                        whole = True
                     elif op == "BT":
                         in_text = True
                         tm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
@@ -740,6 +682,29 @@ def pdf_to_dxf(path, output, pages=None, scale=None, password=None):
         return {"pages": len(page_nums), "entities": entity_count, "units": units, "scale": active_scale}
 
 
+def _add_shape(msp, shape, attribs):
+    """One shape as told by curves.shapes, as the DXF entity it is."""
+    kind = shape[0]
+    if kind == "circle":
+        msp.add_circle(shape[1:3], shape[3], dxfattribs=attribs)
+    elif kind == "arc":
+        msp.add_arc(shape[1:3], shape[3], math.degrees(shape[4]) % 360.0, math.degrees(shape[5]) % 360.0, dxfattribs=attribs)
+    elif kind == "ellipse":
+        _, cx, cy, mx, my, ratio, start, end = shape
+        msp.add_ellipse((cx, cy), (mx, my), ratio, start, end, dxfattribs=attribs)
+    elif kind == "line":
+        msp.add_line(shape[1], shape[2], dxfattribs=attribs)
+    elif kind == "poly":
+        msp.add_lwpolyline(shape[1], format="xyb", close=shape[2], dxfattribs=attribs)
+    else:
+        # Cubic curves one after the other are a B-spline as they are: the
+        # same points, with a knot of three where one goes on from the other.
+        spline, n = msp.add_spline(dxfattribs=attribs), len(shape[1])
+        spline.dxf.degree = 3
+        spline.control_points = [(*p, 0.0) for p in [shape[1][0][0], *(p for c in shape[1] for p in c[1:])]]
+        spline.knots = [0.0] * 4 + [float(k) for k in range(1, n) for _ in range(3)] + [float(n)] * 4
+
+
 # ---- DXF → PDF -------------------------------------------------------------
 
 def _entity_rgb(entity, doc, monochrome: bool) -> tuple[float, float, float]:
@@ -781,16 +746,7 @@ def _entity_lw_pt(entity, doc) -> float:
     return max(0.25, (lw / 100.0) * (72.0 / 25.4))
 
 
-def _decode_cad_text(text: str) -> str:
-    """Expand AutoCAD control codes (%%c -> Ø, %%p -> ±, %%d -> °, \\U+XXXX) in DXF TEXT."""
-    if not text:
-        return ""
-    s = re.sub(r"%%[cC]", "\u00d8", text)
-    s = re.sub(r"%%[pP]", "\u00b1", s)
-    s = re.sub(r"%%[dD]", "\u00b0", s)
-    s = re.sub(r"%%[uUoO]", "", s)
-    s = re.sub(r"\\[uU]\+([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), s)
-    return s
+_decode_cad_text = cadread.decode_text
 
 
 def _pdf_escape(text: str) -> str:
@@ -804,187 +760,114 @@ def _pdf_escape(text: str) -> str:
 
 
 MAX_RENDER_ENTITIES = 250_000
-MAX_POLY_POINTS = 100_000
+MAX_BLOCK_DEPTH = 12
 
 
 def _iter_render_entities(layout):
-    """Yield flat drawable entities, expanding INSERT and DIMENSION blocks with DoS caps."""
+    """Yield flat drawable entities, expanding blocks (also those inside
+    blocks) and dimensions, with DoS caps."""
     from pdfmanager import progress
 
     emitted = 0
-    for ent in layout:
-        if emitted % 1000 == 0:
-            progress.check()
-        dxftype = ent.dxftype()
-        if dxftype in ("INSERT", "DIMENSION"):
-            try:
-                for virt in ent.virtual_entities():
-                    emitted += 1
-                    if emitted > MAX_RENDER_ENTITIES:
-                        raise core.PdfManagerError("DXF drawing has too many entities to render safely")
-                    yield virt
-            except core.PdfManagerError:
-                raise
-            except Exception:
-                continue
-        else:
+
+    def expand(entities, depth):
+        nonlocal emitted
+        for ent in entities:
             emitted += 1
+            if emitted % 1000 == 0:
+                progress.check()
             if emitted > MAX_RENDER_ENTITIES:
                 raise core.PdfManagerError("DXF drawing has too many entities to render safely")
-            yield ent
+            kind = ent.dxftype()
+            if kind not in ("INSERT", "DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION", "LEADER", "MULTILEADER", "MLEADER", "MLINE", "ACAD_PROXY_ENTITY"):
+                yield ent
+                continue
+            if depth >= MAX_BLOCK_DEPTH:
+                continue
+            parts = []
+            try:
+                for one in (ent.multi_insert() if kind == "INSERT" and ent.mcount > 1 else [ent]):
+                    for part in one.virtual_entities():
+                        parts.append(part)
+                        if emitted + len(parts) > MAX_RENDER_ENTITIES:
+                            raise core.PdfManagerError("DXF drawing has too many entities to render safely")
+                    if kind == "INSERT":
+                        parts.extend(one.attribs)
+            except core.PdfManagerError:
+                raise
+            except Exception as exc:
+                logging.getLogger("zpdf").debug("dxf: %s not expanded: %s", kind, exc)
+            for part in parts:
+                _inherit(part, ent)
+            yield from expand(parts, depth + 1)
+
+    yield from expand(layout, 0)
+
+
+def _inherit(part, block):
+    """What a part of a block takes from the block: its layer when it's on
+    layer 0, and colour and line width where they say "as the block"."""
+    try:
+        if part.dxf.get("layer", "0") == "0":
+            part.dxf.layer = block.dxf.get("layer", "0")
+        if part.dxf.get("color", 256) == 0:
+            if block.dxf.hasattr("true_color"):
+                part.dxf.true_color = block.dxf.true_color
+            part.dxf.color = block.dxf.get("color", 256)
+        if part.dxf.get("lineweight", -1) == -2:
+            part.dxf.lineweight = block.dxf.get("lineweight", -1)
+    except Exception as exc:
+        logging.getLogger("zpdf").debug("dxf._inherit: %s", exc)
+
+
+def _entity_dashes(entity, doc) -> tuple[float, ...]:
+    """The dashes and gaps of an entity's line type, in drawing units (() when it's a full line)."""
+    try:
+        name = str(entity.dxf.get("linetype", "BYLAYER") or "BYLAYER")
+        if name.upper() == "BYLAYER":
+            layer = entity.dxf.get("layer", "0")
+            name = str(doc.layers.get(layer).dxf.get("linetype", "CONTINUOUS")) if layer in doc.layers else "CONTINUOUS"
+        if name.upper() in ("CONTINUOUS", "BYBLOCK", "BYLAYER") or name not in doc.linetypes:
+            return ()
+        k = float(entity.dxf.get("ltscale", 1.0) or 1.0) * float(doc.header.get("$LTSCALE", 1.0) or 1.0)
+        pattern = [float(v) * k for v in doc.linetypes.get(name).simplified_line_pattern()]
+        # (Where the lengths don't quite add up to the total the drawing gives,
+        # ezdxf ends with a gap of next to nothing: that isn't in the drawing.)
+        if len(pattern) % 2 and pattern[-1] < 1e-6 * sum(pattern):
+            pattern.pop()
+        return tuple(pattern)
+    except Exception as exc:
+        logging.getLogger("zpdf").debug("dxf._entity_dashes: %s", exc)
+        return ()
 
 
 def _collect_dxf_geometry(layout, doc, monochrome: bool):
-    """Extract drawable primitives per DXF layer and compute the 2D bounding box."""
+    """What to draw per DXF layer ([(item as in cadread, colour, line width,
+    dashes)]) and the box round it all."""
     by_layer: dict[str, list] = {}
-    min_x = min_y = float("inf")
-    max_x = max_y = float("-inf")
-
-    def touch(x, y):
-        nonlocal min_x, min_y, max_x, max_y
-        if not (math.isfinite(x) and math.isfinite(y)):
-            return False
-        if x < min_x:
-            min_x = x
-        if x > max_x:
-            max_x = x
-        if y < min_y:
-            min_y = y
-        if y > max_y:
-            max_y = y
-        return True
-
-    def clean_pts(raw_pts, limit=MAX_POLY_POINTS):
-        pts = []
-        for idx, pt in enumerate(raw_pts):
-            if idx >= limit:
-                break
-            x, y = float(pt[0]), float(pt[1])
-            if math.isfinite(x) and math.isfinite(y):
-                pts.append((x, y))
-        return pts
-
+    low, high = [math.inf, math.inf], [-math.inf, -math.inf]
     for ent in _iter_render_entities(layout):
-        t = ent.dxftype()
-        layer = ent.dxf.get("layer", "0")
-        rgb = _entity_rgb(ent, doc, monochrome)
-        lw = _entity_lw_pt(ent, doc)
-        bucket = by_layer.setdefault(layer, [])
+        if ent.dxf.get("invisible", 0):
+            continue
+        found = cadread.items(ent)
+        if not found:
+            continue
+        bucket = by_layer.setdefault(ent.dxf.get("layer", "0"), [])
+        rgb, lw, dashes = _entity_rgb(ent, doc, monochrome), _entity_lw_pt(ent, doc), _entity_dashes(ent, doc)
+        for item in found:
+            bucket.append((item, rgb, lw, dashes))
+            for x, y in cadread.reach(item):
+                low = [min(low[0], x), min(low[1], y)]
+                high = [max(high[0], x), max(high[1], y)]
+    if not math.isfinite(low[0]):
+        low, high = [0.0, 0.0], [100.0, 100.0]
+    return by_layer, (*low, *high)
 
-        if t == "LINE":
-            s, e = ent.dxf.start, ent.dxf.end
-            if touch(float(s.x), float(s.y)) and touch(float(e.x), float(e.y)):
-                bucket.append(("poly", [(float(s.x), float(s.y)), (float(e.x), float(e.y))], False, rgb, lw))
-        elif t == "LWPOLYLINE":
-            if getattr(ent, "has_arc", False):
-                try:
-                    from ezdxf import path as ezdxf_path
 
-                    pts = clean_pts((float(p.x), float(p.y)) for p in ezdxf_path.make_path(ent).flattening(0.05))
-                except Exception:
-                    pts = clean_pts(ent.get_points("xy"))
-            else:
-                pts = clean_pts(ent.get_points("xy"))
-            if len(pts) >= 2:
-                for x, y in pts:
-                    touch(x, y)
-                bucket.append(("poly", pts, bool(ent.closed), rgb, lw))
-        elif t == "POLYLINE":
-            pts = clean_pts((v.dxf.location.x, v.dxf.location.y) for v in ent.vertices)
-            if len(pts) >= 2:
-                for x, y in pts:
-                    touch(x, y)
-                bucket.append(("poly", pts, bool(ent.is_closed), rgb, lw))
-        elif t == "CIRCLE":
-            c, r = ent.dxf.center, float(ent.dxf.radius)
-            if not (math.isfinite(c.x) and math.isfinite(c.y) and math.isfinite(r) and 0 < r <= 1e9):
-                continue
-            touch(c.x - r, c.y - r)
-            touch(c.x + r, c.y + r)
-            steps = max(48, min(144, int(round(r * 2.0))))
-            pts = [(c.x + r * math.cos(2 * math.pi * i / steps), c.y + r * math.sin(2 * math.pi * i / steps)) for i in range(steps)]
-            bucket.append(("poly", pts, True, rgb, lw))
-        elif t == "ARC":
-            c, r = ent.dxf.center, float(ent.dxf.radius)
-            a0, a1 = float(ent.dxf.start_angle), float(ent.dxf.end_angle)
-            if not (math.isfinite(c.x) and math.isfinite(c.y) and math.isfinite(r) and 0 < r <= 1e9
-                    and math.isfinite(a0) and math.isfinite(a1)):
-                continue
-            sweep = (a1 - a0) % 360.0 or 360.0
-            steps = max(12, min(720, int(math.ceil(sweep / 5.0))))
-            pts = []
-            for i in range(steps + 1):
-                ang = math.radians(a0 + sweep * i / steps)
-                x, y = c.x + r * math.cos(ang), c.y + r * math.sin(ang)
-                if touch(x, y):
-                    pts.append((x, y))
-            if len(pts) >= 2:
-                bucket.append(("poly", pts, False, rgb, lw))
-        elif t == "ELLIPSE":
-            try:
-                pts = clean_pts((p.x, p.y) for p in ent.flattening(0.02))
-                if len(pts) >= 2:
-                    for x, y in pts:
-                        touch(x, y)
-                    bucket.append(("poly", pts, False, rgb, lw))
-            except Exception as _exc:
-                logging.getLogger("zpdf").debug("dxf._collect_dxf_geometry: %s", _exc)
-        elif t == "SPLINE":
-            try:
-                pts = clean_pts((p.x, p.y) for p in ent.flattening(0.02))
-                if len(pts) >= 2:
-                    for x, y in pts:
-                        touch(x, y)
-                    bucket.append(("poly", pts, False, rgb, lw))
-            except Exception as _exc:
-                logging.getLogger("zpdf").debug("dxf._collect_dxf_geometry: %s", _exc)
-        elif t in ("SOLID", "3DFACE"):
-            pts = clean_pts([(ent.dxf.vtx0.x, ent.dxf.vtx0.y), (ent.dxf.vtx1.x, ent.dxf.vtx1.y),
-                             (ent.dxf.vtx2.x, ent.dxf.vtx2.y), (ent.dxf.vtx3.x, ent.dxf.vtx3.y)])
-            if len(pts) >= 3:
-                for x, y in pts:
-                    touch(x, y)
-                bucket.append(("fill", pts, rgb))
-        elif t == "HATCH":
-            for path in ent.paths:
-                pts = []
-                if hasattr(path, "vertices"):
-                    pts = clean_pts((v[0], v[1]) for v in path.vertices)
-                elif hasattr(path, "edges"):
-                    raw_edges = []
-                    for edge in path.edges:
-                        if hasattr(edge, "start"):
-                            raw_edges.append((edge.start[0], edge.start[1]))
-                        if hasattr(edge, "end"):
-                            raw_edges.append((edge.end[0], edge.end[1]))
-                    pts = clean_pts(raw_edges)
-                if len(pts) >= 3:
-                    for x, y in pts:
-                        touch(x, y)
-                    bucket.append(("fill", pts, rgb))
-        elif t == "TEXT":
-            ins = ent.dxf.insert
-            h = float(ent.dxf.get("height", 2.5) or 2.5)
-            rot = float(ent.dxf.get("rotation", 0.0) or 0.0)
-            txt = _decode_cad_text(str(ent.dxf.get("text", "") or ""))
-            if txt and math.isfinite(ins.x) and math.isfinite(ins.y) and math.isfinite(h) and math.isfinite(rot):
-                touch(ins.x, ins.y)
-                touch(ins.x + len(txt) * h * 0.6, ins.y + h)
-                bucket.append(("text", (ins.x, ins.y), h, rot, txt, rgb))
-        elif t == "MTEXT":
-            ins = ent.dxf.insert
-            h = float(ent.dxf.get("char_height", 2.5) or 2.5)
-            rot = float(ent.dxf.get("rotation", 0.0) or 0.0)
-            txt = ent.plain_text()
-            if txt and math.isfinite(ins.x) and math.isfinite(ins.y) and math.isfinite(h) and math.isfinite(rot):
-                touch(ins.x, ins.y)
-                touch(ins.x + max(len(line) for line in txt.splitlines()) * h * 0.6, ins.y + h)
-                for li, line in enumerate(txt.splitlines()):
-                    bucket.append(("text", (ins.x, ins.y - li * h * 1.3), h, rot, line, rgb))
-
-    if min_x == float("inf"):
-        min_x, min_y, max_x, max_y = 0.0, 0.0, 100.0, 100.0
-    return by_layer, (min_x, min_y, max_x, max_y)
+def _unit_guess(header) -> str:
+    """The unit of a drawing that doesn't say: inches when its lengths are
+    shown in feet and inches (as house plans have them), else metres."""
+    return "in" if int(header.get("$LUNITS", 2) or 2) in (3, 4) else "m"
 
 
 def dxf_to_pdf(path, output, layout=None, paper="A3", scale="fit", monochrome=False):
@@ -1029,7 +912,7 @@ def dxf_to_pdf(path, output, layout=None, paper="A3", scale="fit", monochrome=Fa
     avail_h = ph - 2 * margin
 
     insunits = int(dxf_doc.header.get("$INSUNITS", 0) or 0)
-    unit_name = _INSUNITS_TO_UNIT.get(insunits, "m")
+    unit_name = _INSUNITS_TO_UNIT.get(insunits) or _unit_guess(dxf_doc.header)
     pt_per_unit = _PT_PER_UNIT[unit_name]
 
     parsed_scale = _parse_scale(scale)
@@ -1042,7 +925,7 @@ def dxf_to_pdf(path, output, layout=None, paper="A3", scale="fit", monochrome=Fa
         pt_per_dxf = min(avail_w / dw, avail_h / dh)
         # Equivalent real-world ratio for /VP /Measure.
         ratio = pt_per_unit / pt_per_dxf
-        scale_label = f"1:{round(ratio)}" if ratio >= 1 else f"{round(1/ratio)}:1"
+        scale_label = f"1:{ratio:.4g}" if ratio >= 1 else f"{1 / ratio:.4g}:1"
 
     # Centre drawing on paper.
     draw_w = dw * pt_per_dxf
@@ -1055,6 +938,13 @@ def dxf_to_pdf(path, output, layout=None, paper="A3", scale="fit", monochrome=Fa
 
     def py(y):
         return y * pt_per_dxf + oy
+
+    def dashed(dashes, lw):
+        pattern = [max(v * pt_per_dxf, lw * 0.1) for v in dashes]
+        # Too fine to see as dashes: the drawing meant them for another scale.
+        if pattern and sum(pattern) < 1.5:
+            pattern = [v * 9 / sum(pattern) for v in pattern]
+        return "[" + " ".join(f"{v:.3f}" for v in pattern) + "]"
 
     pdf = pikepdf.new()
     try:
@@ -1087,34 +977,27 @@ def dxf_to_pdf(path, output, layout=None, paper="A3", scale="fit", monochrome=Fa
             props_dict[oc_key] = ocg
 
             stream_chunks.append(f"/OC /L{idx} BDC\n")
-            for item in by_layer.get(lname, ()):
-                kind = item[0]
-                if kind == "poly":
-                    _, pts, closed, rgb, lw = item
-                    stream_chunks.append(f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} RG {lw:.2f} w\n")
-                    x0, y0 = px(pts[0][0]), py(pts[0][1])
-                    stream_chunks.append(f"{x0:.3f} {y0:.3f} m ")
-                    for x, y in pts[1:]:
-                        stream_chunks.append(f"{px(x):.3f} {py(y):.3f} l ")
-                    stream_chunks.append("s\n" if closed else "S\n")
-                elif kind == "fill":
-                    _, pts, rgb = item
-                    stream_chunks.append(f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} rg\n")
-                    x0, y0 = px(pts[0][0]), py(pts[0][1])
-                    stream_chunks.append(f"{x0:.3f} {y0:.3f} m ")
-                    for x, y in pts[1:]:
-                        stream_chunks.append(f"{px(x):.3f} {py(y):.3f} l ")
-                    stream_chunks.append("h f\n")
-                elif kind == "text":
-                    _, (tx, ty), h, rot, txt, rgb = item
-                    font_pt = max(2.0, h * pt_per_dxf)
-                    rad = math.radians(rot)
-                    c, s = math.cos(rad), math.sin(rad)
+            for item, rgb, lw, dashes in by_layer.get(lname, ()):
+                colour = f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f}"
+                if item[0] == "text":
+                    _, (tx, ty), h, rot, txt, wide = item
+                    size = max(0.5, h * pt_per_dxf / cadread.CAP_HEIGHT)
+                    c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
                     stream_chunks.append(
-                        f"BT {rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} rg /F1 {font_pt:.2f} Tf "
-                        f"{c:.4f} {s:.4f} {-s:.4f} {c:.4f} {px(tx):.3f} {py(ty):.3f} Tm "
+                        f"BT {colour} rg /F1 {size:.3f} Tf {wide * 100:.4g} Tz "
+                        f"{c:.5f} {s:.5f} {-s:.5f} {c:.5f} {px(tx):.4f} {py(ty):.4f} Tm "
                         f"({_pdf_escape(txt)}) Tj ET\n"
                     )
+                    continue
+                fill = item[0] == "fill"
+                stream_chunks.append(f"{colour} rg\n" if fill else f"{colour} RG {lw:.2f} w {dashed(dashes, lw)} 0 d\n")
+                for start, steps, closed in item[1]:
+                    stream_chunks.append(f"{px(start[0]):.4f} {py(start[1]):.4f} m ")
+                    for step in steps:
+                        stream_chunks.append(" ".join(f"{px(x):.4f} {py(y):.4f}" for x, y in step[1:]) + (" l " if step[0] == "L" else " c "))
+                    if closed:
+                        stream_chunks.append("h ")
+                stream_chunks.append("f*\n" if fill else "S\n")
             stream_chunks.append("EMC\n")
 
         content_bytes = "".join(stream_chunks).encode("latin-1")
@@ -1124,14 +1007,15 @@ def dxf_to_pdf(path, output, layout=None, paper="A3", scale="fit", monochrome=Fa
         # /VP /Measure so ZPDF measures in real units immediately.
         # 1 PDF pt = 1 / pt_per_dxf DXF units (= 1 / pt_per_dxf real units of unit_name).
         per_pt = float(1.0 / pt_per_dxf)
+        fine = {"m": 1000, "mm": 10, "cm": 100, "ft": 1000}.get(unit_name, 1000)  # shown to the millimetre or better
         pw, ph = float(pw), float(ph)
         measure = Dictionary(
             Type=Name.Measure,
             Subtype=Name.RL,
             R=scale_label,
-            X=Array([Dictionary(Type=Name.NumberFormat, U=unit_name, C=per_pt, D=100)]),
-            D=Array([Dictionary(Type=Name.NumberFormat, U=unit_name, C=1.0, D=100)]),
-            A=Array([Dictionary(Type=Name.NumberFormat, U=f"sq {unit_name}", C=1.0, D=100)]),
+            X=Array([Dictionary(Type=Name.NumberFormat, U=unit_name, C=per_pt, D=fine)]),
+            D=Array([Dictionary(Type=Name.NumberFormat, U=unit_name, C=1.0, D=fine)]),
+            A=Array([Dictionary(Type=Name.NumberFormat, U=f"sq {unit_name}", C=1.0, D=fine)]),
         )
         vp = Array([Dictionary(Type=Name.Viewport, Name=layout or "Model", BBox=Array([0, 0, pw, ph]), Measure=measure)])
 

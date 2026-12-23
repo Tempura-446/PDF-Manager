@@ -4,6 +4,45 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.5.0
+
+PDF to Word that keeps the page, and tools that check they did no damage:
+
+- **PDF to Word keeps the page as it looks (`wordpage.py`, `docxwrite.py`, `drawn.py`, `grids.py`)**: page size, margins, columns, tables with their borders and shading, lines to write on, boxes, logos, watermarks, headers and footers stay where they are, as text and tables you can edit. On 60 ordinary documents the Word file has as many pages as the PDF for 59 (was 13); on 114 forms, for 113 (was 31). It is also quicker: 100 pages take 16 s (was 24 s). The pages were compared as LibreOffice shows them.
+- **Choose text that flows to rework the text itself**: the converter of earlier versions is still there under that name (`--engine basic`). Scans with recognised text use it by themselves, and ZPDF says so. Where Microsoft Word is installed, ZPDF still uses it first.
+- **Compress could turn some pictures black (`imaging.py`)**: logos and drawings with a colour table that is a little too long or too short. **If you compressed a file in an earlier version, look its pictures over.**
+- **Tools that shouldn't change how pages look now check it (`looks.py`)**: Compress, Repair, Flatten, PDF/A, Remove hidden data, Make safe and Tag compare every page with the original. Compress puts the original pictures of a changed page back; otherwise ZPDF names the pages and saves nothing. It adds about 14 ms a page.
+- **Arabic and Hebrew come out in the right order (`layout.py`)** in Word, HTML, Markdown and EPUB; their letters were in reverse order before. Side-by-side columns in these languages are still read left one first.
+- **Bold, italic and spaces are recognised better** in the same exports: text a PDF draws twice, outlines or tilts to make it look bold or italic, fonts whose name says nothing, and words that ran together.
+
+Measuring on drawings that lands on the right point, or says it isn't sure:
+
+- **Points go exactly where the drawing has them (`linework.js`, `snap.js`)**: on the circle or curve itself, on the end of a line where the sheet cuts it off, and on the centre of circles drawn as many short lines. Lines that don't show (outside their frame, under a white box, see-through, on a layer that's off) are no longer snapped to.
+- **The nearest point wins**: the end of a line further away no longer beats the line right under the pointer.
+- **"±" when it isn't sure (`measuring.js`)**: with a whole sheet on screen, the two sides of a wall can be a few pixels apart. If another point was as likely, the hint says how many there are and how far apart, the magnifier zooms until you can tell them apart, and the measurement shows by how much it may be off. **Check** in the list zooms in on that point; Tab picks another one. Points placed by hand say so too, and so does setting the scale from a line.
+- **Choose how finely to round (`measure.js`)**: from 1 cm to 0.01 mm, 1 inch to 1/64 inch, or 1 to 4 decimals of a foot. Automatic goes by the scale: 12.70 mm at full size instead of 13 mm, and small areas in mm² or square inches instead of 0.000 m².
+- **No more stray fractions on house plans at 1/4" = 1' and 1/8" = 1' (`measure.js`, `linework.js`)**: AutoCAD and many other CAD programs put a PDF's points on a grid of 1/600 inch, so a room of 15' 0" measured 14' 11 15/16". ZPDF now recognises such a grid and shows the roundest length it allows. In a real set of plans at 1/4" = 1', 104 of 106 printed sizes come out as printed; it was 37. Totals, perimeters and areas follow, so they add up. The list says how far apart the PDF's own points are; choose a rounding yourself to see the length exactly as the file has it.
+- **Scales and lengths written with ¼, ½ or ⅛ as one character** are recognised.
+- **Two clicks on the same point are no measurement**, and a double-click no longer makes one of zero length.
+- **The scale is checked against the dimensions written on the sheet (`dimensions.js`)**: ZPDF reads them (12'-6 1/2", 3.6 m, 3600), finds the line each belongs to and compares. The scale bar says "Checked: 14 dimensions", or that there weren't enough to check with.
+- **Sheets printed smaller are put right**: when the title block says 1/4" = 1'-0" but the dimensions come out at 97% of that, lengths are worked out from the dimensions, and ZPDF says so. A scale you set yourself is never changed; you're told when the dimensions say otherwise and can take their scale with one click.
+- **Sheets with several scales**: a plan at 1:100 with details at 1:20 is measured with the right one in each part, from the title under it or its own dimensions, and the list shows which was used.
+- **A sheet without a scale gets it from its dimensions**, and more ways to write a scale are read: 1:1, 2:1, 1:2.5, 1" = 20'-0", 1/4":1'-0", Maßstab 1:50, Échelle 1:100.
+- **Path, Area and Cut-out go round curves (`bends.js`)**: two points on the same circle or arc of the drawing are joined along it, so a curved wall or a round column needs only its ends, and its length and area are exact. **Curves** in the scale bar (or the C key) turns it off for a straight line across.
+- **Measuring on scanned drawings (`scanlines.py`)**: on a scan there was nothing to snap to. ZPDF now finds the lines in the picture, to a fraction of a pixel and also when the sheet was scanned at a slant, and points snap to their ends and crossings as in any other drawing. It takes about a second for a big sheet. If the scan has recognised text, its scale is checked against the written dimensions too.
+- **Stretched copies and scans measure right both ways**: paper is often a little longer one way than the other after copying. Set the scale from one dimension across and one up the sheet, and each length, area and angle goes by its own direction; where the written dimensions show the stretch, ZPDF uses it by itself and says so. A real set of plans, as slanted and stretched scans: 92 of 111 printed sizes come out within 1/8 inch once the stretch is put right; with points placed by hand, 20 did.
+- **A scale you set is no longer taken for another file (`viewports.py`)**: PDFs made in the same second, such as the sheets a set was split into, often have the same identifier, and the scale set for one could be used for the other without a word.
+
+DXF drawings that keep their curves:
+
+- **Circles, arcs, ellipses and splines stay what they are, both ways (`dxf.py`, `curves.py`, `cadread.py`)**: DXF to PDF drew them as many-sided shapes (a circle's area came out 0.28% short, an ellipse's 1.12%), and PDF to DXF gave them back as loose lines. Now they are within 0.002%, and a slot or a rounded room comes back as one polyline with its arcs.
+- **PDF to DXF also keeps dashed lines**, brings turned pages out upright, keeps the unit the PDF names, and puts text that the page doesn't show on a layer that is off.
+- **DXF to PDF draws more of the drawing**: blocks inside blocks, mirrored blocks, hatch patterns (they were solid colour), holes in hatches, dashed lines, and text at its right size and place. A drawing in feet and inches that doesn't name its unit is taken as inches.
+
+Closing the window:
+
+- **ZPDF ends when its window is closed right after opening (`gui.py`)**: with the Edge or Chrome window, for example just after an update, it could go on in the background for a minute and a half.
+
 ## 3.4.3
 
 An important fix for redacting by search, and fixes for forms, OCR packs and Android:

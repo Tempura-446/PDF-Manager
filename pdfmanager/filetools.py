@@ -14,7 +14,7 @@ import mimetypes
 import re
 from pathlib import Path
 
-from pdfmanager import core
+from pdfmanager import core, looks
 from pdfmanager.pdfpermissions import CHANGES_TEXT, describe, pypdf_flags, restricts  # noqa: F401
 
 # --------------------------------------------------------------------------
@@ -236,6 +236,7 @@ def page_labels(path, password=None):
 # Repair and fast web view
 # --------------------------------------------------------------------------
 
+@looks.kept("Repairing", lost_only=True)
 def repair(path, output, linearize=True, password=None):
     """Rewrite a PDF with qpdf, which mends broken cross-reference tables,
     lengths and streams on the way; with ``linearize`` the first page comes

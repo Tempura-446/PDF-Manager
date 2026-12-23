@@ -690,12 +690,12 @@ OPERATIONS = [
      "help": "Turn PDFs into editable Word documents (.docx).",
      "fields": [_f("engine", "Converter", "select", "auto",
                    choices=[["auto", "Best available (Microsoft Word if installed)"],
-                            ["basic", "Built-in — headings, paragraphs, lists, tables and pictures"],
+                            ["page", "Built-in — keeps pages, tables and columns"],
+                            ["basic", "Built-in — text that flows, without the layout"],
                             ["layout", "Exact layout — needs LibreOffice; text in boxes"],
                             ["word", "Microsoft Word only"]],
-                   hint="Microsoft Word gives the most editable result. The built-in "
-                        "converter keeps headings, paragraphs, lists, tables and pictures; "
-                        "designed pages may not come out exactly as they look.")]},
+                   hint="The built-in converter keeps each page as it looks, with headings, lists, tables "
+                        "and pictures you can edit. Choose text that flows to rework the text itself.")]},
     # PDF → Excel: the tables in a PDF (pdfmanager/tables.py)
     {"id": "to-excel", "group": "Convert", "label": "PDF → Excel", "files": "pdf",
      "help": "Put the tables in PDFs into an Excel workbook, with numbers as numbers, or into "

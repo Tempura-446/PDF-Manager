@@ -622,8 +622,9 @@ def _register_convert_and_study_commands(per_file, other):
     sp = per_file("to-word", commands_convert.run_to_word, "convert PDFs to editable Word documents (.docx)",
                   out_help="output .docx (default: <input>.docx); with several inputs, a folder")
     sp.add_argument("--engine", choices=office.TO_WORD_ENGINES, default="auto",
-                    help="auto (default): Microsoft Word if installed, else the built-in "
-                         "converter; word; basic (built-in: paragraphs, headings, pictures); "
+                    help="auto (default): Microsoft Word if installed, else page; word; "
+                         "page (built-in: pages, tables and columns kept as they look); "
+                         "basic (built-in: text that flows, without its layout); "
                          "layout (LibreOffice: exact look, text in boxes)")
 
     sp = per_file("quantities", commands_convert.run_quantities,

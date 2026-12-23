@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from pypdf.generic import ArrayObject, DictionaryObject, StreamObject
 
-from pdfmanager import core
+from pdfmanager import core, looks
 
 # Extensions Windows (or Office) runs or scripts when opened.
 RUNNABLE = frozenset("""
@@ -413,6 +413,7 @@ def signed(path, password=None):
     return False
 
 
+@looks.kept("Making it safe", unless=lambda removed, _: removed["attachments"])
 def make_safe(path, output, password=None):
     """Write a copy of the PDF without what ``check`` warns about (scripts,
     actions that start programs, send what's typed, open a web address by

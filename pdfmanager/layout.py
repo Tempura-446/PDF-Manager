@@ -28,6 +28,7 @@ import io
 import math
 import re
 import statistics
+import struct
 import unicodedata
 from pathlib import Path
 
@@ -63,8 +64,8 @@ _FAMILIES = {
     "segoeui": "Segoe UI", "msgothic": "MS Gothic", "msmincho": "MS Mincho",
 }
 _SUBSET = re.compile(r"^[A-Z]{6}\+")
-_BOLD = re.compile(r"bold|black|heavy|semibold|demi|ultra|extrab", re.I)
-_ITALIC = re.compile(r"italic|oblique|inclined|slanted|(?:^|[a-z])It$", re.I)
+_BOLD = re.compile(r"bold|black|heavy|semibold|demi|medi(?!um)|ultra|extrab", re.I)  # (NimbusRomNo9L-Medi)
+_ITALIC = re.compile(r"italic|oblique|inclined|slanted|(?:^|[a-z])It(?:al)?$", re.I)
 _MEANINGLESS = re.compile(r"^(?:[A-Z]{0,3}\d+(?:_\d+)?|CIDFont.*|Identity.*|Font\d*|)$", re.I)
 _TEX = re.compile(r"^(?:CM|LM|SF|EU|MS[AB]M)[A-Z]*\d*$|^LM(?:Roman|Sans|Mono)", re.I)
 FIXED_PITCH, SERIF, ITALIC, FORCE_BOLD = 1, 2, 64, 0x40000
@@ -82,7 +83,9 @@ def font_look(name, flags=0, weight=0):
                      r"(?:Italic|Oblique)?)$", family)
         if m and m.group(2):
             family, style = m.group(1), m.group(2)
-    bold = bool(_BOLD.search(style)) or weight >= 600 or bool(flags & FORCE_BOLD)
+    key = re.sub(r"(PSMT|PS|MT|Std|LT)$", "", family.replace(" ", "")).lower()
+    # ``weight`` is a guess from the font's stems: the name of a common font knows better.
+    bold = bool(_BOLD.search(style)) or bool(flags & FORCE_BOLD) or (weight >= 600 and key not in _FAMILIES)
     italic = bool(_ITALIC.search(style)) or bool(flags & ITALIC)
     if _TEX.match(family):
         upper = family.upper()
@@ -91,7 +94,6 @@ def font_look(name, flags=0, weight=0):
         common = ("Courier New" if "TT" in upper or "MONO" in upper else
                   "Arial" if "SS" in upper or "SANS" in upper else "Times New Roman")
         return common, bold, italic
-    key = re.sub(r"(PSMT|PS|MT|Std|LT)$", "", family.replace(" ", "")).lower()
     if key in _FAMILIES:
         return _FAMILIES[key], bold, italic
     if _MEANINGLESS.match(family) or len(key) < 3:
@@ -101,6 +103,45 @@ def font_look(name, flags=0, weight=0):
     family = re.sub(r"(PSMT|PS|MT)$", "", family)
     family = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", family).strip()
     return family, bold, italic
+
+
+def is_family(font):
+    """Whether the font named ``font`` (bytes) is one of the common ones, or has letters as wide."""
+    name = _SUBSET.sub("", (font or b"").decode("latin-1")).replace(",", "-").partition("-")[0].replace(" ", "")
+    name = re.sub(r"(PSMT|PS|MT|Std|LT)$", "", re.sub(r"(Bold|Italic|Oblique)+(?=$|MT$)", "", name)).lower()
+    return name in _FAMILIES
+
+
+def _real_name(font):
+    """The name (bytes) an embedded TrueType or OpenType font gives itself, or
+    b"": some programs call every font of a PDF "CIDFont+F1"."""
+    import pypdfium2.raw as raw
+
+    size = ctypes.c_size_t()
+    if not font or not raw.FPDFFont_GetIsEmbedded(font) or \
+            not raw.FPDFFont_GetFontData(font, None, 0, ctypes.byref(size)) or not 12 < size.value < 1 << 25:
+        return b""
+    data = (ctypes.c_uint8 * size.value)()
+    raw.FPDFFont_GetFontData(font, data, size.value, ctypes.byref(size))
+    data = bytes(data)
+    if data[:4] not in (b"\0\1\0\0", b"OTTO", b"true"):
+        return b""
+    try:
+        for k in range(struct.unpack_from(">H", data, 4)[0]):
+            tag, _, at, _ = struct.unpack_from(">4sIII", data, 12 + 16 * k)
+            if tag != b"name":
+                continue
+            _, count, texts = struct.unpack_from(">HHH", data, at)
+            for n in range(count):
+                platform, _, _, what, length, start = struct.unpack_from(">6H", data, at + 6 + 12 * n)
+                if what == 6:  # its PostScript name: "Arial-BoldMT"
+                    text = data[at + texts + start:at + texts + start + length]
+                    text = text.decode("latin-1" if platform == 1 else "utf-16-be")
+                    if re.fullmatch(r"[!-~]{3,63}", text):
+                        return text.encode()
+    except (struct.error, UnicodeDecodeError):
+        pass
+    return b""
 
 
 def metrics(family):
@@ -113,16 +154,152 @@ def metrics(family):
 
 class Char:
     __slots__ = ("text", "x0", "x1", "base", "size", "angle", "family", "bold", "italic",
-                 "color", "hidden", "link", "space", "box", "raised", "origin")
+                 "color", "hidden", "link", "space", "box", "raised", "origin", "font",
+                 "advance")
 
     def style(self):
         return (self.family, round(self.size * 2) / 2, self.bold, self.italic, self.color,
                 self.hidden, self.link, self.raised)
 
 
+def right_to_left(text):
+    """Whether a letter is of a script read from the right (Hebrew, Arabic)."""
+    ch = text[:1]
+    return ("\u0590" <= ch <= "\u08ff" or "\ufb1d" <= ch <= "\ufefc" or "\U00010800" <= ch <= "\U00010fff") \
+        and unicodedata.bidirectional(ch) in ("R", "AL")
+
+
+def as_set(chars):
+    """``chars`` (in reading order, as pdfium gives them) with each line that
+    holds right-to-left text put in the order of the page, left to right:
+    lines, columns and tables are worked out from places."""
+    if not any(right_to_left(c.text) for c in chars):
+        return chars
+    turned = _ligatures_turned(chars)
+    out, k = [], 0
+    while k < len(chars):
+        first, end = chars[k], k + 1
+        while end < len(chars) and chars[end].angle == first.angle and \
+                abs(chars[end].base - chars[end - 1].base) <= 0.3 * max(chars[end].size, chars[end - 1].size):
+            end += 1
+        row = chars[k:end]
+        k = end
+        if not any(right_to_left(c.text) for c in row):
+            out += row
+            continue
+        order = sorted(range(len(row)), key=lambda i: (round((row[i].x0 + row[i].x1) / 2, 1), i))
+        for group in _one_glyph(row, order):
+            if turned:  # already in the order they are read in: turned round, as the rest of the line is
+                order[group.start:group.stop] = order[group.start:group.stop][::-1]
+        spaces = [row[order[0]].space and order[0] == 0]
+        for i, j in zip(order, order[1:]):  # neighbours on the page: the space between them
+            spaces.append(row[max(i, j)].space if abs(i - j) == 1 else
+                          row[j].x0 - row[i].x1 > 0.12 * max(row[i].size, row[j].size))
+        row = [row[i] for i in order]
+        for c, space in zip(row, spaces):
+            c.space = space
+        # Some programs store brackets as they look, others as they are meant.
+        signs = [c for c, kind in zip(row, directions(row)[0]) if kind == "R" and c.text in _MIRRORED]
+        if len(signs) > 1 and signs[-1].text in ")]}\u00bb>" and signs[0].text in "([{\u00ab<":
+            for c in signs:
+                c.text = _MIRRORED[c.text]
+        out += row
+    return out
+
+
+def _one_glyph(row, order):
+    """The ranges of ``order`` whose right-to-left letters are one glyph."""
+    start = 0
+    for n in range(1, len(order) + 1):
+        if n == len(order) or abs(row[order[n]].x0 - row[order[start]].x0) > 0.05 or \
+                abs(row[order[n]].x1 - row[order[start]].x1) > 0.05:
+            if n - start > 1 and all(right_to_left(row[i].text) for i in order[start:n]):
+                yield range(start, n)
+            start = n
+
+
+def _ligatures_turned(chars):
+    """Whether pdfium gives the letters of one glyph in the order they are
+    read in (a font made of whole shapes) or turned round (one that says
+    which letters each glyph stands for). The ones with lam tell: it is
+    read before what it is joined with."""
+    read = other = 0
+    for a, b in zip(chars, chars[1:]):
+        if abs(a.x0 - b.x0) <= 0.05 and abs(a.x1 - b.x1) <= 0.05 and right_to_left(a.text) and a.text != b.text:
+            read, other = read + (a.text == "\u0644"), other + (b.text == "\u0644")
+    return read > other
+
+
+_MIRRORED = dict(zip("()[]{}\u00ab\u00bb<>", ")(][}{\u00bb\u00ab><"))
+
+
+def directions(chars):
+    """(the direction of each character: "R", "L" or "N" (figures), that of
+    most of the line)."""
+    kinds = []  # "R", "L", "N" (figures) or "" (signs)
+    for c in chars:
+        kind = unicodedata.bidirectional(c.text[:1])
+        kinds.append("R" if kind in ("R", "AL") else kind[0] if kind == "L" else "N" if kind in ("EN", "AN") else "")
+    mostly = "R" if kinds.count("R") >= kinds.count("L") else "L"
+    for k, kind in enumerate(kinds):  # a sign in a figure or a word ("4,500")
+        if not kind and 0 < k < len(kinds) - 1 and not (chars[k].space or chars[k + 1].space) \
+                and kinds[k - 1] == kinds[k + 1] in ("N", "L"):
+            kinds[k] = kinds[k - 1]
+    k = 0
+    while k < len(kinds):  # signs between two of a kind are of that kind, others go with the line
+        end = k
+        while end < len(kinds) and not kinds[end]:
+            end += 1
+        if end > k:
+            sides = {("R" if s == "N" else s) for s in (kinds[k - 1] if k else mostly,
+                                                        kinds[end] if end < len(kinds) else mostly)}
+            kinds[k:end] = [sides.pop() if len(sides) == 1 else mostly] * (end - k)
+        k = max(end, k + 1)
+    if mostly == "R":  # "Acme Ltd 12": figures go with Latin words beside them
+        for k in range(1, len(kinds)):
+            if kinds[k] == "N" and kinds[k - 1] == "L":
+                kinds[k] = "L"
+    return kinds, mostly
+
+
+def reading_order(chars):
+    """[(character, whether a space goes before it)] of a line with
+    right-to-left text: from the order of the page to the order it is read
+    in. Figures and words in Latin letters in it keep theirs."""
+    kinds, mostly = directions(chars)
+    spans = []  # [kind, [index]] of neighbours of a kind
+    for k, kind in enumerate(kinds):
+        if spans and spans[-1][0] == kind:
+            spans[-1][1].append(k)
+        else:
+            spans.append([kind, [k]])
+    order, turned = [], []
+    for kind, span in spans:
+        if kind == "L" and mostly == "L":
+            order += [*reversed(turned), span]
+            turned = []
+        else:
+            turned.append(span[::-1] if kind == "R" else span)
+    order += reversed(turned)
+    out, before = [], None
+    for span in order:
+        # The space of a character is the one to its left on the page.
+        space = before is not None and chars[max(min(span), min(before))].space
+        for n, k in enumerate(span):
+            if n:
+                space = chars[max(k, span[n - 1])].space
+            out.append((chars[k], space))
+        before = span
+    return out
+
+
 class Line:
     """Characters on one baseline. x0/x1 and base are along and across the
-    line's direction (for upright text: x and the baseline's y)."""
+    line's direction (for upright text: x and the baseline's y). ``chars``
+    are in the order of the page, left to right; ``rtl``: some are read
+    from the right."""
+
+    rtl = False
 
     def __init__(self, char):
         self.chars = [char]
@@ -198,6 +375,12 @@ class Line:
         return (0.2 * char.size <= rise <= 0.75 * char.size and rise < 1.3 * self.size
                 and -0.1 * char.size <= gap <= 0.3 * char.size)
 
+    def _apart(self, char):
+        """Whether a space goes before ``char``, where pdfium only started a
+        new line: it does so at the "st" of 1st, which touches the 1. A small
+        number set against the text it is for reads better with one."""
+        return abs(char.x0 - self.x1) > 0.05 * self.size or char.size > 1.16 * self.chars[-1].size
+
     def add(self, char):
         shift = self._shifted(char)
         if shift:
@@ -211,6 +394,8 @@ class Line:
             char.space = False  # right after the mark: no space, as before it
         if not shift and not char.space and char.x0 - self.x1 > 0.25 * max(char.size, self.size):
             char.space = True
+        elif char.space is BREAK:
+            char.space = self._apart(char)
         self.chars.append(char)
         self.x0, self.x1 = min(self.x0, char.x0), max(self.x1, char.x1)
         if char.size > self.size * 1.05:  # the line's own baseline is its largest text's
@@ -220,6 +405,8 @@ class Line:
         first = other.chars[0]
         if other.x0 - self.x1 > 0.1 * self.size:
             first.space = True
+        elif first.space is BREAK:
+            first.space = self._apart(first)
         self.chars += other.chars
         self.x1 = max(self.x1, other.x1)
         if other.size > self.size * 1.05:
@@ -233,16 +420,25 @@ class Line:
             end = max(end, c.x1)
         return end - self.chars[0].x0
 
+    def read(self, start=0, end=None):
+        """[(character, whether a space goes before it)] in the order they are read in."""
+        chars = self.chars[start:end]
+        if self.rtl:
+            return reading_order(chars)
+        return [(c, c.space and i > 0) for i, c in enumerate(chars)]
+
     @property
     def text(self):
+        if self.rtl:
+            return "".join((" " if space else "") + c.text for c, space in self.read())
         return "".join((" " if c.space and i else "") + c.text for i, c in enumerate(self.chars))
 
     def runs(self, start=0, end=None):
         """[(text, a Char with the run's look)]: the line (or its characters
         ``start`` to ``end``) in runs of the same look."""
         out = []
-        for i, c in enumerate(self.chars[start:end]):
-            text = (" " if c.space and i else "") + c.text
+        for c, space in self.read(start, end):
+            text = (" " if space else "") + c.text
             if out and out[-1][1].style() == c.style():
                 out[-1][0] += text
             elif out and text.startswith(" "):
@@ -267,7 +463,7 @@ class Line:
         """When the line starts with a list marker (a bullet, "1.", "a)")
         set apart from its text: (index of the text's first character, its
         x). Otherwise None."""
-        if not LIST_ITEM.match(self.text):
+        if self.rtl or not LIST_ITEM.match(self.text):
             return None
         for k in range(1, len(self.chars)):
             c = self.chars[k]
@@ -418,6 +614,24 @@ def _merge_pieces(lines, rules=None):
     return out
 
 
+def _missed_spaces(line):
+    """Spaces pdfium took for part of a word (in narrow type, or closed-up
+    lines): gaps as wide as the line's other spaces, when its letters have none."""
+    gaps = [b.x0 - a.x1 for a, b in zip(line.chars, line.chars[1:])]
+    spaces = sorted(g for g, c in zip(gaps, line.chars[1:]) if c.space)
+    if len(spaces) < 3 or len(spaces) == len(gaps):
+        return
+    usual = spaces[len(spaces) // 2]
+    if usual < 0.08 * line.size:
+        return
+    others = sorted(g for g, c in zip(gaps, line.chars[1:]) if not c.space)
+    if others[-1] < 0.7 * usual or others[int(0.8 * len(others))] > 0.3 * usual:
+        return
+    for g, c in zip(gaps, line.chars[1:]):
+        if g >= 0.7 * usual and not c.raised:
+            c.space = True
+
+
 def _ruled_between(rules, line, char):
     """Whether a drawn upright line (a table's border) separates ``char``
     from the end of ``line`` (upright text only)."""
@@ -445,7 +659,12 @@ def lines_of(chars, rules=()):
         else:
             cur = Line(char)
             lines.append(cur)
-    return _merge_pieces(lines, rules)
+    lines = _merge_pieces(lines, rules)
+    for line in lines:
+        _missed_spaces(line)
+        if any(right_to_left(c.text) for c in line.chars):
+            line.rtl = True
+    return lines
 
 
 def blocks_of(lines):
@@ -565,6 +784,7 @@ class Page:
         # (text, origin in the PDF's coordinates, size) of what was left out: a
         # second copy of text, or text that is not on the page as shown.
         self.dropped = list(dropped)
+        self.unseen = set()  # ids of characters that don't show (covered, white on white)
         self.width, self.height = geometry.width, geometry.height
         self.images = images
         self.shapes = list(shapes)  # boxes of what is drawn with lines and fills
@@ -695,18 +915,20 @@ class Document:
             rules, shapes = _rules(page, geometry)
         finally:
             page.close()
-        chars, dropped = self._seen(index, geometry, chars)
+        chars, dropped, unseen = self._seen(index, geometry, chars)
         for link_index, link in enumerate(links):
             x0, y0, x1, y1 = link["box"]
             for c in chars:
                 cx, cy = (c.box[0] + c.box[2]) / 2, (c.box[1] + c.box[3]) / 2
                 if x0 - 1 <= cx <= x1 + 1 and y0 - 1 <= cy <= y1 + 1:
                     c.link = link_index
-        return Page(index + 1, geometry, chars, links, images, rules, shapes, dropped)
+        page = Page(index + 1, geometry, chars, links, images, rules, shapes, dropped)
+        page.unseen = unseen
+        return page
 
     def _seen(self, index, geometry, chars):
         """(the characters a reader sees once each, [(text, origin, size)] of the
-        others): a character drawn twice at (nearly) the same place once;
+        others, ids of the characters kept that don't show): a character drawn twice at (nearly) the same place once;
         text wholly off the page left out; and text that doesn't show
         (invisible, white on white, under a picture, cut off by a clipping
         path or in a hidden layer) left out when it is a second copy of
@@ -715,7 +937,7 @@ class Document:
         drawn = chars
         chars, dropped = _dedupe(chars)
         if not chars:
-            return chars, dropped
+            return chars, dropped, set()
         shown = None
         if self.has_background(index):
             try:
@@ -732,7 +954,7 @@ class Document:
         if rest:
             dropped += [(c.text, c.origin, c.size) for c in drawn if id(c) in rest]
             kept = [c for c in kept if id(c) not in rest]
-        return kept, dropped
+        return kept, dropped, {id(c) for k, c in enumerate(chars) if not shown[k]}
 
     def size(self, index):
         """(width, height) of page ``index`` as shown."""
@@ -777,15 +999,15 @@ def _chars(textpage, geometry):
     chars, space = [], False
     name = ctypes.create_string_buffer(256)
     flags = ctypes.c_int()
-    rgba = [ctypes.c_uint() for _ in range(4)]
+    rgba, stroke = ([ctypes.c_uint() for _ in range(4)] for _ in range(2))
     matrix = raw.FS_MATRIX()
     loose = raw.FS_RECTF()
-    ox, oy = ctypes.c_double(), ctypes.c_double()
-    fonts = {}
+    ox, oy, width = ctypes.c_double(), ctypes.c_double(), ctypes.c_float()
+    fonts, widths = {}, {}
     for i in range(count):
         ch = text[i]
         if ch.isspace() or ch in "\x00\x03":  # (3: glyph number 3, the space of most fonts)
-            space = True
+            space = True if ch not in "\r\n" else space or BREAK
             continue
         obj = raw.FPDFText_GetTextObject(textpage, i)
         if not obj:
@@ -803,7 +1025,8 @@ def _chars(textpage, geometry):
         raw.FPDFText_GetMatrix(textpage, i, ctypes.byref(matrix))
         raw.FPDFText_GetCharOrigin(textpage, i, ctypes.byref(ox), ctypes.byref(oy))
         scale = math.sqrt(abs(matrix.a * matrix.d - matrix.b * matrix.c)) or 1.0
-        size = raw.FPDFText_GetFontSize(textpage, i) * scale
+        size_set = raw.FPDFText_GetFontSize(textpage, i)
+        size = size_set * scale
         if size <= 0.5:
             continue
         dx, dy = geometry.vector(matrix.a, matrix.b)
@@ -815,7 +1038,11 @@ def _chars(textpage, geometry):
         weight = raw.FPDFText_GetFontWeight(textpage, i)
         key = (name.value, flags.value, weight)
         if key not in fonts:
-            fonts[key] = font_look(name.value.decode("latin-1", "replace"), flags.value, weight)
+            called = name.value.decode("latin-1", "replace")
+            real = _real_name(raw.FPDFTextObj_GetFont(obj)) if _MEANINGLESS.match(_SUBSET.sub("", called)) else b""
+            # (such a font's flags and weight tell as little as its name)
+            fonts[key] = (*(font_look(real.decode()) if real else font_look(called, flags.value, weight)),
+                          real or key[0])
         if mode == 1:
             raw.FPDFText_GetStrokeColor(textpage, i, *(ctypes.byref(v) for v in rgba))
         else:
@@ -832,28 +1059,51 @@ def _chars(textpage, geometry):
         # at the same origin, and a line is as wide as when it was set.
         start = px * u[0] + py * u[1]
         c.x0, c.x1 = min(along), max(along)
+        advance = 0.0
         if raw.FPDFText_GetLooseCharBox(textpage, i, ctypes.byref(loose)):
             lbox = geometry.box(loose.left, loose.bottom, loose.right, loose.top)
             span = [qx * u[0] + qy * u[1] for qx in (lbox[0], lbox[2]) for qy in (lbox[1], lbox[3])]
             if max(span) - min(span) > 0.05 and abs(min(span) - start) < 0.5 * size:
                 c.x0, c.x1 = start, max(span)
+                advance = max(span) - min(span)
         if c.x1 - c.x0 < 0.05:  # an empty box (a glyph without outline)
             c.x0, c.x1 = start, start + size * 0.3
         elif abs(start - c.x0) < 0.5 * size:
             c.x0 = min(start, c.x1 - 0.05)
         c.base = px * n[0] + py * n[1]
-        c.family, c.bold, c.italic = fonts[key]
-        c.color = tuple(min(255, v.value) for v in rgba[:3])
+        c.family, c.bold, c.italic, c.font = fonts[key]  # font: its own name
+        if (matrix.a * matrix.c + matrix.b * matrix.d) > 0.12 * scale * scale:
+            c.italic = True  # upright letters set at a slant
+        if mode == 2 and not c.bold and not "\ue000" <= ch <= "\uf8ff" \
+                and raw.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(width)) and width.value > 0.015 * size:
+            raw.FPDFText_GetStrokeColor(textpage, i, *(ctypes.byref(v) for v in stroke))
+            c.bold = all(abs(a.value - b.value) < 24 for a, b in zip(stroke[:3], rgba[:3]))  # outlined to look it
+        c.advance = advance or c.x1 - c.x0
+        if chars and not space and abs(chars[-1].x0 - c.x0) < 0.01 and chars[-1].font == c.font:
+            chars[-1].advance = c.advance  # letters of one glyph ("ffi")
+        else:
+            # The width its font gives it: the box holds what leans out too.
+            font = raw.FPDFTextObj_GetFont(obj)
+            at = (ctypes.addressof(font.contents), ch) if font and not right_to_left(ch) else None
+            if at and at not in widths:
+                raw.FPDFFont_GetGlyphWidth(font, ord(ch[0]), 1.0, ctypes.byref(width))
+                widths[at] = width.value if len(ch) == 1 else 0.0
+            own = widths[at] * size_set * math.hypot(matrix.a, matrix.b) if at else 0.0
+            if 0.05 < own < c.advance:
+                c.advance = own
+        alpha = min(255, rgba[3].value) / 255  # pale (a watermark): its colour on white paper
+        c.color = tuple(round(255 - (255 - min(255, v.value)) * (alpha or 1)) for v in rgba[:3])
         c.hidden = mode in (3, 7) or rgba[3].value == 0
         c.link, c.space, c.raised = None, space, 0  # raised: 1 a raised mark, -1 a lowered one
         space = False
         chars.append(c)
-    return chars
+    return as_set(chars)
 
 
 SEEN_DPI = 72  # the page drawn to tell which text shows
 
 
+BREAK = 2  # a Char's space where pdfium only started a new line
 LIGATURE = 3  # letters one glyph can stand for ("ffl"): neighbours that close are never a copy
 
 
@@ -875,7 +1125,13 @@ def _dedupe(chars):
                 for k in grid.get((key, gx + dx, gy + dy), ()):
                     o = kept[k]
                     if index - order[k] <= LIGATURE:
-                        continue  # one glyph read as several letters at one place ("ff" → f, f)
+                        # One glyph read as several letters at one place ("ff" → f, f), or letters
+                        # that follow each other (the i before and in "ifi").
+                        if abs(o.x0 - c.x0) < 0.05 and abs(o.x1 - c.x1) < 0.05:
+                            if c.text == "\u0644" or not right_to_left(c.text):
+                                continue
+                        elif abs(o.x0 - c.x0) > 0.6 * min(o.x1 - o.x0, c.x1 - c.x0):
+                            continue
                     if (abs(o.x0 - c.x0) <= tol_x and abs(o.base - c.base) <= tol_y
                             and abs(o.size - c.size) <= 0.1 * c.size):
                         twin = k
@@ -885,6 +1141,10 @@ def _dedupe(chars):
             kept.append(c)
             order.append(index)
             continue
+        o = kept[twin]
+        if not (o.hidden or c.hidden) and (o.font, o.color) == (c.font, c.color) and o.size == c.size \
+                and 0.008 * c.size < abs(o.x0 - c.x0) + abs(o.base - c.base) < 0.12 * c.size:
+            o.bold = True  # drawn again a little beside itself, to look it
         if kept[twin].hidden and not c.hidden:
             kept[twin], c = c, kept[twin]
             c.space, kept[twin].space = kept[twin].space, c.space
@@ -944,8 +1204,9 @@ def _shown(chars, full, bare, scale):
         if x1 - x0 < 0.2 or y1 - y0 < 0.2:
             out.append(True)  # a glyph without an outline: nothing to tell by
             continue
-        box = (max(0, int(x0 * scale)), max(0, int(y0 * scale)),
-               min(w, math.ceil(x1 * scale)), min(h, math.ceil(y1 * scale)))
+        thin = (y1 - y0) * scale < 2  # a dash, drawn on the next row of pixels as easily
+        box = (max(0, int(x0 * scale)), max(0, int(y0 * scale) - thin),
+               min(w, math.ceil(x1 * scale)), min(h, math.ceil(y1 * scale) + thin))
         out.append(box[2] > box[0] and box[3] > box[1] and diff.crop(box).getextrema()[1] >= 24)
     return out
 

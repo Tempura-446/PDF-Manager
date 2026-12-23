@@ -37,7 +37,7 @@ import time
 from pypdf.generic import (ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject, NullObject,
                            FloatObject, NameObject, NumberObject, TextStringObject)
 
-from pdfmanager import core
+from pdfmanager import core, viewports
 
 KINDS = ("note", "underline", "strikeout", "rect", "ellipse", "cloud", "line", "arrow", "measure", "link",
          "stamp", "polycloud", "polyline", "callout", "dimension")
@@ -754,9 +754,11 @@ def _measure_dict(scale):
     x = [fmt(unit, per_point, 1000 if metric else 1)]
     length = [fmt("m", 1, 1000)] if metric else [fmt("ft", 1, 1), fmt("in", 12, 16)]
     area = [fmt("m²" if metric else "sq ft", 1, 100)]
+    tall = viewports.stretch(scale.get("tall"))
     return DictionaryObject({
         NameObject("/Type"): NameObject("/Measure"), NameObject("/Subtype"): NameObject("/RL"),
         NameObject("/R"): TextStringObject(str(scale.get("label") or "")[:80]),
+        **({NameObject("/Y"): ArrayObject([fmt(unit, per_point * tall, 1000 if metric else 1)]), NameObject("/CYX"): FloatObject(1)} if tall else {}),
         NameObject("/X"): ArrayObject(x), NameObject("/D"): ArrayObject(length), NameObject("/A"): ArrayObject(area),
         NameObject("/O"): ArrayObject([FloatObject(0), FloatObject(0)])})
 
@@ -845,7 +847,7 @@ def _measure(writer, page_ref, change, author):
         content = f"{_rgb(color)} {f(width)} w 1 J 1 j {path([a, vertex, b])} S 0.8 w {path(arc)} S {text}"
         return [build("/PolyLine", content, [bounds(pts), box], {NameObject("/Vertices"): vertices([a, vertex, b])})]
     if shape == "area":
-        cx, cy = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+        cx, cy = _point(change["at"]) if change.get("at") else (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
         text, box = _label(cx, cy, lines + ([extra] if extra else []), color)
         rings = " ".join(path(ring, close=True) for ring in [pts] + holes)
         dashed = " ".join(path(h, close=True) for h in holes)
@@ -933,7 +935,7 @@ def _scale_of(measure):
         return None
     metric = unit == "m"
     return {"ratio": per * 72 / 0.0254 if metric else per * 72 * 12, "units": "m" if metric else "ft",
-            "label": str(measure.get("/R", ""))}
+            "label": str(measure.get("/R", "")), **viewports.taller(measure)}
 
 
 def describe(annot):

@@ -6,6 +6,7 @@ fields, text edits, Windows set-up and updates."""
 import io
 import json
 import re
+import subprocess
 import sys
 import threading
 import zipfile
@@ -1305,6 +1306,71 @@ def test_hand_off_to_a_running_browser_waits_for_the_pages():
     assert 1.4 <= time.monotonic() - t < 3  # pings until 1.2 s, then 0.3 s quiet
 
 
+class _Exited:
+    def poll(self):
+        return 0
+
+
+def test_a_window_closed_at_once_ends_the_app_without_its_goodbye():
+    """The window is closed in the first seconds and its goodbye is lost: no
+    browser has the app's window any more, so there's nothing to wait for."""
+    handler = type("H", (), {"last_seen": time.monotonic(), "closed_at": None})
+    looks = []
+    t = time.monotonic()
+    gui.wait_until_closed(handler, _Exited(), poll=0.05, silent=0.3, browsers=lambda: looks.append(1) or [])
+    assert 0.3 <= time.monotonic() - t < 2 and looks == [1]
+
+
+def test_a_browser_that_still_has_the_window_keeps_the_app():
+    """The window was handed to another copy of the browser, which is slow to
+    say something: the app goes on, and ends when that browser has gone."""
+    handler = type("H", (), {"last_seen": time.monotonic(), "closed_at": None})
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    looks = []
+
+    def browsers():
+        looks.append(1)
+        return [other.pid] if other.poll() is None else []
+
+    def close():
+        other.kill()
+        other.wait()
+
+    threading.Timer(1.2, close).start()
+    t = time.monotonic()
+    gui.wait_until_closed(handler, _Exited(), poll=0.05, silent=0.2, browsers=browsers)
+    assert 1.2 <= time.monotonic() - t < 4
+    assert len(looks) == 2  # (looking takes seconds on Windows: not at every poll)
+
+
+def test_a_browser_that_cant_be_looked_for_or_a_page_heard_meanwhile():
+    handler = type("H", (), {"last_seen": time.monotonic(), "closed_at": None})
+    looks = []
+    t = time.monotonic()
+    gui.wait_until_closed(handler, _Exited(), poll=0.05, silent=0.1, idle_handed_off=0.8, browsers=lambda: looks.append(1))
+    assert 0.8 <= time.monotonic() - t < 3 and looks == [1]  # as before: until the pages have been quiet for long
+
+    def heard():  # the page says something while the browser is looked for
+        looks.append(1)
+        if len(looks) == 1:
+            handler.last_seen = time.monotonic()
+        return []
+
+    looks.clear()
+    handler.last_seen = time.monotonic()
+    gui.wait_until_closed(handler, _Exited(), poll=0.05, silent=0.2, browsers=heard)
+    assert len(looks) == 2
+
+
+def test_the_window_s_browser_is_found_however_windows_quotes_it():
+    pattern = re.compile(gui._profile_pattern(r"C:\Users\a b\PDF Manager\window"), re.I)
+    for line in (r'"C:\x\msedge.exe" --app=http://x "--user-data-dir=C:\Users\a b\PDF Manager\window" --no-first-run',
+                 r'"C:\x\msedge.exe" --type=gpu --user-data-dir="C:\Users\a b\PDF Manager\window" --x',
+                 r'msedge.exe --user-data-dir=C:\Users\a b\PDF Manager\window'):
+        assert pattern.search(line), line
+    assert not pattern.search(r'msedge.exe "--user-data-dir=C:\Users\a b\PDF Manager\window-9000"')
+
+
 def test_only_the_desktop_window_waits_for_events(app):
     base, token, srv = app
     gui._register_instance(srv, "app-window", browser="/opt/edge", profile="p")
@@ -1592,7 +1658,7 @@ console.log(JSON.stringify(out));
     assert got["count"] == 4 + 1 + 1 + 16 + 1  # the curve becomes 16 pieces
     assert got["rect"] == [216, 216, 648, 216, 648, 216, 648, 504, 648, 504, 216, 504, 216, 504, 216, 216]
     assert got["transformed"] == [100, 100, 200, 200]
-    assert got["form"] == [300, 300, 300, 400]
+    assert got["form"] == [300, 300, 300, 310]              # (as far as the form's own frame, 10 high)
     assert got["end"] == ["end", 648, 504]
     assert got["cross"] == ["cross", 648, 360]
     assert got["mid"] == ["mid", 432, 216]

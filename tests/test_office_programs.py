@@ -145,13 +145,13 @@ def test_best_available_uses_the_built_in_converter_when_word_never_finishes(tmp
     src = text_pdf(tmp_path / "a.pdf")
     notes = []
     out, engine = office.pdf_to_word(src, tmp_path / "a.docx", notes=notes)
-    assert engine == "basic" and out.stat().st_size > 1000
+    assert engine == "page" and out.stat().st_size > 1000
     assert calls == [62], "Word gets a minute and two seconds a page, not five minutes"
     assert "Microsoft Word took too long" in notes[0] and "built-in converter" in notes[0]
     # The next file doesn't wait for Word again, and says why.
     notes = []
     _, engine = office.pdf_to_word(src, tmp_path / "b.docx", notes=notes)
-    assert engine == "basic" and len(calls) == 1 and "didn't finish a conversion earlier" in notes[0]
+    assert engine == "page" and len(calls) == 1 and "didn't finish a conversion earlier" in notes[0]
     # Asked for by name, Word is tried, with the full time, and its failure is the answer.
     with pytest.raises(core.PdfManagerError, match="took too long"):
         office.pdf_to_word(src, tmp_path / "c.docx", engine="word")
@@ -170,9 +170,9 @@ def test_best_available_falls_back_when_word_fails_but_tries_it_again_next_time(
     monkeypatch.setattr(office, "_powershell", fails)
     src = text_pdf(tmp_path / "a.pdf")
     notes = []
-    assert office.pdf_to_word(src, tmp_path / "a.docx", notes=notes)[1] == "basic"
+    assert office.pdf_to_word(src, tmp_path / "a.docx", notes=notes)[1] == "page"
     assert "Microsoft Word failed" in notes[0]
-    assert office.pdf_to_word(src, tmp_path / "b.docx")[1] == "basic" and len(calls) == 2
+    assert office.pdf_to_word(src, tmp_path / "b.docx")[1] == "page" and len(calls) == 2
 
 
 def test_the_app_says_why_the_built_in_converter_was_used(tmp_path, monkeypatch):
