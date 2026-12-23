@@ -43,6 +43,7 @@ _AFM = {"Arial": ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica
 # Letters of symbol fonts, which PDFs give as private codes, as the signs
 # they show, in a font that has them.
 SIGNS = "Segoe UI Symbol"
+SIGN = 0.85           # about how wide its boxes and marks are, in font sizes
 _SIGNS = {
     "Wingdings": {0x6C: "●", 0x6E: "■", 0x6F: "☐", 0x70: "❐", 0x71: "❑", 0x72: "❒", 0x73: "⬧", 0x74: "⧫", 0x75: "◆",
                   0x76: "❖", 0x77: "⬥", 0x78: "⌧", 0x9F: "•", 0xA1: "○", 0xA4: "◉", 0xA6: "❍", 0xA7: "▪", 0xA8: "☐",
@@ -261,6 +262,7 @@ class _Reader:
         self.blanks = {}        # id(line): [_Piece], the lines to write on beside it
         self.squeeze = {}       # id(line): twips to add to each letter to end it where it did
         self.labels = []        # (Line): text with a place of its own
+        self.valued = set()     # ids of lines with a value on their row
         self.item = False       # whether the last paragraph was a list item
 
     # -- lines ------------------------------------------------------------------------
@@ -331,7 +333,8 @@ class _Reader:
             paragraphs.append([])
             for line in para:
                 if paragraphs[-1] and (self._has_leader(paragraphs[-1][-1]) or _BOXES.match(line.text)
-                                       or (listed and not line.text[0].islower())):
+                                       or (listed and not line.text[0].islower())
+                                       or (id(line) in self.valued and id(paragraphs[-1][-1]) in self.valued)):
                     paragraphs.append([])
                 paragraphs[-1].append(line)
         return self._boxed(paragraphs, block.align, block.spacing)
@@ -345,8 +348,26 @@ class _Reader:
 
     # -- from things to nodes -------------------------------------------------------------
 
+    def _valued(self, lines):
+        """ids of the lines with a figure or a mark on their row, to the right:
+        the names of the rows of a table without lines."""
+        short = [ln for ln in lines if len(ln.text) <= 24 and len(ln.text.split()) <= 2
+                 and (len(ln.text) <= 3 or any(c.isdigit() for c in ln.text))]
+        short.sort(key=lambda ln: ln.base)
+        bases, out = [ln.base for ln in short], set()
+        for line in lines:
+            tol = 0.2 * line.size
+            for k in range(bisect.bisect_left(bases, line.base - tol), len(short)):
+                if bases[k] > line.base + tol:
+                    break
+                if short[k].x0 >= line.x1 and short[k].x0 - line.x1 < 30 * line.size:
+                    out.add(id(line))
+                    break
+        return out
+
     def nodes(self, lines, found, x0, x1, depth=0):
         """The nodes, one under the other, of lines and grids between x0 and x1."""
+        self.valued |= self._valued(lines)
         things = [self.thing(b) for b in layout.blocks_of(lines)] if lines else []
         things += [_Thing(g.box, grid=g) for g in found]
         return self.arrange(things, x0, x1, depth)
@@ -720,12 +741,17 @@ class _Reader:
 
     # -- runs --------------------------------------------------------------------------------------
 
-    def look(self, c, main, spacing=0):
+    def look(self, c, main, spacing=0, base=None):
         name, stand_in = self.type.name(c.family)
         size = main if c.raised else c.size
+        if c.family == SIGNS:  # what follows a sign stays where it was
+            spacing += max(-round(0.4 * size * TW), min(round((c.advance - SIGN * size) * TW), 0))
+        shift = 0
+        if base is not None and not c.raised and abs(base - c.base) > 0.08 * main:
+            shift = max(-60, min(60, round(2 * (base - c.base))))
         return Look(name, max(2, round(size * 2)), c.bold, c.italic, layout.hex_color(c.color), id(c) in self.under,
                     c.raised, spacing, self.type.scale(c) if stand_in else 100,
-                    self.links(c.link) if c.link is not None else None)
+                    self.links(c.link) if c.link is not None else None, shift=shift)
 
     def runs(self, node):
         out, tail = [], None
@@ -750,7 +776,7 @@ class _Reader:
                     continue
                 spacing = self._spacing(piece, node)
                 for i, c in enumerate(piece.chars):
-                    look = self.look(c, main, spacing)
+                    look = self.look(c, main, spacing, line.base)
                     if i == 0 and n:
                         close = _close(row[n - 1], piece, node.size)
                         add(" " if close else "\t", (out[-1].look if out else look)._replace(under=False, href=None))
@@ -805,7 +831,7 @@ def _close(before, piece, size):
 
 def _line_of(piece):
     line = layout.Line(piece.chars[0])
-    line.chars, line.x1 = list(piece.chars), piece.x1
+    line.chars, line.x1, line.angle = list(piece.chars), piece.x1, piece.line.angle
     line.size, line.base = piece.line.size, piece.line.base
     return line
 
@@ -858,6 +884,11 @@ def _settle_text(reader, out, node, y, follows):
         line = max(round(0.92 * size), min(line, round((last + DOWN * line - y) / count)
                                            if count > 1 else round((first - y) / UP)))
         before = max(0, first - round(UP * line) - y)
+        late = (y + before + round(UP * line) - first) / TW
+        if late > 2 and count == 1 and not any(p.leader for p in node.rows[0]):
+            # Set beside or over what is before it: a place of its own.
+            reader.labels += [_line_of(p) for p in node.rows[0]]
+            return y
     before = min(before, 31000)
     out.append(Para(reader.runs(node), line, before, _tw(node.left), _tw(node.right), _tw(node.first), node.align,
                     [(_tw(at), kind, leader) for at, kind, leader in node.tabs], node.level, node.item))
@@ -867,29 +898,31 @@ def _settle_text(reader, out, node, y, follows):
 def _grid_table(reader, node, y, x0, fills):
     grid = node.grid
     xs, ys = [_tw(x) for x in grid.xs], [_tw(v) for v in grid.ys]
-    heights = [b - a for a, b in zip(ys, ys[1:])]
     owner = {}
     for cell, content in node.cells:
         for r in range(cell.row, cell.row + cell.rows):
             owner[r, cell.col] = (cell, content)
-    rows = []
-    for r, height in enumerate(heights):
-        cells, c = [], 0
+    rows, start = [], ys[0]
+    for r in range(len(ys) - 1):
+        cells, c, end = [], 0, ys[r + 1]
         while c < len(xs) - 1:
             cell, content = owner[r, c]
-            left, top, right, bottom = grid.cell_box(cell)
+            left, _, right, bottom = grid.cell_box(cell)
             borders = {side: (width, layout.hex_color(color)) for side, (width, color) in cell.borders.items()}
             merge = None if cell.rows == 1 else "restart" if r == cell.row else "continue"
             made = []
             above, below = (cell.borders.get(side, (0,))[0] for side in ("top", "bottom"))
             if r == cell.row:  # what is in it starts under the line above it
-                made, _ = _settle(reader, content, top + above, left, right, bottom - below - 0.3, fills)
+                made, low = _settle(reader, content, start / TW + above, left, right, bottom - below - 0.3, fills)
+                if cell.rows == 1:
+                    end = max(end, low + _tw(below) + (TW if made and isinstance(made[-1], Table) else 0))
             if not made:
-                made = [Para(line=max(TW, min(_tw(12), height - _tw(above + below + 0.5))), left=60)]
+                made = [Para(line=max(TW, min(_tw(12), ys[r + 1] - start - _tw(above + below + 0.5))), left=60)]
             cells.append(Cell(made, cell.cols, merge, borders, fills(grid.cell_box(cell)) if fills else None))
             c += cell.cols
-        rows.append((height, cells))
-    return Table(xs[0] - _tw(x0), [b - a for a, b in zip(xs, xs[1:])], rows), ys[-1] - ys[0]
+        rows.append((max(TW, end - start), cells))
+        start = max(start + TW, end)  # a row that grew takes from the next
+    return Table(xs[0] - _tw(x0), [b - a for a, b in zip(xs, xs[1:])], rows), start - ys[0]
 
 
 def _beside_table(reader, node, y, x0, fills):
@@ -959,7 +992,7 @@ def _placed(doc, index, page, things, used):
 
 def _shape(t):
     if isinstance(t, drawn.Stroke):
-        color, half = layout.hex_color(t.color), t.width / 2
+        color, half = layout.hex_color(t.color), max(t.width, 0.5) / 2
         if t.dashed:
             return Shape(t.x0, t.y0, t.x1, t.y1, None, color, t.width, True)
         # A thin bar: LibreOffice turns some lines without a width on their side.
@@ -1164,6 +1197,7 @@ def read(doc, page, type_, writer, running, numbers, margins):
     left, top, right, _ = margins
     x0, x1 = left, page.width - right
     nodes = reader.nodes(loose, outer, x0, x1) if loose or outer else []
+    top = max(0.0, min([top, *(_low(n) if isinstance(n, _Text) else n.top - 1 for n in nodes[:1])]))
     body, _ = _settle(reader, nodes, top, x0, x1, page.height, _tints(doc, index, page) if found else None, True)
     if page.covered:
         if not body or isinstance(body[-1], Table):
@@ -1172,7 +1206,7 @@ def read(doc, page, type_, writer, running, numbers, margins):
     frames = [para for group in _near(reader._rows_of(heads)) for para in _frame(reader, group)]
     placed = _placed(doc, index, page, things, reader.used)
     placed += [_label(reader, ln) for ln in turned + reader.labels]
-    return Sheet(page.width, page.height, body, frames, placed)
+    return Sheet(page.width, page.height, body, frames, placed), top
 
 
 # -- the file ------------------------------------------------------------------------------------------
@@ -1222,12 +1256,21 @@ def convert(path, output, password=None, pages=None):
         heads = _heads(read_, running | kept)
         left, top, right = _margins(read_, heads)
         numbers = {page.number: n + 1 for n, page in enumerate(read_)}
-        sheets, title = [], doc.title
+        sheets, tops, title = [], [], doc.title
         for n, page in enumerate(read_):
             progress.report(len(read_) + n, 2 * len(read_), "page")
             writer = webpage._Writer(body, bold, numbers, page, kept)
-            sheets.append(read(doc, page, type_, writer, heads, numbers, (left, top, right, 0)))
-        lang = doc.lang
+            sheet, start = read(doc, page, type_, writer, heads, numbers, (left, top, right, 0))
+            sheets.append(sheet)
+            tops.append(start)
+        lang, top = doc.lang, min(tops, default=top)
+    for sheet, start in zip(sheets, tops):  # one margin for all: the rest is an empty line
+        room = _tw(start) - _tw(top)
+        if room and sheet.body:
+            if isinstance(sheet.body[0], Para) and not sheet.body[0].runs:
+                sheet.body[0].line += room
+            else:
+                sheet.body.insert(0, Para(line=max(TW, room)))
     return docxwrite.write(sheets, output, plain, title or Path(path).stem, lang,
                            (_tw(left), _tw(top), _tw(right), 0))
 

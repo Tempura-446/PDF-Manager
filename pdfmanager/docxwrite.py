@@ -22,7 +22,8 @@ _BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 class Look(NamedTuple):
     """How a run looks. ``size`` in half points, ``spacing`` twips added to
     each letter, ``scale`` its width in percent, ``href`` a web address or
-    "#page-N"; ``vanish``: Word's hidden text."""
+    "#page-N"; ``vanish``: Word's hidden text;
+    ``shift``: half points above (or below) the line."""
     family: str = "Arial"
     size: int = 20
     bold: bool = False
@@ -34,6 +35,7 @@ class Look(NamedTuple):
     scale: int = 100
     href: str = None
     vanish: bool = False
+    shift: int = 0
 
 
 class Run(NamedTuple):
@@ -196,6 +198,8 @@ class _Writer:
             out.append(f'<w:spacing w:val="{look.spacing}"/>')
         if look.scale != 100:
             out.append(f'<w:w w:val="{look.scale}"/>')
+        if look.shift:
+            out.append(f'<w:position w:val="{look.shift}"/>')
         if look.size != plain.size:
             out.append(f'<w:sz w:val="{look.size}"/><w:szCs w:val="{look.size}"/>')
         if look.under:

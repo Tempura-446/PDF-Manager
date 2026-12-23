@@ -134,11 +134,16 @@ def _cells(xs, ys, level, upright):
         return group, is_open
 
     def add(r, c, nr, nc):
-        first = lambda edges: next((e for e in edges if e is not None), None)  # noqa: E731
-        whole = lambda edges: first(edges) if all(e is not None for e in edges) else None  # noqa: E731
-        cells.append(Cell(r, c, nr, nc, {side: line for side, line in (
-            ("top", whole(flat[r][c:c + nc])), ("bottom", whole(flat[r + nr][c:c + nc])),
-            ("left", whole(tall[c][r:r + nr])), ("right", whole(tall[c + nc][r:r + nr]))) if line}))
+        def side(edges, ats):
+            """The line along a side when most of its length is drawn."""
+            sizes = [b - a for a, b in zip(ats, ats[1:])]
+            there = [(size, e) for size, e in zip(sizes, edges) if e is not None]
+            return max(there)[1] if there and sum(t[0] for t in there) >= 0.7 * sum(sizes) else None
+
+        wide, high = xs[c:c + nc + 1], ys[r:r + nr + 1]
+        cells.append(Cell(r, c, nr, nc, {name: line for name, line in (
+            ("top", side(flat[r][c:c + nc], wide)), ("bottom", side(flat[r + nr][c:c + nc], wide)),
+            ("left", side(tall[c][r:r + nr], high)), ("right", side(tall[c + nc][r:r + nr], high))) if line}))
 
     for r in range(rows):
         for c in range(cols):
@@ -191,6 +196,9 @@ def find(things, texts=()):
                 and not (_on(xs, t.x0) and _on(xs, t.x1))]
         if len(bars) >= 3 and len(bars) > len(inside):
             continue  # a chart: bars and curves over its grid lines
+        narrow = min(b - a for ats in (xs, ys) for a, b in zip(ats, ats[1:]))
+        if len(cells) > 12 and narrow < 6 and len(inside) < 0.12 * len(cells):
+            continue  # part of a drawing: lines across each other with hardly a word between
         grids.append(grid)
         used |= {ln[5] for ln in flat + tall}
         # The tint of its cells is read off the page itself.
