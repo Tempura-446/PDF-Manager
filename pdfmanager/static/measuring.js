@@ -1481,6 +1481,10 @@ export const Measuring = (Base) => class extends Base {
       + (many ? `  ·  Tab: next (${aim.index + 1} of ${aim.cands.length})` : "");
     if (doubt) hint.setAttribute("class", "rd-measure-label rd-snap-hint doubt");
     layer.append(hint);
+    // Not under the list, or off the window's edge: then it's on the point's other side.
+    const panel = this.measPanel.hidden ? null : this.measPanel.getBoundingClientRect(), room = this.container.getBoundingClientRect(), box = hint.getBoundingClientRect();
+    const covered = panel && box.right > panel.left && box.left < panel.right && box.bottom > panel.top && box.top < panel.bottom;
+    if ((covered || box.right > room.right) && box.left - box.width - 24 > room.left) { hint.setAttribute("x", x - 12); hint.setAttribute("style", "text-anchor: end"); }
     if (this.measureMode && (many || this.alwaysLoupe) && geometry && aim.raw) this.#drawLoupe(layer, make, geometry, vp, aim);
   }
 
@@ -1618,6 +1622,7 @@ export const Measuring = (Base) => class extends Base {
         "Click two points with Distance, along a run of walls with Path, the corners of a room with Area (or two corners with Rectangle), "
         + "a centre and rim with Circle, openings inside an area with Cut-out, each fixture with Count, or three points with Angle. Drag a measurement to move it, or a point of it "
         + "to change it; Shift+click or double-click an edge to insert a vertex; arrow keys nudge. Ctrl+Z undoes."),
+        el("p", { class: "rd-mempty" }, "Points land exactly on the drawing's lines. Where two are too close together to tell which one you meant, the length says how far off it may be (±): press Tab for the next point, or zoom in."),
         // (Dimensions and measurements already in the document can still be totalled up.)
         el("p", { class: "rd-mempty" }, "A quantity schedule of the dimensions and measurements already in the document:"),
         el("div", { class: "rd-mfoot" }, ...[["CSV", "csv"], ["Excel", "xlsx"]].map(([label, format]) => {

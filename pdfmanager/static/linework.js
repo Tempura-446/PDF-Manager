@@ -154,8 +154,10 @@ function isInside(shape, x, y) {
 function isOnEdge(shape, x, y) {
   const e = shape.edges;
   for (const k of shape.bands[shape.band(y)]) {
-    const [nx, ny] = nearestOnSegment(e[k * 4], e[k * 4 + 1], e[k * 4 + 2], e[k * 4 + 3], x, y);
-    if (Math.hypot(nx - x, ny - y) < EDGE) return true;
+    const ax = e[k * 4], ay = e[k * 4 + 1], bx = e[k * 4 + 2], by = e[k * 4 + 3];
+    if ((ax < x - EDGE && bx < x - EDGE) || (ax > x + EDGE && bx > x + EDGE) || (ay < y - EDGE && by < y - EDGE) || (ay > y + EDGE && by > y + EDGE)) continue;
+    const [nx, ny] = nearestOnSegment(ax, ay, bx, by, x, y);
+    if ((nx - x) ** 2 + (ny - y) ** 2 < EDGE * EDGE) return true;
   }
   return false;
 }
@@ -173,7 +175,9 @@ export function hides(region, x, y) {
 function partsWithin(region, x1, y1, x2, y2, strict, work) {
   const b = region.box, least = strict ? EDGE : -EDGE;
   let from = 0, to = 1;
-  for (const [d1, d2] of [[x1 - b[0], x2 - b[0]], [b[2] - x1, b[2] - x2], [y1 - b[1], y2 - b[1]], [b[3] - y1, b[3] - y2]]) {
+  for (let side = 0; side < 4; side++) {
+    const d1 = side === 0 ? x1 - b[0] : side === 1 ? b[2] - x1 : side === 2 ? y1 - b[1] : b[3] - y1;
+    const d2 = side === 0 ? x2 - b[0] : side === 1 ? b[2] - x2 : side === 2 ? y2 - b[1] : b[3] - y2;
     if (d1 >= least && d2 >= least) continue;
     if (d1 <= Math.max(0, least) && d2 <= Math.max(0, least)) return [];
     if (d1 >= 0 && d2 >= 0) continue;
@@ -202,8 +206,7 @@ function partsWithin(region, x1, y1, x2, y2, strict, work) {
         if (at[k] - at[k - 1] < 1e-9) continue;
         const t = (at[k] + at[k - 1]) / 2, x = x1 + t * dx, y = y1 + t * dy;
         work.left -= shape.bands[shape.band(y)].length;
-        const edge = isOnEdge(shape, x, y);
-        if (strict ? !edge && isInside(shape, x, y) : edge || isInside(shape, x, y)) {
+        if (strict ? isInside(shape, x, y) && !isOnEdge(shape, x, y) : isInside(shape, x, y) || isOnEdge(shape, x, y)) {
           if (next.length && at[k - 1] - next.at(-1)[1] < 1e-9) next.at(-1)[1] = at[k]; else next.push([at[k - 1], at[k]]);
         }
       }
