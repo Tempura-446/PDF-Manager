@@ -106,12 +106,46 @@ class Label(NamedTuple):
 
 class Sheet:
     """A page: its size in points, ``body`` (Paras and Tables, one under the
-    other from ``MARGINS``), ``frames`` (Paras with a place of their own) and
-    ``placed`` (Shapes, Pictures and Labels, the lowest first)."""
+    other from the margins), ``frames`` (Paras with a place of their own),
+    ``placed`` (Shapes, Pictures and Labels, the lowest first) and ``margins``
+    ((left, top, right, bottom) in twips)."""
 
-    def __init__(self, width, height, body=(), frames=(), placed=()):
+    def __init__(self, width, height, body=(), frames=(), placed=(), margins=(0, 0, 0, 0)):
         self.width, self.height = width, height
         self.body, self.frames, self.placed = list(body), list(frames), list(placed)
+        self.margins = margins
+
+
+def fit(sheet):
+    """Make a page that is larger than Word takes as large as it takes."""
+    by = WIDEST / max(sheet.width, sheet.height, WIDEST)
+    if by == 1:
+        return sheet
+    twips = lambda n: round(n * by)  # noqa: E731
+
+    def content(items):
+        for item in items:
+            if isinstance(item, Table):
+                item.left, item.widths = twips(item.left), [twips(w) for w in item.widths]
+                item.rows = [(twips(height), cells) for height, cells in item.rows]
+                for cell in (c for _, cells in item.rows for c in cells):
+                    cell.borders = {side: (width * by, color) for side, (width, color) in cell.borders.items()}
+                    content(cell.content)
+                continue
+            item.line, item.before = max(20, twips(item.line)), twips(item.before)
+            item.left, item.right, item.first = twips(item.left), twips(item.right), twips(item.first)
+            item.tabs = [(twips(at), kind, leader) for at, kind, leader in item.tabs]
+            item.frame = item.frame and tuple(twips(n) for n in item.frame)
+            item.runs = [Run(text, look._replace(size=max(2, twips(look.size)), spacing=twips(look.spacing),
+                                                 shift=twips(look.shift))) for text, look in item.runs]
+
+    content(sheet.body + sheet.frames + [item.para for item in sheet.placed if isinstance(item, Label)])
+    sheet.placed = [item._replace(x0=item.x0 * by, y0=item.y0 * by, x1=item.x1 * by, y1=item.y1 * by,
+                                  **({"width": item.width * by} if isinstance(item, Shape) else {}))
+                    for item in sheet.placed]
+    sheet.width, sheet.height = sheet.width * by, sheet.height * by
+    sheet.margins = tuple(twips(n) for n in sheet.margins)
+    return sheet
 
 
 _NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
@@ -376,38 +410,38 @@ class _Writer:
                        else self._shape(t) for t in things)
 
 
-def _section(width, height, margins, last):
-    left, top, right, bottom = (round(m) for m in margins)
-    w, h = round(width * 20), round(height * 20)
+def _section(sheet, last):
+    left, top, right, bottom = sheet.margins
+    w, h = round(sheet.width * 20), round(sheet.height * 20)
     turned = ' w:orient="landscape"' if w > h else ""
     kind = "" if last else '<w:type w:val="nextPage"/>'
     return (f'<w:sectPr>{kind}<w:pgSz w:w="{w}" w:h="{h}"{turned}/><w:pgMar w:top="{top}" w:right="{right}" '
             f'w:bottom="{bottom}" w:left="{left}" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>')
 
 
-def write(sheets, output, plain=None, title="", lang="", margins=(0, 0, 0, 0)):
+def write(sheets, output, plain=None, title="", lang=""):
     """Write ``sheets`` (an iterable of Sheet) to ``output``. ``plain``: the
-    look of most of the text; ``margins``: (left, top, right, bottom) of
-    every page, in twips. Returns the path."""
+    look of most of the text. Returns the path."""
     writer = _Writer(plain or Look())
-    pages = []  # [(size, xml of the page but for its bookmark and break)]
+    pages = []  # [((size, margins), xml of the page but for its bookmark and break)]
     for sheet in sheets:
         body = list(sheet.body)
         if not body or isinstance(body[0], Table):  # what the page's shapes hang on
             body.insert(0, Para(line=20))
         head = "".join(writer.para(f) for f in sheet.frames)
         placed = writer.placed(sheet.placed)
-        pages.append(((round(sheet.width * 20), round(sheet.height * 20)), sheet, head, body, placed))
+        kind = (round(sheet.width * 20), round(sheet.height * 20), sheet.margins)
+        pages.append((kind, sheet, head, body, placed))
     out = []
-    for n, (size, sheet, head, body, placed) in enumerate(pages):
-        fresh = n > 0 and pages[n - 1][0] == size  # else a section break has started the page
-        ends = n + 1 < len(pages) and pages[n + 1][0] != size
+    for n, (kind, sheet, head, body, placed) in enumerate(pages):
+        fresh = n > 0 and pages[n - 1][0] == kind  # else a section break has started the page
+        ends = n + 1 < len(pages) and pages[n + 1][0] != kind
         out.append(head)
         mark = (f'<w:bookmarkStart w:id="{n + 1}" w:name="page_{n + 1}"/><w:bookmarkEnd w:id="{n + 1}"/>'
                 if n + 1 in writer.targets else "")
         out.append(writer.para(body[0], "<w:pageBreakBefore/>" if fresh else "", mark + placed))
         if ends:
-            tail = _section(sheet.width, sheet.height, margins, False)
+            tail = _section(sheet, False)
             out.append(writer.content(body[1:]))
             out.append(f'<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>{tail}'
                        "</w:pPr></w:p>")
@@ -415,7 +449,7 @@ def write(sheets, output, plain=None, title="", lang="", margins=(0, 0, 0, 0)):
             out.append(writer.content(body[1:], closed=n + 1 == len(pages) or isinstance(body[-1], Table)))
     last = pages[-1][1] if pages else Sheet(595, 842)
     document = (_HEAD + f'<w:document {_NS}><w:body>{"".join(out)}'
-                f"{_section(last.width, last.height, margins, True)}</w:body></w:document>")
+                f"{_section(last, True)}</w:body></w:document>")
     rels = (_HEAD + f'<Relationships xmlns="{_PACKAGE}/relationships"><Relationship Id="rIdStyles" '
             f'Type="{_REL}/styles" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{_REL}/settings" '
             f'Target="settings.xml"/>{"".join(writer.rels)}</Relationships>')

@@ -263,6 +263,7 @@ class _Reader:
         self.squeeze = {}       # id(line): twips to add to each letter to end it where it did
         self.labels = []        # (Line): text with a place of its own
         self.valued = set()     # ids of lines with a value on their row
+        self.rights = []        # where figures of different widths end
         self.item = False       # whether the last paragraph was a list item
 
     # -- lines ------------------------------------------------------------------------
@@ -325,6 +326,13 @@ class _Reader:
                 out.append(_Piece(chars[at].x0, max(c.x1 for c in chars[at:]), chars[at:], line=line))
         out += self.blanks.get(id(line), [])
         return sorted(out, key=lambda p: p.x0)
+
+    def figures(self, lines):
+        """Find where figures end at one place, one under the other."""
+        found = sorted((p.x1, p.x0) for ln in lines for p in self.pieces(ln) if _figure(p))
+        for (a, left), (b, right) in zip(found, found[1:]):
+            if b - a <= 0.5 and abs(left - right) > 1.5:
+                self.rights += [a, b]
 
     def _has_leader(self, line):
         return id(line) in self.blanks or bool(_LEADER.search(line.text))
@@ -601,7 +609,8 @@ class _Reader:
                     tabs.append((piece.x0 - x0, "left", None))
                 tabs.append((piece.x1 - x0, "left", piece.leader))
             elif not _close(before, piece, size):
-                tabs.append((piece.x0 - x0, "left", None))
+                right = _figure(piece) and any(abs(piece.x1 - at) < 0.1 for at in self.rights)
+                tabs.append((piece.x1 - x0, "right", None) if right else (piece.x0 - x0, "left", None))
         if first.leader:
             tabs.insert(0, (first.x1 - x0, "left", first.leader))
         # Room to spare: a line that turns out wider mustn't wrap.
@@ -838,6 +847,11 @@ class _Reader:
 def _close(before, piece, size):
     """Whether only a space goes between two pieces, not a tab."""
     return piece.x0 - before.x1 < (0.6 if before.leader else 0.45) * size
+
+
+def _figure(piece):
+    text = "".join(c.text for c in piece.chars)
+    return any(c.isdigit() for c in text) and not any(c.isalpha() for c in text)
 
 
 def _line_of(piece):
@@ -1223,6 +1237,7 @@ def read(doc, page, type_, writer, running, numbers, margins):
     heads = _apart([ln for ln in lines if id(ln) in running], lines, found)
     lines = [ln for ln in lines if ln not in heads]
     reader.rules(lines + heads)
+    reader.figures(lines + heads)
     outer, loose = _into_cells(found, lines)
     if any(_with_labels(grid, loose, [g for g in outer if g is not grid]) for grid in outer):
         outer, loose = _into_cells(found, lines)
@@ -1246,9 +1261,13 @@ def read(doc, page, type_, writer, running, numbers, margins):
 
 # -- the file ------------------------------------------------------------------------------------------
 
+def _size(page):
+    return round(page.width), round(page.height)
+
+
 def _margins(pages, running):
-    """(left, top, right) for every page, in points: where most of the text
-    starts and ends."""
+    """(left, top, right) for ``pages`` (of one size), in points: where most
+    of the text starts and ends."""
     lefts, rights, tops = [], [], []
     for page in pages:
         lines = [ln for ln in page.lines if ln.angle == 0 and id(ln) not in running]
@@ -1258,7 +1277,7 @@ def _margins(pages, running):
             tops.append(min(ln.base - ln.size for ln in lines))
     if not lefts:
         return 36.0, 36.0, 36.0
-    side = lambda values: max(0.0, min(statistics.median(values), 144.0))  # noqa: E731
+    side = lambda values: max(0.0, min(statistics.median(values), 144.0, pages[0].width / 4))  # noqa: E731
     return side(lefts), max(0.0, min(min(tops) - 4, 144.0)), side(rights)
 
 
@@ -1289,25 +1308,33 @@ def convert(path, output, password=None, pages=None):
         plain = Look(*max(looks, key=looks.get)) if looks else Look()
         bold = _mostly_bold(read_)
         heads = _heads(read_, running | kept)
-        left, top, right = _margins(read_, heads)
+        margins = {}
+        for page in read_:
+            margins.setdefault(_size(page), []).append(page)
+        margins = {size: _margins(group, heads) for size, group in margins.items()}
         numbers = {page.number: n + 1 for n, page in enumerate(read_)}
         sheets, tops, title = [], [], doc.title
         for n, page in enumerate(read_):
             progress.report(len(read_) + n, 2 * len(read_), "page")
             writer = webpage._Writer(body, bold, numbers, page, kept)
-            sheet, start = read(doc, page, type_, writer, heads, numbers, (left, top, right, 0))
+            sheet, start = read(doc, page, type_, writer, heads, numbers, (*margins[_size(page)], 0))
             sheets.append(sheet)
             tops.append(start)
-        lang, top = doc.lang, min(tops, default=top)
-    for sheet, start in zip(sheets, tops):  # one margin for all: the rest is an empty line
+        lang, highest = doc.lang, {}
+    for page, start in zip(read_, tops):
+        highest[_size(page)] = min(start, highest.get(_size(page), start))
+    for page, sheet, start in zip(read_, sheets, tops):
+        # Pages of a size share a margin: the rest is an empty line.
+        (left, _, right), top = margins[_size(page)], highest[_size(page)]
+        sheet.margins = (_tw(left), _tw(top), _tw(right), 0)
         room = _tw(start) - _tw(top)
         if room and sheet.body:
             if len(sheet.body) < 2 or not isinstance(sheet.body[1], Para):
                 sheet.body.insert(1, Para(line=TW))
                 room = max(0, room - TW)
             sheet.body[1].before += room
-    return docxwrite.write(sheets, output, plain, title or Path(path).stem, lang,
-                           (_tw(left), _tw(top), _tw(right), 0))
+        docxwrite.fit(sheet)
+    return docxwrite.write(sheets, output, plain, title or Path(path).stem, lang)
 
 
 def _heads(pages, running):
