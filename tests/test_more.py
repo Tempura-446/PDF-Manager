@@ -1592,7 +1592,7 @@ console.log(JSON.stringify(out));
     assert got["count"] == 4 + 1 + 1 + 16 + 1  # the curve becomes 16 pieces
     assert got["rect"] == [216, 216, 648, 216, 648, 216, 648, 504, 648, 504, 216, 504, 216, 504, 216, 216]
     assert got["transformed"] == [100, 100, 200, 200]
-    assert got["form"] == [300, 300, 300, 400]
+    assert got["form"] == [300, 300, 300, 310]              # (as far as the form's own frame, 10 high)
     assert got["end"] == ["end", 648, 504]
     assert got["cross"] == ["cross", 648, 360]
     assert got["mid"] == ["mid", 432, 216]
