@@ -1231,7 +1231,10 @@ def _chars(textpage, geometry):
             c.bold = True  # outlined to look it
         c.advance = advance or right - left
         if chars and not space and abs(chars[-1].x0 - left) < 0.01 and chars[-1].font == c.font:
-            chars[-1].advance = c.advance  # letters of one glyph ("ffi")
+            for one in reversed(chars):  # letters of one glyph ("ffi"): each is as wide as the glyph
+                if abs(one.x0 - left) >= 0.01 or one.font != c.font:
+                    break
+                one.x1, one.advance = c.x1, c.advance
         elif kind.held:
             # The width its font gives it: the box holds what leans out too.
             own = widths.get((kind.at, ch))
@@ -1602,7 +1605,8 @@ def saved(image, kind, **options):
 def encode(image, quality=85):
     """(bytes, "png" or "jpeg"): whichever is smaller."""
     jpeg = saved(image.convert("RGB"), "JPEG", quality=quality, optimize=True)
-    if len(saved(image, "PNG", compress_level=1)) > 4 * len(jpeg):
+    quick = len(saved(image, "PNG", compress_level=1))
+    if quick > 4 * len(jpeg) and quick > 0.25 * image.width * image.height * len(image.getbands()):
         return jpeg, "jpeg"  # a photo: no need to pack it as well as can be
     png = saved(image, "PNG", optimize=True)
     return (jpeg, "jpeg") if len(jpeg) < len(png) else (png, "png")

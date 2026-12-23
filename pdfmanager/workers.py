@@ -47,7 +47,8 @@ import zlib
 from collections import deque
 from multiprocessing.connection import wait
 
-from pdfmanager import core, progress
+from pdfmanager import progress
+from pdfmanager.errors import PdfManagerError
 
 MOST = 8          # more workers than this only wait for the disk and memory
 EACH_MB = 450     # memory a worker may need
@@ -123,7 +124,7 @@ def over(count, keeper, args, job):
                 if not lost.started:
                     break
         else:
-            raise core.PdfManagerError("this file couldn't be finished: one of its pages stops the program that reads "
+            raise PdfManagerError("this file couldn't be finished: one of its pages stops the program that reads "
                                        "it (Repair may help, or there isn't enough memory)")
     with _Here(keeper, args) as crew:
         return job(crew)
@@ -364,8 +365,8 @@ def _portable(exc):
             return exc
     except Exception as _exc:
         _log.debug("workers._portable: %s", _exc)
-    if isinstance(exc, core.PdfManagerError):
-        return core.PdfManagerError(str(exc))
+    if isinstance(exc, PdfManagerError):
+        return PdfManagerError(str(exc))
     return RuntimeError(f"{type(exc).__name__}: {exc}")
 
 

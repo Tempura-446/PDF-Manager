@@ -591,3 +591,20 @@ def test_what_a_form_may_carry_stays_on_it(tmp_path):
     with pikepdf.open(out) as pdf:
         form = pdf.pages[0].Resources.XObject.Im
         assert form.Subtype == "/Form" and str(form.OC.Name) == "Scan" and int(form.StructParent) == 7
+
+
+def test_gaps_are_filled_from_the_edge_inward():
+    """The same as going over the whole picture once for each ring."""
+    dice = np.random.default_rng(5)
+    for shape, share in (((9, 14), 0.1), ((1, 7), 0.3), ((12, 12), 0.02), ((6, 5), 1.0)):
+        have = dice.random(shape) < share
+        have[0, 0] = True
+        values = np.where(have[..., None], dice.integers(0, 256, (*shape, 3)), 0).astype(np.float32)
+        want, known = values.copy(), have.copy()
+        while not known.all():
+            before, was = want.copy(), known.copy()
+            for y, x in zip(*np.nonzero(~was)):
+                part = np.s_[max(0, y - 1):y + 2, max(0, x - 1):x + 2]
+                if was[part].any():
+                    want[y, x], known[y, x] = before[part][was[part]].mean(axis=0), True
+        assert np.allclose(scanlayers._filled(values, have), want, atol=0.01)

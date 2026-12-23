@@ -1403,7 +1403,8 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     val view = webView ?: return@runOnUiThread
-                    if (PairedComputersStore.isSameOrigin(view.url, expectedOrigin)) {
+                    val currentUrl = view.url
+                    if (PairedComputersStore.isSameOrigin(currentUrl, expectedOrigin)) {
                         view.evaluateJavascript(js, null)
                     }
                 }
