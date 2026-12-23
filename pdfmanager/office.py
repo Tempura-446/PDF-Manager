@@ -393,7 +393,7 @@ def basic_docx(path, output, password=None):
     """The built-in PDF → Word conversion (see the module docstring)."""
     from pdfmanager import webpage
 
-    title, pages = webpage.flow(path, password)
+    title, pages = webpage.flow(path, password, pictures="jpeg")
     return _write_docx(pages, output, title=title)
 
 
@@ -566,17 +566,14 @@ def _write_docx(pages, output, title=""):
                 if item["rows"]:
                     body.append(_table_xml(item["rows"], int(max_width_pt * 20), item.get("bold")))
             else:
-                image = item["image"].convert("RGB")
                 picture += 1
-                buf = io.BytesIO()
-                image.save(buf, "JPEG", quality=88)
                 name = f"image{picture}.jpeg"
-                media.append((name, buf.getvalue()))
+                media.append((name, item["data"]))
                 rid = f"rIdImg{picture}"
                 rels.append(f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/'
                             f'officeDocument/2006/relationships/image" Target="media/{name}"/>')
                 width = min(item["width"], max_width_pt)
-                height = width * image.height / max(image.width, 1)
+                height = width * item["size"][1] / max(item["size"][0], 1)
                 body.append(_image_xml(rid, picture, int(width * emu_per_pt), int(height * emu_per_pt)))
     document = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'

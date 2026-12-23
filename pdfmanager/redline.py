@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
-from pdfmanager import core
+from pdfmanager import core, workers
 
 _MATERIAL_TOKEN_RE = re.compile(
     r"(?:"
@@ -49,14 +49,29 @@ def _split_clauses(text):
     return [c for c in clauses if c]
 
 
+class Reading:
+    """The clauses of single pages, for workers.py."""
+
+    def __init__(self, path, password):
+        self.pages = core.open_pdf(path, password).pages
+
+    def close(self):
+        pass
+
+    def clauses(self, indices):
+        return [_split_clauses(self.pages[index].extract_text() or "") for index in indices]
+
+
 def extract_clauses(pdf_path, password=None):
     """Extract ordered clause dicts ``{page, index, text}`` from a PDF."""
-    reader = core.open_pdf(pdf_path, password)
+    count = len(core.open_pdf(pdf_path, password).pages)
+    pages = workers.over(
+        workers.how_many(count, 0.05), "pdfmanager.redline:Reading", (str(pdf_path), password),
+        lambda crew: [page for run in crew.map("clauses", workers.runs(range(count), crew.size)) for page in run])
     out = []
     idx = 0
-    for page_num, page in enumerate(reader.pages, 1):
-        txt = page.extract_text() or ""
-        for clause in _split_clauses(txt):
+    for page_num, clauses in enumerate(pages, 1):
+        for clause in clauses:
             idx += 1
             out.append({"page": page_num, "index": idx, "text": clause})
     return out

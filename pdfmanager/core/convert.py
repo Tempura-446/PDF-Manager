@@ -1,8 +1,6 @@
 # Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
 """Image-to-PDF, PDF-to-image rendering, render-scale safety limits, and OCR wrapper."""
 
-import collections
-import concurrent.futures
 import os
 import tempfile
 from pathlib import Path
@@ -181,56 +179,52 @@ def ocr(path, output, language="eng", force=False, deskew=False, password=None, 
                     report=report, workers=workers)
 
 
-def pdf_to_images(path, outdir, dpi=150, fmt="png", pages=None, password=None):
-    """Render pages to image files with pypdfium2 (parallel image encoding)."""
-    outdir = Path(outdir)
-    open_pdf(path, password)  # a plain error for a damaged file or a wrong password
+class _Drawing:
+    """Pages drawn into picture files, for workers.py."""
 
-    fmt_lower = str(fmt or "png").strip().lower()
-    workers = min(4, max(1, os.cpu_count() or 2))
-    max_in_flight = workers * 2
+    def __init__(self, path, password, target, dpi, fmt):
+        self.opened = open_pdfium(path, password)
+        self.doc = self.opened.__enter__()
+        self.target, self.dpi, self.fmt = target, dpi, fmt
 
-    def _save_image(image, target, shown_dpi):
-        if fmt_lower in ("jpg", "jpeg") and image.mode != "RGB":
-            image = image.convert("RGB")
-        image.save(target, dpi=(shown_dpi, shown_dpi))  # so the pictures keep their size
-        return target
+    def close(self):
+        self.opened.__exit__(None, None, None)
 
-    with open_pdfium(path, password) as doc:
-        total = len(doc)
-        indices = list(parse_page_ranges(pages, total) if pages else range(total))
-        outdir.mkdir(parents=True, exist_ok=True)
-        width = len(str(max(1, total)))
-        written, notes_said = [], []
-        if len(indices) <= 1 or workers == 1:
-            for n, i in enumerate(indices):
-                progress.report(n, len(indices), "page")
-                image, scale = doc.render_page(i, dpi=dpi)
-                if scale < dpi / 72 and not notes_said:
-                    notes_said.append(i)
-                    progress.say(f"page {i + 1} is very large: drawn at {scale * 72:.0f} dpi")
-                target = outdir / f"{Path(path).stem}_{i + 1:0{width}d}.{fmt}"
-                written.append(_save_image(image, target, round(scale * 72, 2)))
-            return written
-
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
-        pending = collections.deque()
-        try:
-            for n, i in enumerate(indices):
-                progress.report(n, len(indices), "page")
-                image, scale = doc.render_page(i, dpi=dpi)
-                if scale < dpi / 72 and not notes_said:
-                    notes_said.append(i)
-                    progress.say(f"page {i + 1} is very large: drawn at {scale * 72:.0f} dpi")
-                target = outdir / f"{Path(path).stem}_{i + 1:0{width}d}.{fmt}"
-                pending.append(pool.submit(_save_image, image, target, round(scale * 72, 2)))
-                if len(pending) >= max_in_flight:
-                    written.append(pending.popleft().result())
-            while pending:
-                progress.check()
-                written.append(pending.popleft().result())
-            pool.shutdown(wait=True)
-        except BaseException:
-            pool.shutdown(wait=False, cancel_futures=True)
-            raise
+    def draw(self, indices):
+        """[(file, its scale)] of the pages."""
+        written = []
+        for index in indices:
+            progress.check()
+            image, scale = self.doc.render_page(index, dpi=self.dpi)
+            if str(self.fmt).lower() in ("jpg", "jpeg") and image.mode != "RGB":
+                image = image.convert("RGB")
+            shown, target = round(scale * 72, 2), self.target % (index + 1)
+            image.save(target, dpi=(shown, shown))  # so the pictures keep their size
+            written.append((target, scale))
         return written
+
+
+def pdf_to_images(path, outdir, dpi=150, fmt="png", pages=None, password=None):
+    """Render pages to image files with pypdfium2, on several processor cores."""
+    from pdfmanager import workers
+
+    outdir = Path(outdir)
+    total = len(open_pdf(path, password).pages)  # a plain error for a damaged file or a wrong password
+    fmt = str(fmt or "png").strip()
+    indices = list(parse_page_ranges(pages, total) if pages else range(total))
+    outdir.mkdir(parents=True, exist_ok=True)
+    name = f"{Path(path).stem}_".replace("%", "%%") + f"%0{len(str(max(1, total)))}d.{fmt}"
+    target = str(outdir).replace("%", "%%") + os.sep + name
+
+    def job(crew):
+        written, said = [], False
+        for drawn in crew.map("draw", workers.runs(indices, crew.size, longest=4)):
+            for file, scale in drawn:
+                if scale < dpi / 72 and not said:
+                    said = True
+                    progress.say(f"page {indices[len(written)] + 1} is very large: drawn at {scale * 72:.0f} dpi")
+                written.append(Path(file))
+        return written
+
+    return workers.over(workers.how_many(len(indices), 0.15 * (dpi / 150) ** 2), "pdfmanager.core.convert:_Drawing",
+                        (str(path), password, target, dpi, fmt), job)

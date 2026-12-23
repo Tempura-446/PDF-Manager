@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import quote
 from xml.sax.saxutils import escape, quoteattr
 
-from pdfmanager import core, layout, progress
+from pdfmanager import core, layout, workers
 
 MODES = ("editable", "pictures")
 EMU = 12700                     # per point
@@ -355,58 +355,76 @@ def pdf_to_pptx(path, output, password=None, pages=None, mode="editable"):
         raise core.PdfManagerError(f"{output} is a folder; give the name of the file to write")
     output.parent.mkdir(parents=True, exist_ok=True)
     editable = mode == "editable"
-    with layout.Document(path, password, pages, without_text=editable) as doc:
-        partial = output.with_name(output.name + ".part")
-        try:
-            with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as z:
-                count, boxes, size, extensions = _write_slides(z, doc, editable)
-                title = doc.title or Path(path).stem
-                z.writestr("[Content_Types].xml", _content_types(count, extensions))
-                z.writestr("_rels/.rels", ROOT_RELS)
-                z.writestr("docProps/core.xml", _core(title))
-                z.writestr("docProps/app.xml", _app(count))
-                z.writestr("ppt/presentation.xml", _presentation(count, *size))
-                z.writestr("ppt/_rels/presentation.xml.rels", _presentation_rels(count))
-                z.writestr("ppt/presProps.xml", PRES_PROPS)
-                z.writestr("ppt/viewProps.xml", VIEW_PROPS)
-                z.writestr("ppt/tableStyles.xml", TABLE_STYLES)
-                z.writestr("ppt/theme/theme1.xml", _theme())
-                z.writestr("ppt/slideMasters/slideMaster1.xml", MASTER)
-                z.writestr("ppt/slideMasters/_rels/slideMaster1.xml.rels", MASTER_RELS)
-                z.writestr("ppt/slideLayouts/slideLayout1.xml", LAYOUT)
-                z.writestr("ppt/slideLayouts/_rels/slideLayout1.xml.rels", LAYOUT_RELS)
-            os.replace(partial, output)
-        finally:
-            partial.unlink(missing_ok=True)
+    indices, title, lang = layout.about(path, password, pages)
+    with layout.Document(path, password, indices, without_text=False, checked=True) as doc:
+        size = _slide_size([doc.size(index) for index in indices])
+    lang = f"lang={_attr(lang)} " if re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}", lang) else ""
+    partial, count = output.with_name(output.name + ".part"), len(indices)
+
+    def job(crew):
+        boxes, extensions = 0, set()
+        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as z:
+            for some in crew.map("write", workers.runs(indices, crew.size, longest=4)):
+                for number, xml, rels, data, ext, n in some:
+                    z.writestr(f"ppt/media/page{number}.{ext}", data, zipfile.ZIP_STORED)  # packed already
+                    z.writestr(f"ppt/slides/slide{number}.xml", xml)
+                    z.writestr(f"ppt/slides/_rels/slide{number}.xml.rels", rels)
+                    extensions.add(ext)
+                    boxes += n
+            z.writestr("[Content_Types].xml", _content_types(count, extensions))
+            z.writestr("_rels/.rels", ROOT_RELS)
+            z.writestr("docProps/core.xml", _core(title or Path(path).stem))
+            z.writestr("docProps/app.xml", _app(count))
+            z.writestr("ppt/presentation.xml", _presentation(count, *size))
+            z.writestr("ppt/_rels/presentation.xml.rels", _presentation_rels(count))
+            z.writestr("ppt/presProps.xml", PRES_PROPS)
+            z.writestr("ppt/viewProps.xml", VIEW_PROPS)
+            z.writestr("ppt/tableStyles.xml", TABLE_STYLES)
+            z.writestr("ppt/theme/theme1.xml", _theme())
+            z.writestr("ppt/slideMasters/slideMaster1.xml", MASTER)
+            z.writestr("ppt/slideMasters/_rels/slideMaster1.xml.rels", MASTER_RELS)
+            z.writestr("ppt/slideLayouts/slideLayout1.xml", LAYOUT)
+            z.writestr("ppt/slideLayouts/_rels/slideLayout1.xml.rels", LAYOUT_RELS)
+        return boxes
+
+    try:
+        boxes = workers.over(workers.how_many(count, 0.2), "pdfmanager.slides:Slides",
+                             (str(path), password, indices, size, lang, editable), job)
+        os.replace(partial, output)
+    finally:
+        partial.unlink(missing_ok=True)
     return {"output": output, "slides": count, "text_boxes": boxes}
 
 
-def _write_slides(z, doc, editable):
-    """Write the slides and their pictures into the zip, a page at a time.
-    Returns (slides, text boxes, slide size, picture file types)."""
-    sizes = []
-    for index in doc.indices:
-        progress.check()
-        sizes.append(doc.size(index))
-    width, height = _slide_size(sizes)
-    numbers = {index + 1: k + 1 for k, index in enumerate(doc.indices)}
-    lang = (f"lang={_attr(doc.lang)} "
-            if re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}", doc.lang) else "")
-    boxes, extensions = 0, set()
-    for k, index in enumerate(doc.indices):
-        progress.report(k, len(doc.indices), "page")
-        number = k + 1
+class Slides:
+    """Writes slides, a few at a time (see workers.over)."""
+
+    def __init__(self, path, password, indices, size, lang, editable):
+        self.size, self.lang, self.editable = size, lang, editable
+        self.numbers = {index + 1: k + 1 for k, index in enumerate(indices)}
+        self.doc = layout.Document(path, password, indices, without_text=editable, checked=True).__enter__()
+
+    def close(self):
+        self.doc.__exit__()
+
+    def write(self, indices):
+        self.doc.near(indices)
+        return [self._write(index) for index in indices]
+
+    def _write(self, index):
+        """(number, the slide's XML, its relations' XML, its picture, the
+        picture's file type, text boxes)"""
+        doc, (width, height), numbers = self.doc, self.size, self.numbers
+        number, boxes = numbers[index + 1], 0
         page = doc.page(index)
         slide = _Slide(number)
         pw, ph = max(float(page.width or 0), 1.0), max(float(page.height or 0), 1.0)
         scale = min(width / pw, height / ph)
         dx, dy = (width - pw * scale) / 2, (height - ph * scale) / 2
-        with_text = editable and doc.has_background(index)
+        with_text = self.editable and doc.has_background(index)
         image = doc.render(index, BACKGROUND_DPI if with_text else PICTURE_DPI,
                            without_text=with_text)
         data, ext = layout.encode(image)
-        extensions.add(ext)
-        z.writestr(f"ppt/media/page{number}.{ext}", data)
         rid = slide.rel("image", f"../media/page{number}.{ext}")
         if with_text and abs(dx) < 0.5 and abs(dy) < 0.5:
             slide.background = rid  # the page fills the slide
@@ -426,8 +444,6 @@ def _write_slides(z, doc, editable):
                                     f'hlinksldjump">{_LINK_COLOR}</a:hlinkClick>')
             place = lambda x, y: (dx + x * scale, dy + y * scale)  # noqa: E731
             for block in page.blocks:
-                _text_box(slide, block, place, scale, link_rids, lang)
+                _text_box(slide, block, place, scale, link_rids, self.lang)
                 boxes += 1
-        z.writestr(f"ppt/slides/slide{number}.xml", slide.xml())
-        z.writestr(f"ppt/slides/_rels/slide{number}.xml.rels", slide.rels_xml())
-    return len(doc.indices), boxes, (width, height), extensions
+        return number, slide.xml(), slide.rels_xml(), data, ext, boxes

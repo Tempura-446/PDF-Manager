@@ -29,7 +29,7 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
-from pdfmanager import core, layout, progress
+from pdfmanager import core, layout, workers
 
 MODES = ("flowing", "exact")
 PICTURE_DPI = 150
@@ -49,8 +49,7 @@ def _e(text):
     return html.escape(_BAD.sub("", text), quote=True)
 
 
-def _data_uri(image):
-    data, kind = layout.encode(image)
+def _data_uri(data, kind):
     return f"data:image/{kind};base64," + base64.b64encode(data).decode("ascii")
 
 
@@ -111,17 +110,17 @@ def pdf_to_html(path, output, password=None, pages=None, mode="flowing"):
     output = Path(output)
     if output.is_dir():
         raise core.PdfManagerError(f"{output} is a folder; give the name of the file to write")
-    with layout.Document(path, password, pages) as doc:
-        lang = doc.lang if _LANG.fullmatch(doc.lang) else "en"
-        if mode == "exact":
-            title, body, fonts = _exact(doc)
-            style = EXACT_CSS + fonts
-        else:
-            with _Tables(path, password) as tables:
-                title, body = _flowing(doc, tables)
-            style = FLOWING_CSS
-        count = len(doc.indices)
-    title = title or Path(path).stem
+    indices, title, lang = layout.about(path, password, pages)
+    if mode == "exact":
+        body, fonts = _exact(path, password, indices)
+        style = EXACT_CSS + fonts
+    else:
+        written = _flowing(path, password, indices)
+        body = "".join(html for html, _, _ in written)
+        title = title or next((heading for _, _, heading in written if heading), "")
+        style = FLOWING_CSS
+    lang = lang if _LANG.fullmatch(lang) else "en"
+    title, body = title or Path(path).stem, f"<main>\n{body}</main>"
     output.parent.mkdir(parents=True, exist_ok=True)
     html_text = _document(title, lang, style, body)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".part", dir=output.parent)
@@ -132,7 +131,7 @@ def pdf_to_html(path, output, password=None, pages=None, mode="flowing"):
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
-    return {"output": output, "pages": count}
+    return {"output": output, "pages": len(indices)}
 
 
 # --------------------------------------------------------------------------
@@ -153,67 +152,86 @@ body{margin:0;padding:16px 8px}
 """
 
 
-def _exact(doc):
-    """(title, body, CSS for the fonts used)."""
-    pages, numbers, fonts = [], {i + 1 for i in doc.indices}, {}
+def _exact(path, password, indices):
+    """(the pages as HTML, CSS for the fonts used)."""
+    fonts = {}
 
-    def font_class(family):
-        if family not in fonts:
-            fonts[family] = f"f{len(fonts)}"
-        return fonts[family]
+    def font_class(match):
+        return fonts.setdefault(match[1], f"f{len(fonts)}")
 
-    for n, index in enumerate(doc.indices):
-        progress.report(n, len(doc.indices), "page")
-        page = doc.page(index)
-        w, h = max(float(page.width or 0), 1.0), max(float(page.height or 0), 1.0)
-        image = doc.render(index, PICTURE_DPI, without_text=True)
-        parts = [f'<section class="page" id="page-{page.number}" aria-label="Page {page.number}" '
-                 f'style="max-width:{_num(w * PX)}px;aspect-ratio:{_num(w)}/{_num(h)}">',
-                 f'<img src="{_data_uri(image)}" alt="">']
-        linked = set()
-        for line in page.lines if doc.has_background(index) else []:
-            size, family = line.size, line.family
-            k = CSS_BASELINE.get(family, 0.85)
-            # A span for each part of the line between wide white space (a
-            # bullet and its text, cells of a table), placed where it starts.
-            pieces = line.pieces()
-            for n_piece, (start, end) in enumerate(pieces):
-                x, y = layout.to_page(line.angle, line.chars[start].x0, line.base - k * size)
-                style = (f"left:{_num(x / w * 100)}%;top:{_num(y / h * 100)}%;"
-                         f"font-size:{_num(size / w * 100)}cqw")
-                if line.angle:
-                    style += f";transform:rotate({line.angle}deg)"
-                # Spaces as wide as in the PDF (justified text).
-                chars = line.chars[start:end]
-                spaces = sum(1 for c in chars[1:] if c.space)
-                if spaces and family in SPACE_WIDTH:
-                    natural = sum(c.x1 - c.x0 for c in chars) + spaces * SPACE_WIDTH[family] * size
-                    extra = (chars[-1].x1 - chars[0].x0 - natural) / spaces
-                    if abs(extra) > 0.2:
-                        style += f";word-spacing:{_num(extra / w * 100)}cqw"
-                runs = []
-                for text, c in line.runs(start, end):
-                    runs.append(_exact_run(text, c, size, w, family, font_class, page, numbers,
-                                           linked))
-                if n_piece < len(pieces) - 1:
-                    runs.append(" ")  # copied text keeps the space
-                parts.append(f'<span class="{font_class(family)}" style="{style}">'
-                             f'{"".join(runs)}</span>')
-        for i, link in enumerate(page.links):
-            href = _href(link, numbers)
-            if href and i not in linked:  # a link on a picture: a clickable area
-                x0, y0, x1, y1 = link["box"]
-                parts.append(f'<a class="area" href="{_e(href)}" aria-label="{_e(href)}" style="'
-                             f'left:{_num(x0 / w * 100)}%;top:{_num(y0 / h * 100)}%;'
-                             f'width:{_num((x1 - x0) / w * 100)}%;'
-                             f'height:{_num((y1 - y0) / h * 100)}%"></a>')
-        parts.append("</section>")
-        pages.append("\n".join(parts))
-    css = "".join(f".{cls}{{font-family:{_font_stack(family)}}}\n" for family, cls in fonts.items())
-    return doc.title, "<main>\n" + "\n".join(pages) + "\n</main>", css
+    def job(crew):
+        return "".join(re.sub("\x01(.*?)\x01", font_class, html)
+                       for some in crew.map("write", workers.runs(indices, crew.size)) for html in some)
+
+    body = workers.over(workers.how_many(len(indices), 0.2), "pdfmanager.webpage:Exact",
+                        (str(path), password, indices), job)
+    return body, "".join(f".{cls}{{font-family:{_font_stack(family)}}}\n" for family, cls in fonts.items())
 
 
-def _exact_run(text, c, size, w, family, font_class, page, numbers, linked):
+class Exact:
+    """Writes pages as they look, a few at a time (see workers.over)."""
+
+    def __init__(self, path, password, indices):
+        self.numbers = {i + 1 for i in indices}
+        self.doc = layout.Document(path, password, indices, checked=True).__enter__()
+
+    def close(self):
+        self.doc.__exit__()
+
+    def write(self, indices):
+        self.doc.near(indices)
+        return [_exact_page(self.doc, index, self.numbers) for index in indices]
+
+
+def _exact_page(doc, index, numbers):
+    """A page as it looks, as HTML; the names of fonts between \\x01 stand for their classes."""
+    page = doc.page(index)
+    w, h = max(float(page.width or 0), 1.0), max(float(page.height or 0), 1.0)
+    image = doc.render(index, PICTURE_DPI, without_text=True)
+    parts = [f'<section class="page" id="page-{page.number}" aria-label="Page {page.number}" '
+             f'style="max-width:{_num(w * PX)}px;aspect-ratio:{_num(w)}/{_num(h)}">',
+             f'<img src="{_data_uri(*layout.encode(image))}" alt="">']
+    linked = set()
+    for line in page.lines if doc.has_background(index) else []:
+        size, family = line.size, line.family
+        k = CSS_BASELINE.get(family, 0.85)
+        # A span for each part of the line between wide white space (a
+        # bullet and its text, cells of a table), placed where it starts.
+        pieces = line.pieces()
+        for n_piece, (start, end) in enumerate(pieces):
+            x, y = layout.to_page(line.angle, line.chars[start].x0, line.base - k * size)
+            style = (f"left:{_num(x / w * 100)}%;top:{_num(y / h * 100)}%;"
+                     f"font-size:{_num(size / w * 100)}cqw")
+            if line.angle:
+                style += f";transform:rotate({line.angle}deg)"
+            # Spaces as wide as in the PDF (justified text).
+            chars = line.chars[start:end]
+            spaces = sum(1 for c in chars[1:] if c.space)
+            if spaces and family in SPACE_WIDTH:
+                natural = sum(c.x1 - c.x0 for c in chars) + spaces * SPACE_WIDTH[family] * size
+                extra = (chars[-1].x1 - chars[0].x0 - natural) / spaces
+                if abs(extra) > 0.2:
+                    style += f";word-spacing:{_num(extra / w * 100)}cqw"
+            runs = []
+            for text, c in line.runs(start, end):
+                runs.append(_exact_run(text, c, size, w, family, page, numbers, linked))
+            if n_piece < len(pieces) - 1:
+                runs.append(" ")  # copied text keeps the space
+            parts.append(f'<span class="\x01{family}\x01" style="{style}">'
+                         f'{"".join(runs)}</span>')
+    for i, link in enumerate(page.links):
+        href = _href(link, numbers)
+        if href and i not in linked:  # a link on a picture: a clickable area
+            x0, y0, x1, y1 = link["box"]
+            parts.append(f'<a class="area" href="{_e(href)}" aria-label="{_e(href)}" style="'
+                         f'left:{_num(x0 / w * 100)}%;top:{_num(y0 / h * 100)}%;'
+                         f'width:{_num((x1 - x0) / w * 100)}%;'
+                         f'height:{_num((y1 - y0) / h * 100)}%"></a>')
+    parts.append("</section>")
+    return "\n".join(parts) + "\n"
+
+
+def _exact_run(text, c, size, w, family, page, numbers, linked):
     css = []
     if abs(c.size - size) > 0.05:
         css.append(f"font-size:{_num(c.size / w * 100)}cqw")
@@ -225,7 +243,7 @@ def _exact_run(text, c, size, w, family, font_class, page, numbers, linked):
         css.append("color:transparent")
     elif c.color != (0, 0, 0):
         css.append(f"color:#{layout.hex_color(c.color)}")
-    cls = f' class="{font_class(c.family)}"' if c.family != family else ""
+    cls = f' class="\x01{c.family}\x01"' if c.family != family else ""
     attr = f' style="{";".join(css)}"' if css else ""
     piece = f"<span{cls}{attr}>{_e(text)}</span>" if cls or attr else _e(text)
     href = _href(page.links[c.link] if c.link is not None else None, numbers)
@@ -264,76 +282,14 @@ th{background:#f2f3f5}
 """
 
 
-class _Tables:
-    """The tables on each page, as PDF → Excel finds them, found when the
-    page is read: ``get(index, page)`` → [(PDF box, rows)]. What the page
-    reading left out (a second copy of text, text off the page) is left out
-    of the tables too. Use as a context manager."""
+def _tables(page):
+    """The tables on a page read with its edges: [(box, rows)]."""
+    from pdfmanager import tables
 
-    def __init__(self, path, password):
-        self.path, self.password, self.pdf = path, password, None
-
-    def __enter__(self):
-        from pdfmanager import tables
-
-        try:
-            self.pdf = tables._open(self.path, self.password)
-        except core.PdfManagerError:
-            self.pdf = None  # pdfplumber can't read it: the text still converts, without tables
-        return self
-
-    def __exit__(self, *exc):
-        if self.pdf is not None:
-            from pdfmanager import tables
-
-            tables.close(self.pdf)
-
-    def get(self, index, page=None):
-        from pdfmanager import tables
-
-        if self.pdf is None or index >= len(self.pdf.pages):
-            return []  # a damaged file pdfplumber reads fewer pages of
-        plumber = self.pdf.pages[index]
-        try:
-            if not plumber.chars:
-                return []
-            dropped = getattr(page, "dropped", None)
-            if dropped:
-                plumber = _without(plumber, dropped)
-            return [(tables._pdf_bbox(plumber, t["bbox"]), t["rows"])
-                    for t in tables._page_tables(plumber)
-                    if _table_like(t) and not _artefact(t, plumber.width, plumber.height)]
-        finally:
-            self.pdf.pages[index].close()
-
-
-def _without(plumber, dropped):
-    """The pdfplumber page without the characters given ([(text, origin in
-    the PDF's coordinates, size)]): for each, the nearest one of its text
-    on its baseline (pdfplumber may place a glyph a little differently),
-    one per character given (of two drawn at one place, one stays)."""
-    rows = {}
-    for char in plumber.chars:
-        rows.setdefault(round(char["matrix"][5]), []).append(char)
-    remove, shift = set(), {}
-    for text, (x, y), size in dropped:
-        # How far pdfplumber has the line's characters so far from pdfium:
-        # where the next one should be.
-        expect = x + shift.get(round(y), 0)
-        best, best_d = None, max(0.3, 0.6 * size)
-        for row in (round(y) - 1, round(y), round(y) + 1):
-            for char in rows.get(row, ()):
-                cx, cy = char["matrix"][4], char["matrix"][5]
-                d = abs(cx - expect)
-                if (id(char) in remove or abs(cy - y) > 0.3 or d > best_d
-                        or layout.LIGATURES.get(char["text"], char["text"]) != text
-                        and not char["text"].startswith("(cid:")):
-                    continue
-                best, best_d = char, d
-        if best is not None:
-            remove.add(id(best))
-            shift[round(y)] = best["matrix"][4] - x
-    return plumber.filter(lambda obj: id(obj) not in remove) if remove else plumber
+    if not page.chars:
+        return []
+    return [(t["bbox"], t["rows"]) for t in tables._page_tables(tables.Read(page))
+            if _table_like(t) and not _artefact(t, page.width, page.height)]
 
 
 def _artefact(table, width, height):
@@ -386,6 +342,17 @@ class _Item:
         self.kind, self.box, self.value = kind, box, value
         self.bold = None  # of a table: which of its cells are in bold type
         self.lettering = ()  # of a picture of a drawing: the lines of text on it
+
+
+def _packed(image, kind):
+    """(data, "png" or "jpeg", size in pixels) of a picture; see flow."""
+    if kind == "png":
+        data = layout.saved(image, "PNG")
+    elif kind == "jpeg":
+        data = layout.saved(image.convert("RGB"), "JPEG", quality=88)
+    else:
+        data, kind = layout.encode(image) if kind else (None, None)
+    return data, kind, image.size
 
 
 def _bold_cells(rows, lines):
@@ -684,72 +651,123 @@ def _running_key(line):
     return " ".join(parts)
 
 
-def _running(read, body):
-    """(ids of the lines to leave out, ids of running lines kept): running
-    headers and footers and page numbers are at the very top or bottom of a
-    page (its outer 9%): a page number, or the same line (but for its page
-    numbering) on most of three or more pages. Not left out: a line that
+def edge_lines(page):
+    """The lines at the very top or bottom of a page (its outer 9%), where
+    running headers and footers are: [(its place in page.lines, text, key,
+    size, all bold, whether text follows right under it)]."""
+    boxes = [(ln, layout.box_on_page(ln.angle, ln.x0, ln.top, ln.x1, ln.bottom)) for ln in page.lines]
+    found = []
+    for k, (line, (x0, y0, x1, y1)) in enumerate(boxes):
+        if not (y1 < page.height * 0.09 or y0 > page.height * 0.91):
+            continue
+        under = min((b[1] for _, b in boxes if b[3] > y1 + 0.3 * (y1 - y0)), default=page.height) - y1
+        found.append((k, " ".join(line.text.lower().split()), _running_key(line), line.main_size,
+                      all(c.bold for c in line.chars), under < 1.5 * line.size))
+    return found
+
+
+def running_lines(pages, body):
+    """({page: places of the lines to leave out}, {page: places of running
+    lines kept}), from the edge_lines of each page: running headers and
+    footers and page numbers are a page number, or the same line (but for its
+    page numbering) on most of three or more pages. Not left out: a line that
     is a heading by its size or weight with text right under it (a heading
     that opens each page); when it is the same on most pages, it is kept as
     a running line, never a heading."""
-    pages, counts = [], {}
-    for page, _ in read:
-        boxes = [(ln, layout.box_on_page(ln.angle, ln.x0, ln.top, ln.x1, ln.bottom)) for ln in page.lines]
-        found = []
-        for line, (x0, y0, x1, y1) in boxes:
-            if not (y1 < page.height * 0.09 or y0 > page.height * 0.91):
-                continue
-            text = " ".join(line.text.lower().split())
-            under = min((b[1] for _, b in boxes if b[3] > y1 + 0.3 * (y1 - y0)), default=page.height) - y1
-            heading = (line.main_size > 1.08 * body or all(c.bold for c in line.chars)) and under < 1.5 * line.size
-            found.append((line, text, _running_key(line), heading))
+    counts = {}
+    for found in pages.values():
         for key in {entry[2] for entry in found}:
             counts[key] = counts.get(key, 0) + 1
-        pages.append(found)
-    total, running, kept = len(pages), set(), set()
-    for found in pages:
-        for line, text, key, heading in found:
+    total, running, kept = len(pages), {}, {}
+    for number, found in pages.items():
+        for k, text, key, size, bold, follows in found:
             repeated = total >= 3 and counts[key] >= total * 0.6
+            heading = (size > 1.08 * body or bold) and follows
             if _PAGE_NUMBER.match(text) or (repeated and not heading):
-                running.add(id(line))
+                running.setdefault(number, []).append(k)
             elif repeated:
-                kept.add(id(line))
+                kept.setdefault(number, []).append(k)
     return running, kept
 
 
-def flow(path, password=None, pages=None):
+def flow(path, password=None, pages=None, pictures="small"):
     """The document as the flowing web page has it, for another writer:
     (title, [the items of each page in reading order]). An item is a dict:
     {"kind": "heading", "level": 1-3, "segments"}, {"kind": "paragraph",
     "segments"}, {"kind": "item", "segments"} (a list item, marker and
     all), {"kind": "table", "rows", "bold" ([[whether the cell is in bold
-    type]] or None)} or {"kind": "image", "image", "width" (points)}. "segments" is [(text, layout.Char with its look)], and
-    "links" the page's links a Char's ``link`` indexes."""
-    with layout.Document(path, password, pages) as doc, _Tables(path, password) as tables:
-        collected = []
-        title, _ = _flowing(doc, tables, collected)
-    return title or Path(path).stem, collected
+    type]] or None)} or {"kind": "image", "data", "type" ("png" or "jpeg"),
+    "size" (pixels), "width" (points)}. "segments" is [(text, layout.Char with
+    its look)], and "links" the page's links a Char's ``link`` indexes.
+    ``pictures``: "png", "jpeg", "small" (whichever is) or None ("data" is None)."""
+    indices, title, _ = layout.about(path, password, pages)
+    written = _flowing(path, password, indices, pictures, html=False)
+    title = title or next((heading for _, _, heading in written if heading), "")
+    return title or Path(path).stem, [items for _, items, _ in written]
 
 
-def _flowing(doc, tables, collected=None):
-    read = []
+def _flowing(path, password, indices, pictures="small", html=True):
+    """[(HTML or None, items or None, first heading)] of each page."""
+    def job(crew):
+        runs = workers.runs(indices, crew.size)
+        facts = [f for some in crew.map("read", runs, part=(0, 0.95)) for f in some]
+        crew.tell("settle", _whole(facts))
+        return [w for some in crew.map("write", runs, same=True, part=(0.95, 1)) for w in some]
+
+    return workers.over(workers.how_many(len(indices), 0.15), "pdfmanager.webpage:Flowing",
+                        (str(path), password, indices, pictures, html), job)
+
+
+def _whole(facts):
+    """What only the whole document tells, from the facts of its pages: the
+    size of its text, its running lines, whether it is mostly bold."""
     sizes = {}
-    for n, index in enumerate(doc.indices):
-        progress.report(n, len(doc.indices), "page")
-        page = doc.page(index)
-        items = _page_items(doc, page, tables.get(index, page))
-        read.append((page, items))
+    for _, some, _, _, _ in facts:
+        for size, count in some.items():
+            sizes[size] = sizes.get(size, 0) + count
+    body = max(sizes, key=sizes.get) if sizes else 12
+    running, kept = running_lines({number: lines for number, _, lines, _, _ in facts}, body)
+    bold, total = sum(f[3] for f in facts), sum(f[4] for f in facts)
+    return {"body": body, "bold": bool(total and bold > total * 0.6), "running": running, "kept": kept,
+            "numbers": {f[0] for f in facts}}
+
+
+class Flowing:
+    """Pages read and then written as flowing text, a few at a time (see
+    workers.over)."""
+
+    def __init__(self, path, password, indices, pictures, html):
+        self.pictures, self.html = pictures, html
+        self.doc = layout.Document(path, password, indices, edges=True, checked=True).__enter__()
+        self.pages, self.whole = workers.Shelf(len(indices)), None
+
+    def close(self):
+        self.doc.__exit__()
+
+    def read(self, indices):
+        self.doc.near(indices)
+        return [self._read(index) for index in indices]
+
+    def _read(self, index):
+        page = self.doc.page(index)
+        items = _page_items(self.doc, page, _tables(page), self.pictures)
+        self.pages.put(index, (page, items))
+        sizes = {}
         for line in page.lines:
             sizes[round(line.main_size)] = sizes.get(round(line.main_size), 0) + len(line.chars)
-    body = max(sizes, key=sizes.get) if sizes else 12
-    running, kept = _running(read, body)
-    bold_body = _mostly_bold(read)
-    numbers = {page.number for page, _ in read}
-    out, title = [], ""
-    for page, items in read:
-        progress.check()
-        out.append(f'<div class="page-break" id="page-{page.number}"><span>Page {page.number}</span></div>')
-        writer = _Writer(body, bold_body, numbers, page, kept)
+        return page.number, sizes, edge_lines(page), sum(c.bold for c in page.chars), len(page.chars)
+
+    def settle(self, whole):
+        self.whole = whole
+
+    def write(self, indices):
+        return [self._write(*self.pages.take(index)) for index in indices]
+
+    def _write(self, page, items):
+        whole = self.whole
+        running, kept = ({id(page.lines[k]) for k in whole[which].get(page.number, ())}
+                         for which in ("running", "kept"))
+        writer = _Writer(whole["body"], whole["bold"], whole["numbers"], page, kept)
         todo = []
         for item in items:
             if item.kind != "block":
@@ -770,29 +788,19 @@ def _flowing(doc, tables, collected=None):
                 for line in value.lettering:
                     if id(line) not in running:
                         writer.paragraph([line], plain=True)
-        out += writer.finish()
-        if collected is not None:
-            collected.append(writer.items)
-        title = title or writer.first_heading
-    return doc.title or title, "<main>\n" + "\n".join(out) + "\n</main>"
+        out = writer.finish()
+        if not self.html:
+            return None, writer.items, writer.first_heading
+        return "\n".join([f'<div class="page-break" id="page-{page.number}"><span>Page {page.number}</span></div>',
+                          *out, ""]), None, writer.first_heading
 
 
-def _mostly_bold(read):
-    bold = total = 0
-    for page, _ in read:
-        for c in page.chars:
-            total += 1
-            bold += c.bold
-    return total and bold > total * 0.6
-
-
-def _page_items(doc, page, page_tables):
-    """The blocks, tables and pictures of a page, in reading order."""
-    geometry = page.geometry
+def _page_items(doc, page, page_tables, kind="small"):
+    """The blocks, tables and pictures (packed as ``kind``, see flow) of a
+    page, in reading order."""
     items = []
     table_boxes = []
-    for pdf_box, rows in page_tables:
-        box = geometry.box(*pdf_box)
+    for box, rows in page_tables:
         table_boxes.append(box)
         items.append(_Item("table", box, rows))
 
@@ -858,7 +866,7 @@ def _page_items(doc, page, page_tables):
         with_words = doc.render(page.number - 1, PICTURE_DPI)
         for box, lettering in drawings:
             crop = with_words.crop(tuple(int(round(v * scale)) for v in box))
-            item = _Item("image", box, crop)
+            item = _Item("image", box, _packed(crop, kind))
             # Its lettering follows it as text, row by row: never left out.
             rows = []
             for line in sorted(lettering, key=lambda ln: ln.base):
@@ -873,7 +881,7 @@ def _page_items(doc, page, page_tables):
         # unless it is blank.
         image = doc.render(page.number - 1, PICTURE_DPI)
         if image.convert("L").getextrema()[0] < 250:
-            items.append(_Item("image", (0, 0, page.width, page.height), image))
+            items.append(_Item("image", (0, 0, page.width, page.height), _packed(image, kind)))
     elif pictures:
         rendered = doc.render(page.number - 1, PICTURE_DPI, without_text=True)
         for box in pictures:
@@ -885,7 +893,7 @@ def _page_items(doc, page, page_tables):
                     with_words = doc.render(page.number - 1, PICTURE_DPI)
                 source = with_words
             crop = source.crop(tuple(int(round(v * scale)) for v in box))
-            items.append(_Item("image", box, crop))
+            items.append(_Item("image", box, _packed(crop, kind)))
     # Read in the direction of most of the text (a page of turned text is
     # read along its lines).
     angles = {}
@@ -1199,13 +1207,15 @@ class _Writer:
         self.out.append(f"<table>\n<thead><tr>{head}</tr></thead>\n<tbody>{body}</tbody>\n</table>")
         self.items.append({"kind": "table", "rows": rows, "bold": bold})
 
-    def image(self, image, box):
+    def image(self, picture, box):
+        data, kind, size = picture
         self._close_list()
         self.last_line = None
         w, h = (box[2] - box[0]) * PX, (box[3] - box[1]) * PX
-        self.out.append(f'<figure><img src="{_data_uri(image)}" width="{round(w)}" '
-                        f'height="{round(h)}" alt="Picture on page {self.page.number}"></figure>')
-        self.items.append({"kind": "image", "image": image, "width": box[2] - box[0]})
+        if data:
+            self.out.append(f'<figure><img src="{_data_uri(data, kind)}" width="{round(w)}" '
+                            f'height="{round(h)}" alt="Picture on page {self.page.number}"></figure>')
+        self.items.append({"kind": "image", "data": data, "type": kind, "size": size, "width": box[2] - box[0]})
 
     def finish(self):
         self._close_list()

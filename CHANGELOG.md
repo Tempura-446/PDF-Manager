@@ -4,6 +4,26 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.6.0
+
+The Android app starts again:
+
+- **The Android app ended as soon as it was opened (`proguard-rules.pro`, `ZpdfApp.kt`)**, in every version since 3.2.0, when the tools it is built with changed: they took out a part that Google's library for scanning and text recognition needs before the first screen. **The app can't update itself while it doesn't open: download the new `.apk` below and install it over the old one.** Your library and settings stay.
+- **One broken part no longer stops the app**: if that library can't start, only scanning, text recognition and pairing by QR code are missing; and the app also opens on phones where Android's WebView is off or being updated.
+- **Every build is now started before it's published**: it is installed on an emulated phone, where it has to open, show a PDF, recognise its text and open the QR scanner.
+- The name in the top bar no longer breaks in two on narrow screens.
+
+Long files, much faster:
+
+- **Many tools now use all processor cores (`workers.py`)** and read each page once. For a mixed file of 204 pages on a computer with four cores: PDF to Word 10 s (was 43 s), HTML 9 s (61 s), Markdown 7 s (66 s), EPUB 9 s (70 s), PowerPoint 11 s (46 s), Excel 7 s (18 s), Compare 4 s (19 s), Redline 10 s (20 s), finding bookmarks 5 s (17 s), pictures of the pages 6 s (16 s), tagging 21 s (28 s). 1,000 pages to Word take 52 s.
+- **Compress is about three times as fast on long scans (`scanlayers.py`, `imaging.py`)**: 11 s for the same file (was 36 s), with exactly the same result.
+- **A long file no longer needs several GB of memory**, and Cancel works at once. Short files are done as before.
+- **More exact text in the same converters (`layout.py`)**: letters of fonts that aren't in the PDF no longer depend on what was read before, and fewer spaces are missing or too many in tables.
+
+DXF drawings:
+
+- **PDF to DXF reads more fonts (`dxf.py`)**: letters listed several at a time, or beyond the usual character range.
+
 ## 3.5.0
 
 PDF to Word that keeps the page, and tools that check they did no damage:

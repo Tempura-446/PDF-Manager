@@ -7,7 +7,7 @@ from collections import Counter
 from io import BytesIO
 from pathlib import Path
 
-from pdfmanager import core, looks, progress
+from pdfmanager import core, looks, progress, workers
 from pdfmanager.accessibility.geometry import (
     ARTIFACT, ARTIFACT_BACKGROUND, ARTIFACT_FOOTER, ARTIFACT_HEADER, UNMARKED,
     BOOKMARK_PAGES, CAPTION, DEFAULT_LANG, LANG_RE, NUMBERED_HEADING, PAGE_NUMBER, TABLE_CAPTION,
@@ -744,10 +744,37 @@ def _clear_tags(pdf):
                 del annot["/StructParent"]
 
 
-def _step(done, pages, what):
-    """Progress: reading the pages, then tagging them (two passes)."""
-    progress.report(fraction_in_part=done / (2 * max(pages, 1)))
+def _step(done, pages, what, start=0.5):
+    """Progress: reading the pages, then (from ``start``) tagging them."""
+    page, pages = divmod(done, max(pages, 1)), max(pages, 1)
+    progress.report(fraction_in_part=start + (1 - start) * page[1] / pages if page[0] else page[1] / (2 * pages))
     progress.say(f"{what} page {done % max(pages, 1) + 1} of {pages}")
+
+
+class Tabling:
+    """Finds the tables of single pages, for workers.py: what takes longest
+    in a long file. (Pages that turn out not to be worth it are searched too:
+    that is known only after the page before has been tagged.)"""
+
+    def __init__(self, path, password):
+        from pdfmanager import tables
+
+        self.tables, self.plumber = tables, tables._open(path, password)
+
+    def close(self):
+        self.tables.close(self.plumber)
+
+    def find(self, pages):
+        return [self.one(index, view) for index, view in pages]
+
+    def one(self, index, view):
+        try:
+            page = self.plumber.pages[index]
+            found = _plumber_tables(page, view)
+            page.close()
+            return found
+        except Exception:  # pdfplumber trips on some damaged pages
+            return []
 
 
 def _tag_pages(pdf, path, password, alt, result):
@@ -788,19 +815,26 @@ def _tag_pages(pdf, path, password, alt, result):
     body = _body_size(pages)
     sample = " ".join(s.text for p in pages[:30] for s in p["segs"] if s.role is None)
 
-    from pdfmanager import tables
-
     fonts, forms = {}, {}
     inside = _single_use_forms(pdf)
     stripped = set(inside)  # their old marks go when they're tagged inside
     elements, infos = [], []
+    asked = [(i, info["view"]) for i, info in enumerate(pages) if info["segs"]]
+    crew_size = workers.how_many(len(asked), 0.2)
+    searched, search = {}, None
     try:
-        plumber = tables._open(path, password)
+        if crew_size > 1:
+            answers = workers.over(crew_size, "pdfmanager.accessibility.tagger:Tabling", (str(path), password),
+                                   lambda crew: [found for run in crew.map("find", workers.runs(asked, crew.size),
+                                                                           part=(0.5, 0.9)) for found in run])
+            searched = {i: found for (i, _), found in zip(asked, answers)}
+        else:
+            search = Tabling(path, password)
     except core.PdfManagerError:
-        plumber = None
+        pass  # can't be read for tables
     try:
         for i, page in enumerate(pdf.pages):
-            _step(len(pdf.pages) + i, len(pdf.pages), "tagging")
+            _step(len(pdf.pages) + i, len(pdf.pages), "tagging", 0.5 if search is not None else 0.9)
             info = pages[i]
             obj = page.obj
             resources = _inherited(obj, "/Resources") or pikepdf.Dictionary()
@@ -812,13 +846,8 @@ def _tag_pages(pdf, path, password, alt, result):
                 continue
             units = _Scanner(resources, fonts, forms, inside).run(instructions)
             found = []
-            if plumber is not None and _may_have_tables(info["segs"], units):
-                try:
-                    ppage = plumber.pages[i]
-                    found = _plumber_tables(ppage, info["view"])
-                    ppage.close()
-                except Exception:  # pdfplumber trips on some damaged pages
-                    found = []
+            if _may_have_tables(info["segs"], units):
+                found = search.one(i, info["view"]) if search is not None else searched.get(i, [])
             tagger = _PageTagger(i, page, info["view"], info["segs"], units, found, body)
             tagger.link_texts = info["links"]
             tagger.run(_annotations(obj))
@@ -836,8 +865,8 @@ def _tag_pages(pdf, path, password, alt, result):
                     _strip_xobjects((unit.xobj.get("/Resources") or {}).get("/XObject") or {},
                                     stripped)
     finally:
-        if plumber is not None:
-            tables.close(plumber)
+        if search is not None:
+            search.close()
     _heading_levels([e for e in _walk(elements) if e.S == "P"])
     pages_info = {"infos": infos}
     return elements, pages_info, sample

@@ -13,6 +13,7 @@ Both work on a ``PdfWriter`` in place:
 import logging
 import io
 import math
+import types
 import zlib
 
 from PIL import Image
@@ -71,6 +72,18 @@ def _xobjects(resources):
     return xobjs.get_object() if xobjs is not None else {}
 
 
+def _draws_images(resources, depth=0):
+    """Whether there are pictures among the ``resources``, or in the forms among them."""
+    if depth > 10:
+        return False
+    for ref in _xobjects(resources).values():
+        obj = ref.get_object()
+        subtype = obj.get("/Subtype")
+        if subtype == "/Image" or subtype == "/Form" and _draws_images(obj.get("/Resources"), depth + 1):
+            return True
+    return False
+
+
 def _walk_images(content_owner, resources, pdf, ctm, sizes, depth=0, uses=None):
     """Record the largest drawn size (in points) of every image XObject,
     keyed by object number, and in ``uses`` how many times each is drawn.
@@ -115,8 +128,13 @@ def _walk_images(content_owner, resources, pdf, ctm, sizes, depth=0, uses=None):
 
 
 def image_display_sizes(page, pdf, uses=None):
-    sizes = {}
-    _walk_images(page, page.get("/Resources"), pdf, _IDENTITY, sizes, uses=uses)
+    sizes, resources = {}, page.get("/Resources")
+    try:
+        none = not _draws_images(resources)  # most pages: no need to read their content
+    except Exception:
+        none = False
+    if not none:
+        _walk_images(page, resources, pdf, _IDENTITY, sizes, uses=uses)
     return sizes
 
 
@@ -581,27 +599,45 @@ def _store_layers(writer, obj, encoded):
         obj.decoded_self = None
 
 
-def downsample_images(writer, max_dpi, jpeg_quality, scan_layers=None, keep=()):
+class _Looks:
+    """What is kept of a picture that has been encoded: not its pixels."""
+
+    def __init__(self, image):
+        self.width, self.height = self.size = image.size
+        self.mode = image.mode
+
+
+def downsample_images(writer, max_dpi, jpeg_quality, scan_layers=None, keep=(), memory=None):
     """Downsample/re-encode images. With ``scan_layers`` (a SCAN_LAYERS
     entry), a page's scan is kept as a sharp text shape over a small
     background when that is no larger. The pictures on the pages ``keep``
     (0-based) stay as they are. Returns (images changed, bytes saved,
-    scanned pages kept sharp)."""
+    scanned pages kept sharp). ``memory``: a dict that a second go at the
+    same file with other pages in ``keep`` gets too, to do nothing twice."""
     changed = saved = sharp = 0
+    memory = {} if memory is None else memory
     done = {key for number in keep for key, _ in _page_images(writer.pages[number])}
     # A picture used on several pages is resized for the largest of them.
-    sizes, uses = {}, {}
-    for page in writer.pages:
+    sizes, uses = memory.setdefault("drawn", ({}, {}))
+    for page in writer.pages if not memory.get("looked") else ():
         progress.check()
         for key, (w, h) in image_display_sizes(page, writer, uses).items():
             old = sizes.get(key, (0, 0))
             sizes[key] = (max(old[0], w), max(old[1], h))
+    memory["looked"] = True
     for number, page in enumerate(writer.pages):
         progress.report(number, len(writer.pages), "page")
         for key, obj in _page_images(page):
             if key in done or _skip(obj):
                 continue
             done.add(key)
+            original, before = len(obj._data), (key, len(obj._data), obj._data[:64], obj._data[-64:])
+            if before in memory:
+                gain = _put(writer, obj, *memory[before])
+                if gain is not None:
+                    changed, saved, sharp = changed + 1, saved + gain, sharp + (memory[before][0] == "layers")
+                continue
+            memory[before] = (None, ())
             width, height = int(obj.get("/Width", 0)), int(obj.get("/Height", 0))
             target = None
             drawn_w, drawn_h = sizes.get(key, (0, 0))
@@ -618,7 +654,6 @@ def downsample_images(writer, max_dpi, jpeg_quality, scan_layers=None, keep=()):
                 image = _flatten(_decode(obj, target))
             except Exception:
                 continue
-            original = len(obj._data)
             if target and image.size != target:
                 # Halving first, then Lanczos for the rest: Pillow's own
                 # shortcut, indistinguishable from Lanczos all the way.
@@ -631,14 +666,16 @@ def downsample_images(writer, max_dpi, jpeg_quality, scan_layers=None, keep=()):
                     encoded = _scan_layers(_flatten(_decode(obj)), scan_dpi, scan_layers)
                     size = sum(len(part) for part in (encoded[1], encoded[3], encoded[4])) if encoded else None
                     if size is not None and size < original and size <= SCAN_ALLOWANCE * usual:
-                        _store_layers(writer, obj, encoded)
-                        changed, saved, sharp = changed + 1, saved + original - size, sharp + 1
+                        layers = types.SimpleNamespace(mask=_Looks(encoded[0].mask), ink=_Looks(encoded[0].ink),
+                                                       background=_Looks(encoded[0].background))
+                        memory[before] = ("layers", ((layers, *encoded[1:]),))
+                        saved += _put(writer, obj, *memory[before])
+                        changed, sharp = changed + 1, sharp + 1
                         continue
                 except Exception as _exc:  # the engine never fails a compression
                     logging.getLogger("zpdf").debug("imaging.downsample_images: %s", _exc)
             if len(data) >= original:
                 continue
-            _resize_smask(writer, obj, image.size)
             orig_cs = obj.get("/ColorSpace")
             orig_cs = orig_cs.get_object() if orig_cs is not None else None
             preserve_cs = (
@@ -647,10 +684,26 @@ def downsample_images(writer, max_dpi, jpeg_quality, scan_layers=None, keep=()):
                 and orig_cs[0] in ("/ICCBased", "/CalRGB", "/CalGray")
                 and _plain_components(obj) == {"L": 1, "RGB": 3, "CMYK": 4}.get(image.mode)
             )
-            _store(obj, image, data, filt, space, extra, preserve_colorspace=preserve_cs)
+            memory[before] = ("plain", (_Looks(image), data, filt, space, extra, preserve_cs))
+            saved += _put(writer, obj, *memory[before])
             changed += 1
-            saved += original - len(data)
     return changed, saved, sharp
+
+
+def _put(writer, obj, kind, made):
+    """Put what was made of the picture ``obj`` in its place: bytes saved, or
+    None when it stays as it is."""
+    original = len(obj._data)
+    if kind == "layers":
+        (encoded,) = made
+        _store_layers(writer, obj, encoded)
+        return original - sum(len(part) for part in (encoded[1], encoded[3], encoded[4]))
+    if kind == "plain":
+        image, data, filt, space, extra, preserve_cs = made
+        _resize_smask(writer, obj, image.size)
+        _store(obj, image, data, filt, space, extra, preserve_colorspace=preserve_cs)
+        return original - len(data)
+    return None
 
 
 # --------------------------------------------------------------------------

@@ -158,3 +158,50 @@ def test_build_app_workflow_wires_cross_platform_verifiers():
     assert "verify_app_build.py linux --zip dist/ZPDF-linux.zip --deb dist/zpdf_*.deb" in build_commands
     assert "verify_app_build.py macos --zip dist/ZPDF-macos.zip --dmg dist/ZPDF-*-macos.dmg" in build_commands
     assert "verify_app_build.py android --apk dist/ZPDF-*-android.apk" in android_commands
+
+
+ANDROID = ROOT / "mobile" / "android" / "app"
+
+
+def test_the_finished_android_app_is_started_before_it_is_published():
+    """3.2.0 to 3.5.0 ended at launch: R8 had taken out what ML Kit starts by name, which
+    neither unit tests nor a look into the .apk show."""
+    yaml = pytest.importorskip("yaml")
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "build-app.yml").read_text(encoding="utf-8"))
+    commands = [str(s.get("run") or "") for s in wf["jobs"]["android"]["steps"]]
+    started = next(k for k, run in enumerate(commands) if "android_launch.py" in run)
+    published = next(k for k, run in enumerate(commands) if '"release", "upload"' in run)
+    assert "--apk 'dist/ZPDF-*-android.apk'" in commands[started] and started < published
+
+
+def test_the_android_app_opens_without_ml_kit_or_a_web_view():
+    rules = (ANDROID / "proguard-rules.pro").read_text(encoding="utf-8")
+    assert "-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }" in rules
+    manifest = (ANDROID / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    provider = manifest.partition('android:name="com.google.mlkit.common.internal.MlKitInitProvider"')[2].partition("/>")[0]
+    assert 'tools:node="remove"' in provider and 'android:name=".ZpdfApp"' in manifest
+    code = ANDROID / "src" / "main" / "java" / "com" / "tempura446" / "zpdf"
+    start = (code / "ZpdfApp.kt").read_text(encoding="utf-8")
+    assert start.index("try {") < start.index("MlKit.initialize(this)") < start.index("catch (e: Throwable)")
+    main = (code / "MainActivity.kt").read_text(encoding="utf-8")
+    created = main.partition("override fun onCreate(")[2].partition("\n    }\n")[0]
+    assert "WebView(this)" not in created and "WebView(this)" in main
+
+
+def _launch_check():
+    spec = importlib.util.spec_from_file_location("android_launch", ROOT / "tests" / "e2e" / "android_launch.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("log, wrong", [
+    ("I zpdf: all is well\n", False),
+    ("E AndroidRuntime: FATAL EXCEPTION: main\nE AndroidRuntime: Process: com.tempura446.zpdf, PID: 9\n", True),
+    ("E AndroidRuntime: FATAL EXCEPTION: main\nE AndroidRuntime: Process: com.android.other, PID: 9\n", False),
+    ("W ComponentDiscovery: Invalid component registrar.\n", True),
+])
+def test_the_launch_check_sees_a_crash_and_missing_parts(log, wrong):
+    phone = _launch_check().Phone("adb")
+    phone.run = lambda *args, **options: log
+    assert bool(phone.crash()) is wrong

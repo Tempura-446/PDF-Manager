@@ -41,12 +41,12 @@ def _finish_compression(writer):
 def _compress_once(path, output, level, image_quality, max_dpi, password, sharp_scans, notes, before):
     """Compress, and look at the result (``before``: a looks.Before of the
     file): the pictures of a page that changed are put back as they were."""
-    told = []
-    done = _compress_try(path, output, level, image_quality, max_dpi, password, sharp_scans, told)
+    told, memory = [], {}
+    done = _compress_try(path, output, level, image_quality, max_dpi, password, sharp_scans, told, memory=memory)
     changed = before.changed(output)
     if changed:
         told = []
-        done = _compress_try(path, output, level, image_quality, max_dpi, password, sharp_scans, told, changed)
+        done = _compress_try(path, output, level, image_quality, max_dpi, password, sharp_scans, told, changed, memory)
         still = before.changed(output)
         if still:
             Path(output).unlink(missing_ok=True)
@@ -58,7 +58,7 @@ def _compress_once(path, output, level, image_quality, max_dpi, password, sharp_
     return done
 
 
-def _compress_try(path, output, level, image_quality, max_dpi, password, sharp_scans, notes, keep=()):
+def _compress_try(path, output, level, image_quality, max_dpi, password, sharp_scans, notes, keep=(), memory=None):
     preset_dpi, preset_quality = imaging.COMPRESSION_LEVELS[level]
     asked_dpi, asked_quality = max_dpi, image_quality
     eff_dpi = preset_dpi if max_dpi is None else max_dpi
@@ -72,7 +72,7 @@ def _compress_try(path, output, level, image_quality, max_dpi, password, sharp_s
             layers = imaging.SCAN_LAYERS.get(level) if sharp_scans else None
             if layers:
                 layers = (asked_dpi or layers[0], asked_quality or layers[1], *layers[2:])
-            sharp = imaging.downsample_images(writer, eff_dpi, eff_quality or 85, layers, keep)[2]
+            sharp = imaging.downsample_images(writer, eff_dpi, eff_quality or 85, layers, keep, memory)[2]
             if sharp:
                 notes.append(f"{sharp} scanned page{'s' if sharp != 1 else ''} kept sharp")
         _finish_compression(writer)

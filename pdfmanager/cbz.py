@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
-from pdfmanager import core, progress
+from pdfmanager import core, progress, workers
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
 MAX_CBZ_ENTRIES = 2500
@@ -305,6 +305,36 @@ def cbz_to_pdf(cbz_path, output_pdf, *, rtl_viewer="auto"):
     return {"pages": len(used_names), "entries": used_names, "rtl": is_rtl, "output": str(dst)}
 
 
+class Drawing:
+    """Pages drawn and encoded as pictures, for workers.py."""
+
+    def __init__(self, path, password, dpi, options):
+        import pypdfium2 as pdfium
+
+        self.dpi, self.options = dpi, options
+        with core.PDFIUM_LOCK:
+            self.doc = pdfium.PdfDocument(path, password=password)
+
+    def close(self):
+        with core.PDFIUM_LOCK:
+            self.doc.close()
+
+    def pictures(self, indices):
+        found = []
+        for index in indices:
+            progress.check()
+            with core.PDFIUM_LOCK:
+                page = self.doc[index]
+                try:
+                    image = page.render(scale=core.render_scale(page, float(self.dpi) / 72.0)).to_pil().convert("RGB")
+                finally:
+                    page.close()
+            data = io.BytesIO()
+            image.save(data, **self.options)
+            found.append(data.getvalue())
+        return found
+
+
 def pdf_to_cbz(
     pdf_path,
     output_cbz,
@@ -316,8 +346,6 @@ def pdf_to_cbz(
     comic_info=None,
 ):
     """Export a PDF as a standards-compliant ``.cbz`` comic/manga archive."""
-    import pypdfium2 as pdfium
-
     src = Path(pdf_path)
     dst = Path(output_cbz)
     fmt_key = str(image_format or "webp").strip().lower()
@@ -329,11 +357,8 @@ def pdf_to_cbz(
         ext, pil_fmt = "webp", "WEBP"
 
     # Validate password / readability via core.open_pdf first
-    core.open_pdf(src, password=password)
+    total = len(core.open_pdf(src, password=password).pages)
     dst.parent.mkdir(parents=True, exist_ok=True)
-
-    import collections
-    import concurrent.futures
 
     save_kwargs = {"format": pil_fmt}
     if pil_fmt in ("JPEG", "WEBP"):
@@ -341,58 +366,29 @@ def pdf_to_cbz(
     if pil_fmt == "WEBP":
         save_kwargs["method"] = 4
 
-    def _encode_page(pil_img):
-        buf = io.BytesIO()
-        pil_img.save(buf, **save_kwargs)
-        return buf.getvalue()
-
-    with core.PDFIUM_LOCK:
-        doc = pdfium.PdfDocument(str(src), password=password)
-        total = len(doc)
-
     pad = max(4, len(str(max(1, total))))
-    workers = min(4, max(1, os.cpu_count() or 2))
-    max_in_flight = workers * 2
     fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".part", dir=dst.parent)
     os.close(fd)
-    try:
+
+    def job(crew):
         with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_STORED) as zf:
-            pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
-            try:
-                pending = collections.deque()
-                for idx in range(total):
-                    progress.check()
-                    progress.report(idx, max(1, total), "exporting CBZ page")
-                    with core.PDFIUM_LOCK:
-                        pg = doc[idx]
-                        try:
-                            r_scale = core.render_scale(pg, float(dpi) / 72.0)
-                            pil_img = pg.render(scale=r_scale).to_pil().convert("RGB")
-                        finally:
-                            pg.close()
-                    pending.append((idx, pool.submit(_encode_page, pil_img)))
-                    if len(pending) >= max_in_flight:
-                        done_idx, fut = pending.popleft()
-                        zf.writestr(f"{done_idx + 1:0{pad}d}.{ext}", fut.result())
-                while pending:
-                    progress.check()
-                    done_idx, fut = pending.popleft()
-                    zf.writestr(f"{done_idx + 1:0{pad}d}.{ext}", fut.result())
-                pool.shutdown(wait=True)
-            except BaseException:
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
+            written = 0
+            for pictures in crew.map("pictures", workers.runs(range(total), crew.size, longest=4)):
+                for picture in pictures:
+                    written += 1
+                    zf.writestr(f"{written:0{pad}d}.{ext}", picture)
             if comic_info and isinstance(comic_info, dict):
                 meta = dict(comic_info)
                 meta.setdefault("PageCount", total)
                 zf.writestr("ComicInfo.xml", _build_comic_info_xml(meta))
+
+    try:
+        workers.over(workers.how_many(total, 0.25 * (float(dpi) / 150) ** 2), "pdfmanager.cbz:Drawing",
+                     (str(src), password, dpi, save_kwargs), job)
         os.replace(tmp_name, dst)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
-    finally:
-        with core.PDFIUM_LOCK:
-            doc.close()
 
     return {"pages": total, "format": ext, "output": str(dst)}
 

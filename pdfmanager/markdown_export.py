@@ -272,14 +272,13 @@ def _render_markdown(source_name, pages_items, title, meta=None, output=None,
                     stats["blocks"] += 1
             elif kind == "image" and extract_images and assets_dir is not None:
                 flush_list()
-                img = item.get("image")
-                if img is not None:
+                if item.get("data"):
                     progress.check()
                     assets_dir.mkdir(parents=True, exist_ok=True)
                     img_on_page += 1
                     fig_num += 1
                     fname = f"page{page_idx}_img{img_on_page}.png"
-                    img.save(assets_dir / fname, format="PNG")
+                    (assets_dir / fname).write_bytes(item["data"])
                     rel = f"{urllib.parse.quote(assets_dir.name)}/{urllib.parse.quote(fname)}"
                     page_blocks.append(f"![Figure {fig_num}]({rel})")
                     stats["images"] += 1
@@ -299,7 +298,7 @@ def _render_markdown(source_name, pages_items, title, meta=None, output=None,
 
 def to_markdown_text(path, password=None, pages=None, page_breaks=False, front_matter=False):
     """Convert a PDF to a Markdown string without writing to disk."""
-    title, pages_items = webpage.flow(path, password=password, pages=pages)
+    title, pages_items = webpage.flow(path, password=password, pages=pages, pictures=None)
     meta = _read_metadata(path, password) if front_matter else None
     text, _ = _render_markdown(Path(path).name, pages_items, title, meta=meta,
                                extract_images=False, page_breaks=page_breaks,
@@ -318,7 +317,8 @@ def pdf_to_markdown(path, output, password=None, pages=None, extract_images=Fals
     out = Path(output)
     if out.is_dir():
         raise core.PdfManagerError(f"{out} is a folder; give the name of the file to write")
-    title, pages_items = webpage.flow(path, password=password, pages=pages)
+    title, pages_items = webpage.flow(path, password=password, pages=pages,
+                                       pictures="png" if extract_images else None)
     meta = _read_metadata(path, password) if front_matter else None
     text, stats = _render_markdown(Path(path).name, pages_items, title, meta=meta,
                                    output=out, extract_images=extract_images,

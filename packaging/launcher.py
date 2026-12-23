@@ -137,6 +137,12 @@ def self_test(result_file, *, require_frozen_extras=True):
             filetools.repair(src, tmp_dir / "repaired.pdf")
             for name in ("test.pptx", "test.html", "repaired.pdf"):
                 assert (tmp_dir / name).stat().st_size, f"{name} is empty"
+            # 3.6.0: long files are shared out to more processes, which are this program again.
+            from pdfmanager import workers
+
+            size, answers = workers.over(2, "pdfmanager.redline:Reading", (str(src), None),
+                                         lambda crew: (crew.size, list(crew.map("clauses", [[0], [0]]))))
+            assert size == 2 and answers == [[["ZPDF self-test"]]] * 2, f"workers don't start: {size}, {answers}"
 
             if require_frozen_extras:
                 # 0.14.0: OCR's built-in engine, with its models and ONNX Runtime's
