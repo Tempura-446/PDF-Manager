@@ -23,7 +23,8 @@ class Look(NamedTuple):
     """How a run looks. ``size`` in half points, ``spacing`` twips added to
     each letter, ``scale`` its width in percent, ``href`` a web address or
     "#page-N"; ``vanish``: Word's hidden text;
-    ``shift``: half points above (or below) the line."""
+    ``shift``: half points above (or below) the line; ``rtl``: read from the
+    right."""
     family: str = "Arial"
     size: int = 20
     bold: bool = False
@@ -36,6 +37,7 @@ class Look(NamedTuple):
     href: str = None
     vanish: bool = False
     shift: int = 0
+    rtl: bool = False
 
 
 class Run(NamedTuple):
@@ -46,14 +48,15 @@ class Run(NamedTuple):
 
 
 class Para:
-    """A paragraph; x positions count from the left of what it is in."""
+    """A paragraph; x positions count from the left of what it is in, or
+    from the right when it is read from there (``rtl``: left is then right)."""
 
     def __init__(self, runs=(), line=240, before=0, left=0, right=0, first=0, align="left", tabs=(), level=0,
-                 item=False, frame=None):
+                 item=False, frame=None, rtl=False):
         self.runs, self.line, self.before = list(runs), line, before
         self.left, self.right, self.first, self.align = left, right, first, align
         self.tabs = list(tabs)      # [(position, "left" | "right" | "center", leader or None)]
-        self.level, self.item = level, item
+        self.level, self.item, self.rtl = level, item, rtl
         self.frame = frame          # (x, y, width, height) on the page: out of the text's flow
 
 
@@ -226,7 +229,10 @@ class _Writer:
         out, plain = [], self.plain
         if look.family != plain.family:
             out.append(_fonts(look.family))
-        out += ["<w:b/>"] * look.bold + ["<w:i/>"] * look.italic + ["<w:vanish/>"] * look.vanish
+        for tag, on in (("b", look.bold), ("bCs", look.bold and look.rtl), ("i", look.italic),
+                        ("iCs", look.italic and look.rtl), ("vanish", look.vanish)):
+            if on:
+                out.append(f"<w:{tag}/>")
         if look.color != "000000":
             out.append(f'<w:color w:val="{look.color}"/>')
         if look.spacing:
@@ -241,6 +247,8 @@ class _Writer:
             out.append('<w:u w:val="single"/>')
         if look.raised:
             out.append(f'<w:vertAlign w:val="{"superscript" if look.raised > 0 else "subscript"}"/>')
+        if look.rtl:
+            out.append("<w:rtl/>")
         return f'<w:rPr>{"".join(out)}</w:rPr>' if out else ""
 
     def _link(self, href):
@@ -294,6 +302,8 @@ class _Writer:
             out.append("<w:tabs>" + "".join(
                 f'<w:tab w:val="{kind}"{f" w:leader={chr(34)}{leader}{chr(34)}" if leader else ""} '
                 f'w:pos="{round(at)}"/>' for at, kind, leader in sorted(para.tabs, key=lambda t: t[0])) + "</w:tabs>")
+        if para.rtl:
+            out.append("<w:bidi/>")
         out.append(f'<w:spacing w:before="{round(para.before)}" w:after="0" w:line="{max(1, round(para.line))}" '
                    'w:lineRule="exact"/>')
         left, right, start = round(para.left), round(para.right), round(para.first)

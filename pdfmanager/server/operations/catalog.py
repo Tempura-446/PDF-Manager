@@ -694,8 +694,8 @@ OPERATIONS = [
                             ["basic", "Built-in — text that flows, without the layout"],
                             ["layout", "Exact layout — needs LibreOffice; text in boxes"],
                             ["word", "Microsoft Word only"]],
-                   hint="The built-in converter keeps each page as it looks, with text and tables "
-                        "you can edit. Choose text that flows to get plain paragraphs to rework.")]},
+                   hint="The built-in converter keeps each page as it looks, with headings, lists, tables "
+                        "and pictures you can edit. Choose text that flows to rework the text itself.")]},
     # PDF → Excel: the tables in a PDF (pdfmanager/tables.py)
     {"id": "to-excel", "group": "Convert", "label": "PDF → Excel", "files": "pdf",
      "help": "Put the tables in PDFs into an Excel workbook, with numbers as numbers, or into "

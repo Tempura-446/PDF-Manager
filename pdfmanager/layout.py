@@ -122,9 +122,120 @@ class Char:
                 self.hidden, self.link, self.raised)
 
 
+def right_to_left(text):
+    """Whether a letter is of a script read from the right (Hebrew, Arabic)."""
+    ch = text[:1]
+    return ("\u0590" <= ch <= "\u08ff" or "\ufb1d" <= ch <= "\ufefc" or "\U00010800" <= ch <= "\U00010fff") \
+        and unicodedata.bidirectional(ch) in ("R", "AL")
+
+
+def as_set(chars):
+    """``chars`` (in reading order, as pdfium gives them) with each line that
+    holds right-to-left text put in the order of the page, left to right:
+    lines, columns and tables are worked out from places."""
+    out, k = [], 0
+    while k < len(chars):
+        first, end = chars[k], k + 1
+        while end < len(chars) and chars[end].angle == first.angle and \
+                abs(chars[end].base - chars[end - 1].base) <= 0.3 * max(chars[end].size, chars[end - 1].size):
+            end += 1
+        row = chars[k:end]
+        k = end
+        if not any(right_to_left(c.text) for c in row):
+            out += row
+            continue
+        order = sorted(range(len(row)), key=lambda i: (round((row[i].x0 + row[i].x1) / 2, 1), i))
+        for n in range(1, len(order)):  # lam and alef, one letter to look at: lam is read first
+            u, v = row[order[n - 1]], row[order[n]]
+            if u.text == "\u0644" and v.text in _ALEFS and abs(u.x0 - v.x0) < 0.05:
+                order[n - 1], order[n] = order[n], order[n - 1]
+        spaces = [row[order[0]].space and order[0] == 0]
+        for i, j in zip(order, order[1:]):  # neighbours on the page: the space between them
+            spaces.append(row[max(i, j)].space if abs(i - j) == 1 else
+                          row[j].x0 - row[i].x1 > 0.12 * max(row[i].size, row[j].size))
+        row = [row[i] for i in order]
+        for c, space in zip(row, spaces):
+            c.space = space
+        # Some programs store brackets as they look, others as they are meant.
+        signs = [c for c, kind in zip(row, directions(row)[0]) if kind == "R" and c.text in _MIRRORED]
+        if len(signs) > 1 and signs[-1].text in ")]}\u00bb>" and signs[0].text in "([{\u00ab<":
+            for c in signs:
+                c.text = _MIRRORED[c.text]
+        out += row
+    return out
+
+
+_ALEFS = ("\u0622", "\u0623", "\u0625", "\u0627")
+_MIRRORED = dict(zip("()[]{}\u00ab\u00bb<>", ")(][}{\u00bb\u00ab><"))
+
+
+def directions(chars):
+    """(the direction of each character: "R", "L" or "N" (figures), that of
+    most of the line)."""
+    kinds = []  # "R", "L", "N" (figures) or "" (signs)
+    for c in chars:
+        kind = unicodedata.bidirectional(c.text[:1])
+        kinds.append("R" if kind in ("R", "AL") else kind[0] if kind == "L" else "N" if kind in ("EN", "AN") else "")
+    mostly = "R" if kinds.count("R") >= kinds.count("L") else "L"
+    for k, kind in enumerate(kinds):  # a sign in a figure or a word ("4,500")
+        if not kind and 0 < k < len(kinds) - 1 and not (chars[k].space or chars[k + 1].space) \
+                and kinds[k - 1] == kinds[k + 1] in ("N", "L"):
+            kinds[k] = kinds[k - 1]
+    k = 0
+    while k < len(kinds):  # signs between two of a kind are of that kind, others go with the line
+        end = k
+        while end < len(kinds) and not kinds[end]:
+            end += 1
+        if end > k:
+            sides = {("R" if s == "N" else s) for s in (kinds[k - 1] if k else mostly,
+                                                        kinds[end] if end < len(kinds) else mostly)}
+            kinds[k:end] = [sides.pop() if len(sides) == 1 else mostly] * (end - k)
+        k = max(end, k + 1)
+    if mostly == "R":  # "Acme Ltd 12": figures go with Latin words beside them
+        for k in range(1, len(kinds)):
+            if kinds[k] == "N" and kinds[k - 1] == "L":
+                kinds[k] = "L"
+    return kinds, mostly
+
+
+def reading_order(chars):
+    """[(character, whether a space goes before it)] of a line with
+    right-to-left text: from the order of the page to the order it is read
+    in. Figures and words in Latin letters in it keep theirs."""
+    kinds, mostly = directions(chars)
+    spans = []  # [kind, [index]] of neighbours of a kind
+    for k, kind in enumerate(kinds):
+        if spans and spans[-1][0] == kind:
+            spans[-1][1].append(k)
+        else:
+            spans.append([kind, [k]])
+    order, turned = [], []
+    for kind, span in spans:
+        if kind == "L" and mostly == "L":
+            order += [*reversed(turned), span]
+            turned = []
+        else:
+            turned.append(span[::-1] if kind == "R" else span)
+    order += reversed(turned)
+    out, before = [], None
+    for span in order:
+        # The space of a character is the one to its left on the page.
+        space = before is not None and chars[max(min(span), min(before))].space
+        for n, k in enumerate(span):
+            if n:
+                space = chars[max(k, span[n - 1])].space
+            out.append((chars[k], space))
+        before = span
+    return out
+
+
 class Line:
     """Characters on one baseline. x0/x1 and base are along and across the
-    line's direction (for upright text: x and the baseline's y)."""
+    line's direction (for upright text: x and the baseline's y). ``chars``
+    are in the order of the page, left to right; ``rtl``: some are read
+    from the right."""
+
+    rtl = False
 
     def __init__(self, char):
         self.chars = [char]
@@ -235,16 +346,25 @@ class Line:
             end = max(end, c.x1)
         return end - self.chars[0].x0
 
+    def read(self, start=0, end=None):
+        """[(character, whether a space goes before it)] in the order they are read in."""
+        chars = self.chars[start:end]
+        if self.rtl:
+            return reading_order(chars)
+        return [(c, c.space and i > 0) for i, c in enumerate(chars)]
+
     @property
     def text(self):
+        if self.rtl:
+            return "".join((" " if space else "") + c.text for c, space in self.read())
         return "".join((" " if c.space and i else "") + c.text for i, c in enumerate(self.chars))
 
     def runs(self, start=0, end=None):
         """[(text, a Char with the run's look)]: the line (or its characters
         ``start`` to ``end``) in runs of the same look."""
         out = []
-        for i, c in enumerate(self.chars[start:end]):
-            text = (" " if c.space and i else "") + c.text
+        for c, space in self.read(start, end):
+            text = (" " if space else "") + c.text
             if out and out[-1][1].style() == c.style():
                 out[-1][0] += text
             elif out and text.startswith(" "):
@@ -269,7 +389,7 @@ class Line:
         """When the line starts with a list marker (a bullet, "1.", "a)")
         set apart from its text: (index of the text's first character, its
         x). Otherwise None."""
-        if not LIST_ITEM.match(self.text):
+        if self.rtl or not LIST_ITEM.match(self.text):
             return None
         for k in range(1, len(self.chars)):
             c = self.chars[k]
@@ -447,7 +567,11 @@ def lines_of(chars, rules=()):
         else:
             cur = Line(char)
             lines.append(cur)
-    return _merge_pieces(lines, rules)
+    lines = _merge_pieces(lines, rules)
+    for line in lines:
+        if any(right_to_left(c.text) for c in line.chars):
+            line.rtl = True
+    return lines
 
 
 def blocks_of(lines):
@@ -858,7 +982,7 @@ def _chars(textpage, geometry):
         else:
             # The width its font gives it: the box holds what leans out too.
             font = raw.FPDFTextObj_GetFont(obj)
-            at = (ctypes.addressof(font.contents), ch) if font else None
+            at = (ctypes.addressof(font.contents), ch) if font and not right_to_left(ch) else None
             if at and at not in widths:
                 raw.FPDFFont_GetGlyphWidth(font, ord(ch[0]), 1.0, ctypes.byref(width))
                 widths[at] = width.value if len(ch) == 1 else 0.0
@@ -871,7 +995,7 @@ def _chars(textpage, geometry):
         c.link, c.space, c.raised = None, space, 0  # raised: 1 a raised mark, -1 a lowered one
         space = False
         chars.append(c)
-    return chars
+    return as_set(chars)
 
 
 SEEN_DPI = 72  # the page drawn to tell which text shows

@@ -723,7 +723,8 @@ def _op_office_and_exports(ctx: FileOpContext):
         said = len(ctx.notes)
         _, engine = office.pdf_to_word(ctx.src, ctx.out, ctx.opts.get("engine") or "auto", ctx.password, notes=ctx.notes)
         if engine == "basic" and (ctx.opts.get("engine") or "auto") == "auto" and len(ctx.notes) == said:
-            ctx.notes.append("Converted with the built-in converter. For a more editable result, install Microsoft Word.")
+            ctx.notes.append(f"{ctx.src.name} is a scan with recognised text, so its text was converted "
+                             "without its layout.")
     elif ctx.op == "to-excel":
         return _to_excel(ctx.src, ctx.out_dir, ctx.opts, ctx.password, ctx.notes)
     elif ctx.op == "quantities":

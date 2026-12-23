@@ -492,6 +492,49 @@ def test_chinese_and_arabic_are_kept(tmp_path):
     assert doc.texts() == ["图书馆的新计划", "The plan for the library"]
 
 
+def lettered(path, lines, letters):
+    """A PDF with ``lines`` [(x, y, text)] as they look on the page, left to right. A
+    font has no Hebrew here: other letters stand for ``letters`` {code: text}."""
+    pdf(path, lambda c: [c.drawString(x, y, text) for x, y, text in lines])
+    cmap = ("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /H def 1 begincodespacerange "
+            f"<00> <FF> endcodespacerange {len(letters)} beginbfchar "
+            + " ".join(f"<{ord(k):02X}> <{v.encode('utf-16-be').hex()}>" for k, v in letters.items())
+            + " endbfchar endcmap CMapName currentdict /CMap defineresource pop end end")
+    with pikepdf.open(path, allow_overwriting_input=True) as p:
+        for font in p.pages[0].Resources.Font.values():
+            font.ToUnicode = p.make_stream(cmap.encode())
+        p.save(path)
+    return path
+
+
+HEBREW = {**{chr(97 + k): chr(0x5D0 + k) for k in range(26)}, **{c: c for c in " 0123456789.,:()ACLTME"}}
+
+
+def test_text_read_from_the_right(tmp_path):
+    """"cba" on the page is alef, bet, gimel, read from the right; figures and Latin words
+    in it keep their order, and Word is told which way the paragraph goes."""
+    src = lettered(tmp_path / "in.pdf", [(300, 700, ".fed ACME ihg 4,500 cba"), (72, 600, "ACME LTD")], HEBREW)
+    abc, defe, ghi = "\u05d0\u05d1\u05d2", "\u05d3\u05d4\u05d5", "\u05d6\u05d7\u05d8"
+    doc = Docx(wordpage.convert(src, tmp_path / "out.docx"))
+    assert doc.texts() == [f"{abc} 4,500 {ghi} ACME {defe}.", "ACME LTD"]
+    p = doc.find("4,500")
+    assert p.find(f"{W}pPr/{W}bidi") is not None and doc.find("LTD").find(f"{W}pPr/{W}bidi") is None
+    assert "rtl" in look(p, abc) and "rtl" not in look(p, "ACME")
+    ind = p.find(f"{W}pPr/{W}ind")
+    margin = int(doc.body.find(W + "sectPr").find(W + "pgMar").get(W + "right"))
+    width = canvas.Canvas("x").stringWidth(".fed ACME ihg 4,500 cba", "Helvetica", 12)
+    assert (margin + int(ind.get(W + "left"))) / 20 == pytest.approx(612 - 300 - width, abs=1), "from the right"
+
+
+def test_markdown_and_html_read_from_the_right_too(tmp_path):
+    from pdfmanager import layout
+
+    src = lettered(tmp_path / "in.pdf", [(300, 700, ")cb( 12 fed cba"), (300, 680, "ihg")], HEBREW)
+    with layout.Document(src) as doc:
+        first, second = [line.text for line in doc.page(0).lines]
+    assert first == "\u05d0\u05d1\u05d2 \u05d3\u05d4\u05d5 12 (\u05d1\u05d2)" and second == "\u05d6\u05d7\u05d8"
+
+
 # -- files with something wrong ------------------------------------------------------------------------
 
 def test_empty_pages_stay_and_an_empty_file_converts(tmp_path):
@@ -541,3 +584,20 @@ def test_the_writer_leaves_nothing_behind_when_it_fails(tmp_path, monkeypatch):
 def test_letters_xml_cannot_hold_are_left_out(tmp_path):
     sheet = docxwrite.Sheet(612, 792, [docxwrite.Para([docxwrite.Run("a\x00b\x0b <&> \ud800c", docxwrite.Look())])])
     assert Docx(docxwrite.write([sheet], tmp_path / "a.docx", title="x\x01y <b>")).texts() == ["ab <&> c"]
+
+
+def test_the_app_says_why_a_scan_lost_its_layout(tmp_path, monkeypatch):
+    from pdfmanager import gui
+
+    def draw(c):
+        c.drawImage(ImageReader(Image.new("RGB", (60, 80), "white")), 0, 0, 612, 792)
+        t = c.beginText(72, 700)
+        t.setTextRenderMode(3)
+        t.textLine("Text that was recognised on a scanned page")
+        c.drawText(t)
+
+    monkeypatch.setattr(office, "has_word", lambda: False)
+    work, notes = tmp_path / "work", []
+    work.mkdir()
+    gui.run_operation("to-word", [pdf(tmp_path / "scan.pdf", draw)], {}, work=work, notes=notes)
+    assert notes == ["scan.pdf is a scan with recognised text, so its text was converted without its layout."]

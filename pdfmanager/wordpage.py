@@ -214,13 +214,14 @@ class _Thing:
 
 
 class _Text:
-    """A paragraph to be: ``rows`` are lines, each a list of _Pieces."""
+    """A paragraph to be: ``rows`` are lines, each a list of _Pieces.
+    ``rtl``: it is read from the right, and its places count from there."""
 
     def __init__(self, rows, bases, size, left, right, first, align="left", spacing=None, tabs=(), level=0,
-                 item=False, breaks=()):
+                 item=False, breaks=(), rtl=False):
         self.rows, self.bases, self.size, self.spacing = rows, bases, size, spacing
         self.left, self.right, self.first, self.align, self.tabs = left, right, first, align, tabs
-        self.level, self.item, self.breaks = level, item, breaks
+        self.level, self.item, self.breaks, self.rtl = level, item, breaks, rtl
 
     @property
     def top(self):
@@ -583,7 +584,11 @@ class _Reader:
 
     def _row(self, lines, x0, x1):
         """Lines on one row (or one line) as a paragraph with tab stops."""
-        pieces = sorted((p for ln in lines for p in self.pieces(ln)), key=lambda p: p.x0)
+        rtl = _from_right(lines)
+        pieces = [p for ln in lines for p in self.pieces(ln)]
+        if rtl:
+            pieces = [_Piece(x0 + x1 - p.x1, x0 + x1 - p.x0, p.chars, p.leader, p.line) for p in pieces]
+        pieces.sort(key=lambda p: p.x0)
         kept, end = [], None
         for piece in pieces:  # set over the one before: it gets a place of its own
             if end is not None and piece.x0 < end - 0.35 * lines[0].size and piece.chars:
@@ -599,9 +604,9 @@ class _Reader:
         if len(kept) == 1 and not first.leader:
             middle, wide = (first.x0 + first.x1) / 2, first.x1 - first.x0
             if abs(middle - (x0 + x1) / 2) <= 1.0 and first.x0 - x0 > size:
-                return _Text([kept], [base], size, 0, 0, 0, "center", level=level)
+                return _Text([kept], [base], size, 0, 0, 0, "center", level=level, rtl=rtl)
             if x1 - first.x1 <= 1.0 and first.x0 - x0 > max(size, 0.35 * (x1 - x0)) and wide < 0.6 * (x1 - x0):
-                return _Text([kept], [base], size, 0, x1 - first.x1, 0, "right", level=level)
+                return _Text([kept], [base], size, 0, x1 - first.x1, 0, "right", level=level, rtl=rtl)
         tabs = []
         for before, piece in zip(kept, kept[1:]):
             if piece.leader:
@@ -616,7 +621,7 @@ class _Reader:
         # Room to spare: a line that turns out wider mustn't wrap.
         spare = 0.2 if any(webpage._CJK.match(c.text) for c in kept[-1].chars) else 0.06
         right = min(0.0, x1 - max(p.x1 for p in kept) - max(0.5 * size, spare * (kept[-1].x1 - kept[-1].x0)))
-        return _Text([kept], [base], size, first.x0 - x0, right, 0, tabs=tabs, level=level, item=item)
+        return _Text([kept], [base], size, first.x0 - x0, right, 0, tabs=tabs, level=level, item=item, rtl=rtl)
 
     def _paragraph(self, thing, lines, k, x0, x1, lead=()):
         """Lines of running text as a paragraph. ``lead``: pieces before the
@@ -625,7 +630,7 @@ class _Reader:
             node = self._row(lines, x0, x1)
             if thing.align == "ctr" and node.align == "left" and len(thing.lines) > 1 and not node.tabs:
                 node = self._centred([lines[0]], thing, x0, x1, node.level)
-            elif node.align != "left" and thing.align in ("l", "just") and len(thing.lines) > 1:
+            elif node.align != "left" and not node.rtl and thing.align in ("l", "just") and len(thing.lines) > 1:
                 node.align, node.left, node.right = "left", lines[0].x0 - x0, min(0, x1 - lines[0].x1 - 2)
             return node
         after = thing.paragraphs[k + 1] if k + 1 < len(thing.paragraphs) else None
@@ -636,6 +641,15 @@ class _Reader:
         size = max(ln.main_size for ln in lines)
         gaps = [b.base - a.base for a, b in zip(lines, lines[1:])]
         spacing = statistics.fmean(gaps) if gaps else thing.spacing
+        if not lead and _from_right(lines):
+            start = max(ln.x1 for ln in lines[1:]) if lines[1:] else lines[0].x1
+            just = self._justified(thing, lines, x0, True)
+            end = min(ln.x0 for ln in lines[:-1]) if just else None
+            rows, room, breaks = self._fit(lines, None, start - end if just else None,
+                                           lines[0].x0 + lines[0].x1 - start)
+            return _Text(rows, [ln.base for ln in lines], size, x1 - start, start - room - x0, start - lines[0].x1,
+                         "both" if just else "left", spacing if len(lines) > 1 else None, level=level, item=item,
+                         breaks=breaks, rtl=True)
         if thing.align == "r" and not lead and not item:
             left = min(ln.x0 for ln in lines)
             rows, room, breaks = self._fit(lines, None, thing.x1 - left)
@@ -655,18 +669,20 @@ class _Reader:
         return _Text(rows, [ln.base for ln in lines], size, left - x0, x1 - left - room, start - left,
                      "both" if just else "left", spacing if len(lines) > 1 else None, tabs, level, item, breaks)
 
-    def _justified(self, thing, lines, x1):
-        """Whether all lines but the last end at one edge, their words set
-        apart to get there."""
-        ends = [ln.x1 for ln in lines[:-1]]
-        if not ends or max(ends) - min(ends) > 1.0 or lines[-1].x1 > max(ends) + 1.0:
+    def _justified(self, thing, lines, edge, rtl=False):
+        """Whether all lines but the last end at one edge (``edge`` is their
+        region's), their words set apart to get there."""
+        side = (lambda box: -box.x0) if rtl else (lambda box: box.x1)
+        ends = [side(ln) for ln in lines[:-1]]
+        if not ends or max(ends) - min(ends) > 1.0 or side(lines[-1]) > max(ends) + 1.0:
             return False
         if thing.align == "just" and len(ends) > 1:
             return True
-        near = min(abs(max(ends) - x1), abs(max(ends) - thing.x1) if len(thing.lines) > len(lines) else 99)
+        near = min(abs(max(ends) - (-edge if rtl else edge)),
+                   abs(max(ends) - side(thing)) if len(thing.lines) > len(lines) else 99)
         apart = [ln.x1 - ln.x0 - self.type.width(ln.chars) for ln in lines[:-1]]
         return near <= 1.5 and all(a > -0.01 * (ln.x1 - ln.x0) for a, ln in zip(apart, lines)) and \
-            max(apart) > 0.004 * (max(ends) - lines[0].x0)
+            max(apart) > 0.004 * (lines[0].x1 - lines[0].x0)
 
     def _centred(self, lines, thing, x0, x1, level):
         middle = statistics.fmean((ln.x0 + ln.x1) / 2 for ln in thing.lines)
@@ -676,7 +692,7 @@ class _Reader:
         gaps = [b.base - a.base for a, b in zip(lines, lines[1:])]
         return _Text(rows, [ln.base for ln in lines], max(ln.main_size for ln in lines), middle - room / 2 - x0,
                      x1 - middle - room / 2, 0, "center", statistics.fmean(gaps) if gaps else None, level=level,
-                     breaks=breaks)
+                     breaks=breaks, rtl=_from_right(lines))
 
     def _fit(self, lines, first=None, room=None, left=None):
         """(rows of pieces, the width to set them in, the lines after which a
@@ -703,9 +719,9 @@ class _Reader:
                 width[0] += lines[0].x0 - left
         longer = []           # the width a line would have with the next one's first word
         for k, (a, b) in enumerate(zip(lines, lines[1:])):
-            word = [b.chars[0]]
-            for c in b.chars[1:]:
-                if c.space:
+            word = []
+            for c, space in b.read():
+                if space and word:
                     break
                 word.append(c)
                 if c.text in "-‐–—":
@@ -795,12 +811,18 @@ class _Reader:
                     add("\t\t" if gap > 0.4 * node.size else " \t" if gap > 0.15 * node.size else "\t", look)
                     continue
                 spacing = self._spacing(piece, node)
-                for i, c in enumerate(piece.chars):
+                order, kinds = [(c, c.space) for c in piece.chars], {}
+                if line.rtl:
+                    order = layout.reading_order(piece.chars)
+                    kinds = {id(c): kind != "L" for c, kind in zip(piece.chars, layout.directions(piece.chars)[0])}
+                for i, (c, space) in enumerate(order):
                     look = self.look(c, main, spacing, line.base)
+                    if kinds.get(id(c)):
+                        look = look._replace(rtl=True)
                     if i == 0 and n:
                         close = _close(row[n - 1], piece, node.size)
                         add(" " if close else "\t", (out[-1].look if out else look)._replace(under=False, href=None))
-                    elif c.space and i:
+                    elif space and i:
                         before = out[-1].look if out else look
                         add(" ", before if before.raised == 0 else look._replace(raised=0))
                     add(c.text, look)
@@ -854,9 +876,18 @@ def _figure(piece):
     return any(c.isdigit() for c in text) and not any(c.isalpha() for c in text)
 
 
+def _from_right(lines):
+    """Whether most of the text is read from the right."""
+    if not any(ln.rtl for ln in lines):
+        return False
+    letters = [layout.right_to_left(c.text) for ln in lines for c in ln.chars if c.text[:1].isalpha()]
+    return sum(letters) >= 0.5 * len(letters)
+
+
 def _line_of(piece):
     line = layout.Line(piece.chars[0])
-    line.chars, line.x1, line.angle = list(piece.chars), piece.x1, piece.line.angle
+    line.chars, line.x1, line.angle = list(piece.chars), max(c.x1 for c in piece.chars), piece.line.angle
+    line.rtl = piece.line.rtl
     line.size, line.base = piece.line.size, piece.line.base
     return line
 
@@ -929,7 +960,8 @@ def _settle_text(reader, out, node, y, follows):
             return y
     before = min(before, 31000)
     out.append(Para(reader.runs(node), line, before, _tw(node.left), _tw(node.right), _tw(node.first), node.align,
-                    [(_tw(at), kind, leader) for at, kind, leader in node.tabs], node.level, node.item))
+                    [(_tw(at), kind, leader) for at, kind, leader in node.tabs], node.level, node.item,
+                    rtl=node.rtl))
     return y + before + line * count
 
 
@@ -1194,14 +1226,16 @@ def _frame(reader, rows):
     spare = max(0, min(max(6, 0.25 * (x1 - x0)), reader.page.width - x1 - 1))  # so that a line that turns out wider doesn't wrap
     for para in paras:
         para.frame = (_tw(x0), _tw(top), _tw(x1 - x0 + spare), end - _tw(top))
-        para.right = max(0, para.right) + _tw(spare) if para.align in ("right", "center") else 0
+        para.right = max(0, para.right) + _tw(spare) if para.align in ("right", "center") and not para.rtl else 0
+        para.left += _tw(spare) * para.rtl
     return paras
 
 
 def _label(reader, line):
     """A line at a place of its own (turned text, letters on a drawing)."""
     piece = _Piece(line.x0, line.x1, line.chars, line=line)
-    node = _Text([[piece]], [line.base], line.size, 0, 0, 0)
+    rtl = _from_right([line])
+    node = _Text([[piece]], [line.base], line.size, 0, 0, 0, rtl=rtl)
     height, w = NATURAL * line.size, line.x1 - line.x0 + 4
     top = line.base - UP * height
     if line.angle % 90:  # it fills its box: as high as its letters
@@ -1210,7 +1244,7 @@ def _label(reader, line):
     x, y = layout.to_page(line.angle, line.x0 + w / 2, top + height / 2)
     pale = line.size > 30 and min(line.chars[0].color) > 150  # a watermark
     return Label(x - w / 2, y - height / 2, x + w / 2, y + height / 2, line.angle,
-                 Para(reader.runs(node), round(_tw(NATURAL * line.size))), pale)
+                 Para(reader.runs(node), round(_tw(NATURAL * line.size)), rtl=rtl), pale)
 
 
 def read(doc, page, type_, writer, running, numbers, margins):

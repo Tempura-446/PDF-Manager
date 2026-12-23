@@ -678,7 +678,7 @@ def _running_key(line):
     a part of the line set apart or in the text, blanked."""
     parts = []
     for start, end in line.pieces():
-        text = "".join((" " if c.space and i else "") + c.text for i, c in enumerate(line.chars[start:end]))
+        text = "".join((" " if space else "") + c.text for c, space in line.read(start, end))
         text = " ".join(text.lower().split())
         parts.append("#" if _PAGE_NUMBER.match(text) else _NUMBERING.sub("#", text))
     return " ".join(parts)

@@ -387,7 +387,7 @@ def article_pdf(path, tmp_path):
 
 def test_pdf_to_word_builtin(tmp_path, monkeypatch):
     monkeypatch.setattr(office, "has_word", lambda: False)
-    out, engine = office.pdf_to_word(article_pdf(tmp_path / "a.pdf", tmp_path), tmp_path / "a.docx")
+    out, engine = office.pdf_to_word(article_pdf(tmp_path / "a.pdf", tmp_path), tmp_path / "a.docx", engine="basic")
     assert engine == "basic"
     assert docx_paragraphs(out) == [
         (1, "A Title"),
@@ -401,7 +401,7 @@ def test_pdf_to_word_builtin(tmp_path, monkeypatch):
 
 def test_pdf_to_word_drops_running_headers(tmp_path, monkeypatch):
     monkeypatch.setattr(office, "has_word", lambda: False)
-    out, _ = office.pdf_to_word(book_pdf(tmp_path / "book.pdf"), tmp_path / "book.docx")
+    out, _ = office.pdf_to_word(book_pdf(tmp_path / "book.pdf"), tmp_path / "book.docx", engine="basic")
     texts = [t for _, t in docx_paragraphs(out)]
     assert "ACME Report 2026" not in texts and "3" not in texts
     assert [(lvl, t) for lvl, t in docx_paragraphs(out) if lvl][:2] == [(1, "1 Introduction"),
@@ -470,7 +470,7 @@ def test_gui_to_word_and_from_office(tmp_path, monkeypatch):
     name, data, ctype = gui.run_operation("to-word", [text_pdf(tmp_path / "doc.pdf")], {},
                                           work=work, notes=notes)
     assert name == "doc.docx" and ctype.endswith("wordprocessingml.document")
-    assert data.startswith(b"PK") and "install Microsoft Word" in notes[0]
+    assert data.startswith(b"PK") and not notes, "its pages are kept: nothing to explain"
     (tmp_path / "t.txt").write_text("plain text")
     work = tmp_path / "w2"
     work.mkdir()

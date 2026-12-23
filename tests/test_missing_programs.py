@@ -201,7 +201,7 @@ def test_microsoft_word_only_without_word_says_what_to_choose(app, bare):
 def test_best_available_without_word_uses_the_built_in_converter(app, bare):
     status, message, notes, data = run_tool(app, "to-word", [text_pdf(bare / "a.pdf")], engine="auto")
     assert status == 200 and data[:2] == b"PK", message
-    assert any("built-in converter" in n and "install Microsoft Word" in n for n in notes)
+    assert not notes, "its pages are kept as they are: nothing is missing without Word"
 
 
 def test_word_that_cant_be_started_falls_back_without_an_error_code(app, bare, monkeypatch):
