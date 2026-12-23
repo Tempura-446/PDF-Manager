@@ -149,7 +149,8 @@ def kept(what, lost_only=False, unless=None):
                         source = Path(tmp) / "before.pdf"
                         shutil.copyfile(path, source)
                     result = tool(path, output, *args, **kwargs)
-                    if (unless is not None and unless(result, kwargs)) or filecmp.cmp(source, output, shallow=False):
+                    if (not Path(output).is_file() or (unless is not None and unless(result, kwargs))
+                            or filecmp.cmp(source, output, shallow=False)):
                         return result
                     numbers = changed_pages(source, output, kwargs.get("password"), lost_only)
                     if numbers:
