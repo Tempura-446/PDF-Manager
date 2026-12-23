@@ -164,6 +164,50 @@ def _plain_components(obj):
     return _SPACE_COMPONENTS.get(space)
 
 
+def _indexed(obj):
+    """A picture whose samples point into a table of colours, or None when
+    it isn't one that can be read here. Bytes too many in the table (a line
+    end after it is common) don't count; pypdf's reader gives a black
+    picture for such a table, without saying so. Raises ValueError when the
+    picture uses colours the table lacks: viewers don't agree on those."""
+    space = obj.get("/ColorSpace")
+    space = space.get_object() if space is not None else None
+    bits = obj.get("/BitsPerComponent", 8)
+    if (not isinstance(space, ArrayObject) or len(space) != 4 or space[0] not in ("/Indexed", "/I")
+            or bits not in (2, 4, 8) or "/Decode" in obj
+            or not all(f in ("/FlateDecode", "/Fl", "/LZWDecode", "/LZW", "/RunLengthDecode", "/RL", None)
+                       for f in _filters(obj))):
+        return None
+    base = space[1].get_object()
+    n = _plain_components({"/ColorSpace": base})
+    if n is None:
+        return None
+    import numpy as np
+
+    table = space[3].get_object()
+    if isinstance(table, StreamObject):
+        table = table.get_data()
+    elif not isinstance(table, bytes):
+        table = table.original_bytes  # a string pypdf read as text
+    colours = min(max(int(space[2]), 0), 255) + 1
+    colours = min(colours, len(table) // n)
+    table = np.frombuffer(table[:colours * n], dtype=np.uint8).reshape(colours, n)
+    width, height = int(obj["/Width"]), int(obj["/Height"])
+    row = (width * bits + 7) // 8
+    data = np.frombuffer(obj.get_data()[:row * height], dtype=np.uint8)
+    if len(data) < row * height:
+        return None
+    data = data.reshape(height, row)
+    if bits < 8:
+        shifts = np.arange(8 - bits, -1, -bits, dtype=np.uint8)
+        data = ((data[:, :, None] >> shifts) & ((1 << bits) - 1)).reshape(height, -1)
+    data = data[:, :width]
+    if data.size and data.max() >= colours:
+        raise ValueError("a picture uses colours its colour table doesn't have")
+    pixels = table[data]
+    return Image.fromarray(np.ascontiguousarray(pixels[:, :, 0] if n == 1 else pixels), _RAW_MODES[n])
+
+
 def _decode(obj, size=None):
     """The image as Pillow sees it. Plain 8-bit samples and JPEGs are read
     directly; pypdf's general reader also re-encodes the picture as a PNG,
@@ -186,6 +230,9 @@ def _decode(obj, size=None):
             data = obj.get_data()
             if len(data) >= width * height * n:
                 return Image.frombytes(_RAW_MODES[n], (width, height), data[:width * height * n])
+    image = _indexed(obj)
+    if image is not None:
+        return image
     from pypdf.generic._image_xobject import _xobj_to_image
 
     _, _, image = _xobj_to_image(obj)
