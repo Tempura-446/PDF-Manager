@@ -10,6 +10,8 @@ import { el, isTyping, MAX_ZOOM, MIN_ZOOM, pdfjs, store, svg, viewer } from "./r
 import * as measure from "./measure.js";
 let snap = null;  // snapping to a drawing's lines (snap.js); the reader works without it
 const snapReady = import("./snap.js").then((m) => { snap = m; }, () => {});
+let written = null;  // reading the written dimensions (dimensions.js), to check scales with
+const writtenReady = import("./dimensions.js").then((m) => { written = m; }, () => {});
 let measureSeq = 0;  // numbers the measurements
 // Measurement groups' colours, in the order the groups are made.
 const GROUP_COLORS = ["#2b6cb0", "#c0392b", "#1f8a3b", "#c77700", "#7b3fb5", "#0f8a8a", "#b83280", "#5a6b2c"];
@@ -79,8 +81,11 @@ export const Measuring = (Base) => class extends Base {
       "aria-label": "Compare with another revision", html: svg("layers") });
     this.compareBtn.addEventListener("click", () => (this.overlay ? this.closeCompare() : this.compareRevision()));
     const close = el("button", { class: "rd-btn", type: "button", title: "Close the scale bar", "aria-label": "Close the scale bar", html: svg("x") });
+    this.scaleCheck = el("span", { class: "rd-scalecheck", role: "status", hidden: true });
+    this.scaleCheckUse = el("button", { class: "rd-btn", type: "button", hidden: true });
+    this.scaleCheckUse.addEventListener("click", () => this.#useCheckedScale());
     this.scalebar = el("div", { class: "rd-findbar rd-scalebar", hidden: true, role: "toolbar", "aria-label": "Scale and measuring" },
-      el("label", {}, "Sheet scale", this.sheetScaleSelect), this.fromDimensionBtn, el("span", { class: "rd-sep" }),
+      el("label", {}, "Sheet scale", this.sheetScaleSelect), this.scaleCheck, this.scaleCheckUse, this.fromDimensionBtn, el("span", { class: "rd-sep" }),
       el("label", {}, "Zoom to scale", this.viewAtSelect), el("span", { class: "rd-sep" }),
       this.distanceBtn, this.pathBtn, this.areaBtn, this.rectBtn, this.circleBtn, this.cutoutBtn, this.countBtn, this.angleBtn,
       this.straightBtn, this.snapBtn,
@@ -177,14 +182,22 @@ export const Measuring = (Base) => class extends Base {
     else { this.#toggleSnapMenu(false); this.measureTool(null); }
   }
 
-  /** The scale of page ``n``: set by hand for that page, else read from the
-   *  sheet, else the one last set by hand in this document. null if none. */
+  /** The scale of page ``n``: set by hand for that page, else the sheet's own
+   *  (corrected by its written dimensions), else the one last set by hand in
+   *  this document. null if none. */
   #pageScale(n) {
     const tab = this.activeTab;
     if (!tab) return null;
     const own = tab.scales?.[n];
     if (own === false) return null;
-    return own || tab.detected?.get(n) || tab.scales?.["*"] || null;
+    return own || this.#sheetScale(n) || tab.scales?.["*"] || null;
+  }
+
+  /** The scale page ``n`` itself gives: written on it or stored in the PDF,
+   *  put right by its written dimensions where they say otherwise. */
+  #sheetScale(n) {
+    const tab = this.activeTab;
+    return tab?.checked?.get(n)?.scale || tab?.detected?.get(n) || null;
   }
 
   /** The scale at PDF point ``pt`` on page ``n``: honors a manual per-page
@@ -196,15 +209,24 @@ export const Measuring = (Base) => class extends Base {
     const own = tab.scales?.[n];
     if (own === false) return null;
     if (own) return own;
+    const views = pt && tab.checked?.get(n)?.views;
+    if (views?.length) {
+      const view = measure.scaleAtPoint(views, pt);
+      return view ? view.scale : this.#pageScale(n);
+    }
     if (pt && tab.viewports?.get(n)?.length > 1) {
       const vp = measure.scaleAtPoint(tab.viewports.get(n), pt);
       if (vp) {
-        const near = measure.nearestScale(vp.ratio, vp.units);
-        const label = vp.label || (near.off < 0.005 ? near.scale.label : `1:${+vp.ratio.toFixed(vp.ratio < 10 ? 2 : 0)}`);
-        return { ratio: vp.ratio, units: vp.units, label, stored: true };
+        return { ...this.#storedScale(vp), view: true };
       }
     }
     return this.#pageScale(n);
+  }
+
+  /** A viewport scale stored in the PDF, with a name. */
+  #storedScale({ ratio, units, label }) {
+    const near = measure.nearestScale(ratio, units);
+    return { ratio, units, label: label || (near.off < 0.005 ? near.scale.label : `1:${+ratio.toFixed(ratio < 10 ? 2 : 0)}`), stored: true };
   }
 
   #scaleKey() { return "pdfm-scale:" + this._key(); }
@@ -252,9 +274,7 @@ export const Measuring = (Base) => class extends Base {
         if (!here()) return;  // left meanwhile: read when it's come back to
       }
       if (stored) {
-        const near = measure.nearestScale(stored.ratio, stored.units);
-        const label = stored.label || (near.off < 0.005 ? near.scale.label : `1:${+stored.ratio.toFixed(stored.ratio < 10 ? 2 : 0)}`);
-        tab.detected.set(n, { ratio: stored.ratio, units: stored.units, label, stored: true });
+        tab.detected.set(n, this.#storedScale(stored));
       }
       else try {
         const page = await doc.getPage(n);
@@ -265,7 +285,72 @@ export const Measuring = (Base) => class extends Base {
     } finally {
       if (tab.readingScale === n) tab.readingScale = 0;
     }
-    if (doc === this.doc && tab === this.activeTab) this.#showScale();
+    if (doc === this.doc && tab === this.activeTab) { this.#showScale(); this.#checkScale(n); }
+  }
+
+  /** Checks page ``n``'s scale against the dimensions written on it, once
+   *  both its scale and its lines have been read (which is when measuring
+   *  starts): tab.checked has {scale (the sheet's, put right; null: as it
+   *  was), views (parts with a scale of their own), dims, options}. */
+  async #checkScale(n) {
+    const tab = this.activeTab, doc = this.doc, geometry = tab?.geometry?.get(n);
+    if (geometry === undefined || geometry === false || !tab.detected?.has(n) || tab.checked?.has(n)) return;
+    (tab.checked ||= new Map()).set(n, null);  // being checked
+    if (!geometry?.count) tab.checked.set(n, { scale: null, views: [], dims: [], options: {} });  // no lines to check it with
+    else try {
+      await writtenReady;
+      if (!written) return;
+      const page = await doc.getPage(n);
+      const [content, notes] = await Promise.all([page.getTextContent(), page.getAnnotations().catch(() => [])]);
+      if (doc !== this.doc || !tab.checked) return;
+      const found = written.checkSheet(written.textsOf(content, notes), geometry, page.view, tab.detected.get(n) || null,
+        { step: geometry.step, unit: page.userUnit || 1, stored: tab.viewports?.get(n)?.length > 1 ? tab.viewports.get(n) : null, name: (vp) => this.#storedScale(vp) });
+      found.views = found.views.map((v) => ({ bbox: v.bbox, n: v.n, against: v.against || 0, scale: { ratio: v.ratio, units: v.units, label: v.label, view: true, ...(v.share !== 1 ? { share: v.share } : {}) } }));
+      tab.checked.set(n, found);
+    } catch (e) { /* not checked: the scale stays as it was read */ }
+    if (doc !== this.doc || tab !== this.activeTab) return;
+    this.#showScale();
+    if (this.measureMode && (this.pdfViewer.currentPageNumber || 1) === n) this.#sayChecked(n);
+  }
+
+  /** How page ``n``'s scale stands up to its written dimensions: {says
+   *  ("agrees", "differs" or null: not enough dimensions to tell), n, scale
+   *  (what they say instead)}; null while that's not known yet. */
+  #scaleCheck(n) {
+    const tab = this.activeTab, found = tab?.checked?.get(n), scale = this.#pageScale(n);
+    if (!found || !written || !scale) return null;
+    if (scale.from && scale === found.scale) return { says: "corrected", n: scale.from, scale };
+    if (found.checkedFor !== scale) {
+      found.checkedFor = scale;
+      const said = written.judge(found.dims, scale, found.options);
+      const says = said ? (said.says === "agrees" ? "agrees" : "differs") : null;
+      found.check = { says, n: Math.max(said?.n || 0, says && !tab.scales?.[n] ? found.views.reduce((k, v) => k + v.n, 0) : 0), scale: said && said.says !== "agrees" ? { ...written.named(said, scale), from: said.n } : null };
+    }
+    return found.check;
+  }
+
+  /** What the check of page ``n`` found, said once when measuring there. */
+  #sayChecked(n) {
+    const tab = this.activeTab, check = this.#scaleCheck(n), scale = this.#pageScale(n);
+    if (!tab || (tab.toldScale ||= new Set()).has(n)) return;
+    if (!scale) {
+      this.toast("This sheet's scale isn't set, so lengths show as on paper. Pick it under Sheet scale, or use Set from a dimension.", 6000);
+      return;
+    }
+    const views = tab.checked?.get(n)?.views || [], kinds = new Set(views.map((v) => v.scale.label));
+    let say = null;
+    if (check?.says === "corrected") {
+      say = scale.sheet ? `The sheet says ${scale.sheet}, but ${check.n} dimensions written on it come out right at ${scale.share !== 1 ? `${(scale.share * 100).toFixed(1).replace(/\.0$/, "")}% of that size` : scale.label}. Lengths are worked out from the dimensions.`
+        : `No scale is written on this sheet, but ${check.n} of its dimensions agree on ${scale.label}, so that's used.`;
+    } else if (check?.says === "differs") {
+      say = `The scale set for this sheet is ${scale.label}, but ${check.n} dimensions written on it say ${check.scale.label}. “Use 1:${+check.scale.ratio.toFixed(1)}” in the scale bar changes it.`;
+    } else if (!check?.says && scale && !tab.scales?.[n]) {
+      say = `The scale ${scale.label} ${scale.stored ? "is stored in the PDF" : scale === tab.scales?.["*"] ? "was set on another sheet" : "was read from the sheet"}, and there aren't enough written dimensions here to check it with. Measure one written dimension before relying on it.`;
+    }
+    if (!tab.scales?.[n] && kinds.size > 1) say = `${say ? say + " " : ""}Parts of this sheet have a scale of their own (${[...kinds].slice(0, 4).join(", ")}); each measurement uses the one it's in.`;
+    if (!say) return;
+    tab.toldScale.add(n);
+    this.toast(say, 8000);
   }
 
   /** Resolves when page ``n`` is drawn (at once if it is), or left for another page. */
@@ -305,11 +390,11 @@ export const Measuring = (Base) => class extends Base {
     const n = this.pdfViewer.currentPageNumber || 1;
     const scale = this.#pageScale(n);
     const own = this.activeTab?.scales?.[n];
-    const detected = this.activeTab?.detected?.get(n);
+    const detected = this.#sheetScale(n);
     this.scaleLabel.textContent = scale ? (scale.custom ? "≈ " + scale.label.replace(/^.*\((.*)\)$/, "$1") : scale.label) : "Scale";
     this.scaleBtn.classList.toggle("set", !!scale);
     this.sheetDetected.hidden = !detected;
-    this.sheetDetected.textContent = detected ? `${detected.label} (${detected.stored ? "stored in the PDF" : "from the sheet"})` : "";
+    this.sheetDetected.textContent = detected ? `${detected.label} (${detected.from ? "from its dimensions" : detected.stored ? "stored in the PDF" : "from the sheet"})` : "";
     const custom = scale?.custom ? scale : null;
     this.sheetCustom.hidden = !custom;
     this.sheetCustom.textContent = custom ? custom.label : "";
@@ -322,6 +407,7 @@ export const Measuring = (Base) => class extends Base {
       value = i >= 0 ? "s:" + i : "";
     }
     this.sheetScaleSelect.value = value;
+    this.#showCheck(n);
     // "Show at": true paper size, or a drawing scale of the same kind as this sheet's.
     const options = [el("option", { value: "" }, "Not to scale"), el("option", { value: "true" }, "True paper size")];
     if (scale) {
@@ -332,6 +418,34 @@ export const Measuring = (Base) => class extends Base {
     this.viewAtSelect.replaceChildren(...options);
     this._syncViewAt();
     this._drawAllMeasures();
+  }
+
+  /** Beside the scale: whether the sheet's written dimensions agree with it. */
+  #showCheck(n) {
+    const check = this.#scaleCheck(n), scale = this.#pageScale(n), says = check?.says;
+    const many = (k) => `${k} dimension${k === 1 ? "" : "s"}`;
+    this.scaleCheck.hidden = !check;
+    this.scaleCheck.className = "rd-scalecheck" + (says ? " " + says : "");
+    this.scaleCheckUse.hidden = says !== "differs";
+    if (!check) return;
+    this.scaleCheck.replaceChildren(el("i", { "aria-hidden": "true", html: svg(says === "agrees" || says === "corrected" ? "check" : "alert") }), el("span", {},
+      says === "agrees" ? `Checked: ${many(check.n)}` : says === "corrected" ? `From ${many(check.n)}` : says === "differs" ? `${many(check.n)} say otherwise` : "Not checked"));
+    this.scaleCheck.title = says === "agrees" ? `${many(check.n)} written on this sheet come out right at ${scale.label}.`
+      : says === "corrected" ? (scale.sheet ? `The sheet says ${scale.sheet}; the dimensions written on it say 1:${+scale.ratio.toFixed(2)}, and that's used.` : `No scale is written on this sheet; its dimensions agree on ${scale.label}.`)
+        : says === "differs" ? `${many(check.n)} written on this sheet say ${check.scale.label}.` : "There aren't enough written dimensions on this sheet to check its scale with. Measure one you know.";
+    if (says !== "differs") return;
+    this.scaleCheckUse.textContent = `Use 1:${+check.scale.ratio.toFixed(1)}`;
+    this.scaleCheckUse.title = `Use ${check.scale.label} for this sheet`;
+  }
+
+  /** Takes the scale the sheet's dimensions give. */
+  #useCheckedScale() {
+    const n = this.pdfViewer?.currentPageNumber || 1, check = this.#scaleCheck(n), tab = this.activeTab;
+    if (!check?.scale || !tab) return;
+    const { ratio, units, label } = check.scale, sheet = this.#sheetScale(n);
+    if (sheet && Math.abs(sheet.ratio / ratio - 1) < 0.0005) { delete tab.scales[n]; store.set(this.#scaleKey(), tab.scales); this.#showScale(); }
+    else this.#setPageScale(n, { ratio, units, label });
+    this.toast(`Scale set to ${this.#pageScale(n).label}, from the sheet's own dimensions.`, 5000);
   }
 
   #pickSheetScale(value) {
@@ -515,15 +629,7 @@ export const Measuring = (Base) => class extends Base {
     else if (mode === "cutout") this.toast("Click the corners of the opening inside an area, then the first corner again (or Enter): it's taken off that area.", 6000);
     else if (mode === "angle") this.toast("Click a point on one line, then the corner, then a point on the other line.", 5000);
     else if (mode === "calibrate") this.toast("Click both ends of a line whose real length you know, such as a dimension's extension lines. Clicks snap to the drawing's lines.", 6000);
-    else if (mode && !this.#pageScale(this.pdfViewer.currentPageNumber || 1)) {
-      this.toast("This sheet's scale isn't set, so lengths show as on paper. Pick it under Sheet scale, or use Set from a dimension.", 6000);
-    } else if (mode && !this.activeTab.scaleChecked) {
-      const n = this.pdfViewer.currentPageNumber || 1;
-      if (this.#pageScale(n) === this.activeTab.detected?.get(n) && !this.#pageScale(n).stored) {
-        this.activeTab.scaleChecked = true;
-        this.toast(`The scale ${this.#pageScale(n).label} was read from the sheet. Measure one written dimension to check it before relying on it.`, 7000);
-      }
-    }
+    else if (mode && this.activeTab.checked?.get(this.pdfViewer.currentPageNumber || 1)) this.#sayChecked(this.pdfViewer.currentPageNumber || 1);  // (else once it is)
   }
 
   clearMeasures() {
@@ -630,6 +736,7 @@ export const Measuring = (Base) => class extends Base {
         if (hint) { tab.noLinesHinted = true; this.toast(hint, 6000); }
       }
       if (this.draft?.page === n || this.aim?.page === n) this._drawMeasures(n);
+      this.#checkScale(n);
       if (geometry?.step && !this.measPanel.hidden) this.#renderMeasPanel();  // (which says how exact the file is)
     };
     snapReady
@@ -1673,10 +1780,12 @@ export const Measuring = (Base) => class extends Base {
           title: `${v.exact.doubt.n} points of the drawing were close together where you clicked. Zoom in on them to see which one you meant.`, "aria-label": `Check measurement ${i + 1}` }, "Check");
         check.addEventListener("click", (e) => { e.stopPropagation(); this._checkMeasure(m); });
       }
-      const color = this.#groupColor(m.group);
+      const color = this.#groupColor(m.group), at = m.kind === "count" || m.kind === "angle" ? null : this.#scaleAt(m.page, m.pts?.[0]);
+      const against = at?.view && measure.scaleAtPoint(this.activeTab.checked?.get(m.page)?.views, m.pts[0])?.against;
       const li = el("li", { class: "rd-mrow" + (this.hot === m.id ? " hot" : ""), tabindex: "0", title: "Show it on the page", style: color ? `--mc:${color}` : null },
         el("span", { class: "rd-mkind", html: svg(kindIcon[m.kind] || "ruler") }),
         el("span", { class: "rd-mval" }, m.label ? el("em", {}, m.label) : null, v.text, v.sub ? el("small", {}, v.sub) : null,
+          against ? el("small", { class: "rd-moff doubt" }, `The ${against} dimensions written here don't fit ${at.label}`) : at?.view ? el("small", {}, `at ${at.label}`) : null,
           v.off ? el("small", { class: "rd-moff" + (v.exact.doubt ? " doubt" : "") }, v.off + (v.exact.doubt ? "" : ", placed by hand"), check) : null),
         el("span", { class: "rd-mpage" }, `p. ${this.labels?.[m.page - 1] || m.page}`), edit, del);
       li.addEventListener("mouseenter", () => this.#hotMeasure(m.id));

@@ -35,7 +35,7 @@ function number(text) {
 }
 
 /** Fractions written as one character (¼) the long way: 1½ is 1 1/2. */
-const longFractions = (text) => text.replace(/(\d?)([¼½¾⅛⅜⅝⅞])/g, (_, before, c) =>
+export const longFractions = (text) => text.replace(/(\d?)([¼½¾⅛⅜⅝⅞])/g, (_, before, c) =>
   before + (before ? " " : "") + { "¼": "1/4", "½": "1/2", "¾": "3/4", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8" }[c]);
 
 const INCH = String.raw`(?:"|''|”|″|\s*in(?:ch(?:es)?)?\.?)`;
@@ -43,26 +43,38 @@ const FOOT = String.raw`(?:'|’|′|\s*f(?:ee)?t\.?|\s*foot)`;
 const NUM = String.raw`(\d+(?:\s*-?\s*\d+\/\d+|\/\d+|\.\d+)?)`;
 const PATTERNS = [
   // 1/4" = 1'-0"  ·  1 1/2" = 1'  ·  1/8 in = 1 ft
-  [new RegExp(`${NUM}${INCH}\\s*=\\s*1${FOOT}(?:\\s*-?\\s*0\\s*${INCH}?)?`, "gi"), (m) => {
+  [new RegExp(`${NUM}${INCH}\\s*[=:]\\s*1${FOOT}(?!\\d)(?:\\s*-?\\s*0\\s*${INCH}?)?`, "gi"), (m) => {
     const paper = number(m[1]);
     return paper > 0 && paper <= 12 ? { ratio: 12 / paper, units: "ft", label: `${FRACTIONS[paper] || m[1].trim()}" = 1'-0"` } : null;
   }],
-  // 1" = 20'  ·  1 in = 20 ft
-  [new RegExp(`1${INCH}\\s*=\\s*(\\d+(?:\\.\\d+)?)${FOOT}(?!\\s*-?\\s*\\d)`, "gi"), (m) => {
+  // 1" = 20'  ·  1" = 20'-0"  ·  1 in = 20 ft
+  [new RegExp(`(?<![\\d/])1${INCH}\\s*[=:]\\s*(\\d+(?:\\.\\d+)?)${FOOT}(?:\\s*-?\\s*0+\\s*${INCH})?(?!\\s*-?\\s*\\d)`, "gi"), (m) => {
     const feet = +m[1];
     return feet >= 2 && feet <= 2000 ? { ratio: 12 * feet, units: "ft", label: `1" = ${m[1]}'` } : null;
   }],
-  // 1:100  ·  1 : 50
-  [/(?<![\d:.])1\s*:\s*(\d{1,4})(?![\d:.])/g, (m) => {
-    const n = +m[1];
-    return n >= 2 && n <= 5000 ? { ratio: n, units: "m", label: `1:${n}` } : null;
+  // 1:100  ·  1 : 50  ·  1:2.5 or 1:2,5
+  [/(?<![\d:.,])1\s*:\s*(\d{1,4}(?:[.,]\d)?)(?![\d:]|[.,]\d)/g, (m) => {
+    const n = +m[1].replace(",", ".");
+    return n >= 1 && n <= 5000 ? { ratio: n, units: "m", label: `1:${n}` } : null;
+  }],
+  // 2:1, larger than life
+  [/(?<![\d:.,])(\d{1,3}(?:[.,]\d)?)\s*:\s*1(?![\d:.,])/g, (m) => {
+    const n = +m[1].replace(",", ".");
+    return n > 1 && n <= 100 ? { ratio: 1 / n, units: "m", label: `${n}:1` } : null;
   }],
 ];
 
+// "Scale" as sheets in several languages have it; German plans often just say M 1:50.
+const WORDS = "scale|ma(?:ß|ss)stab|[ée]chelle|escala|scala|schaal|skala";
+const SCALE_WORD = new RegExp(WORDS, "i"), SCALE_WORD_LAST = new RegExp(`(?:${WORDS}|\\bM)\\s*[:.\\-]?\\s*$`, "i");
+
+const USUAL = new Set([1, 2, 5, 10, 20, 25, 50, 75, 100, 125, 200, 250, 500, 750, 1000, 1250, 2000, 2500, 5000]);
+
 /** The drawing scale printed on a sheet, from the sheet's text: the one
  *  written most often (a sheet may have details at other scales), preferring
- *  ones after the word "scale". null when there is none. */
-export function findScale(text) {
+ *  ones after the word "scale". null when there is none. ``alone``: the text
+ *  is one string of the sheet, so 1:20 by itself counts too. */
+export function findScale(text, alone = false) {
   text = longFractions(text);
   const found = new Map();
   for (const [re, make] of PATTERNS) {
@@ -70,7 +82,8 @@ export function findScale(text) {
       const scale = make(m);
       if (!scale) continue;
       const before = text.slice(Math.max(0, m.index - 24), m.index);
-      const weight = /scale\s*[:\-]?\s*$/i.test(before) ? 3 : /scale/i.test(before) ? 2 : 1;
+      let weight = SCALE_WORD_LAST.test(before) ? 3 : SCALE_WORD.test(before) ? 2 : 1;
+      if (alone && text.replace(m[0], "").trim() === "" && USUAL.has(scale.ratio >= 1 ? scale.ratio : Math.round(1 / scale.ratio * 10) / 10)) weight = 2;
       if (scale.units === "m" && weight === 1) continue;  // a bare 1:20 is too often a time or a ratio
       const key = scale.label;
       const entry = found.get(key) || { scale, weight: 0, first: m.index };

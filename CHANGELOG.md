@@ -24,6 +24,10 @@ Measuring on drawings that lands on the right point, or says it isn't sure:
 - **No more stray fractions on house plans at 1/4" = 1' and 1/8" = 1' (`measure.js`, `linework.js`)**: AutoCAD and many other CAD programs put a PDF's points on a grid of 1/600 inch, so a room of 15' 0" measured 14' 11 15/16". ZPDF now recognises such a grid and shows the roundest length it allows. In a real set of plans at 1/4" = 1', 104 of 106 printed sizes come out as printed; it was 37. Totals, perimeters and areas follow, so they add up. The list says how far apart the PDF's own points are; choose a rounding yourself to see the length exactly as the file has it.
 - **Scales and lengths written with ¼, ½ or ⅛ as one character** are recognised.
 - **Two clicks on the same point are no measurement**, and a double-click no longer makes one of zero length.
+- **The scale is checked against the dimensions written on the sheet (`dimensions.js`)**: ZPDF reads them (12'-6 1/2", 3.6 m, 3600), finds the line each belongs to and compares. The scale bar says "Checked: 14 dimensions", or that there weren't enough to check with.
+- **Sheets printed smaller are put right**: when the title block says 1/4" = 1'-0" but the dimensions come out at 97% of that, lengths are worked out from the dimensions, and ZPDF says so. A scale you set yourself is never changed; you're told when the dimensions say otherwise and can take their scale with one click.
+- **Sheets with several scales**: a plan at 1:100 with details at 1:20 is measured with the right one in each part, from the title under it or its own dimensions, and the list shows which was used.
+- **A sheet without a scale gets it from its dimensions**, and more ways to write a scale are read: 1:1, 2:1, 1:2.5, 1" = 20'-0", 1/4":1'-0", Maßstab 1:50, Échelle 1:100.
 
 ## 3.4.3
 
