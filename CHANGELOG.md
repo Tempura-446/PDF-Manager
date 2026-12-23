@@ -29,6 +29,9 @@ Measuring on drawings that lands on the right point, or says it isn't sure:
 - **Sheets with several scales**: a plan at 1:100 with details at 1:20 is measured with the right one in each part, from the title under it or its own dimensions, and the list shows which was used.
 - **A sheet without a scale gets it from its dimensions**, and more ways to write a scale are read: 1:1, 2:1, 1:2.5, 1" = 20'-0", 1/4":1'-0", Maßstab 1:50, Échelle 1:100.
 - **Path, Area and Cut-out go round curves (`bends.js`)**: two points on the same circle or arc of the drawing are joined along it, so a curved wall or a round column needs only its ends, and its length and area are exact. **Curves** in the scale bar (or the C key) turns it off for a straight line across.
+- **Measuring on scanned drawings (`scanlines.py`)**: on a scan there was nothing to snap to. ZPDF now finds the lines in the picture, to a fraction of a pixel and also when the sheet was scanned at a slant, and points snap to their ends and crossings as in any other drawing. It takes about a second for a big sheet. If the scan has recognised text, its scale is checked against the written dimensions too.
+- **Stretched copies and scans measure right both ways**: paper is often a little longer one way than the other after copying. Set the scale from one dimension across and one up the sheet, and each length, area and angle goes by its own direction; where the written dimensions show the stretch, ZPDF uses it by itself and says so. A real set of plans, as slanted and stretched scans: 92 of 111 printed sizes come out within 1/8 inch once the stretch is put right; with points placed by hand, 20 did.
+- **A scale you set is no longer taken for another file (`viewports.py`)**: PDFs made in the same second, such as the sheets a set was split into, often have the same identifier, and the scale set for one could be used for the other without a word.
 
 DXF drawings that keep their curves:
 

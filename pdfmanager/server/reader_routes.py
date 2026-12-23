@@ -26,6 +26,7 @@ layers = lazy_module("pdfmanager.layers")
 markup = lazy_module("pdfmanager.markup")
 outline = lazy_module("pdfmanager.outline")
 pageimages = lazy_module("pdfmanager.pageimages")
+scanlines = lazy_module("pdfmanager.scanlines")
 textedit = lazy_module("pdfmanager.textedit")
 viewports = lazy_module("pdfmanager.viewports")
 
@@ -208,8 +209,26 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
         return self._send(HTTPStatus.OK, data, "application/pdf")
 
     def _scales(self, body):
-        """The drawing scales stored in a PDF (see viewports.py): of a file
-        opened from this computer (field "id") or of an uploaded copy."""
+        """The drawing scales stored in a PDF (see viewports.py)."""
+        def found(path, password, fields):
+            return {"pages": viewports.stored_scales(path, password), "own": viewports.own_name(path)}
+
+        self._of_document(body, {"pages": []}, found)
+
+    def _scan_lines(self, body):
+        """The lines of a scanned page (field "page"), see scanlines.py."""
+        def found(path, password, fields):
+            try:
+                number = int(fields.get("page", ""))
+            except ValueError:
+                raise UserError("no page") from None
+            return scanlines.lines_of(path, number, password)
+
+        self._of_document(body, {"scan": False, "lines": [], "off": 0}, found)
+
+    def _of_document(self, body, nothing, answer):
+        """Sends ``answer(path, password, fields)`` for a file opened from this
+        computer (field "id") or an uploaded copy; ``nothing`` for a book."""
         fields, uploads = _parse_multipart(self.headers.get("Content-Type", ""), body)
         password = fields.get("password") or None
         if fields.get("id"):
@@ -217,14 +236,14 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
             if path is None:
                 raise UserError("that file is no longer available")
             if path.suffix.lower() in _BOOK_OPEN_EXTS:
-                return self._send(HTTPStatus.OK, {"pages": []})
-            return self._send(HTTPStatus.OK, {"pages": viewports.stored_scales(path, password)})
+                return self._send(HTTPStatus.OK, nothing)
+            return self._send(HTTPStatus.OK, answer(path, password, fields))
         if not uploads:
             raise UserError("no file")
         with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
             path = Path(tmp) / "file.pdf"
             path.write_bytes(uploads[0][2])
-            return self._send(HTTPStatus.OK, {"pages": viewports.stored_scales(path, password)})
+            return self._send(HTTPStatus.OK, answer(path, password, fields))
 
     def _save_in_place(self, key, body):
         """Write the reader's copy of an opened file over the file itself:

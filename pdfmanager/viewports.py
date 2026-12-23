@@ -11,6 +11,8 @@ A scale is reported like the reader's own (pdfmanager/static/measure.js):
 ``ratio`` is real length / length on the paper and ``units`` "ft" or "m".
 """
 
+import hashlib
+
 from pdfmanager import core
 
 # Inches in one of the units a number format may name.
@@ -25,6 +27,35 @@ def _number(value, default=None):
         return float(value)
     except (TypeError, ValueError):
         return default
+
+
+def own_name(path):
+    """A name for a file from all of its content. A PDF's own identifier
+    (/ID) won't do: many programs make it from the time, so the sheets a set
+    was split into have the same one, and others leave it out."""
+    seen = hashlib.sha256()
+    with open(path, "rb") as file:
+        while block := file.read(1 << 20):
+            seen.update(block)
+    return seen.hexdigest()[:32]
+
+
+def stretch(tall):
+    """``tall`` (how many times as much a length up the page is worth as one
+    across it) as a number, or None for a page that isn't stretched."""
+    tall = _number(tall)
+    return tall if tall and 0.5 <= tall <= 2 and abs(tall - 1) > 1e-5 else None
+
+
+def taller(measure):
+    """{"tall": see stretch()} for a measure with a scale of its own up the page, else {}."""
+    try:
+        across, up = (measure[key][0].get_object() for key in ("/X", "/Y"))
+        same = _INCHES[str(up.get("/U", "")).strip().lower().rstrip(".")] / _INCHES[str(across.get("/U", "")).strip().lower().rstrip(".")]
+        tall = stretch(float(up["/C"]) * same / float(across["/C"]))
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, ZeroDivisionError):
+        return {}
+    return {"tall": tall} if tall else {}
 
 
 def _viewport_scale(viewport, user_unit):
@@ -47,7 +78,8 @@ def _viewport_scale(viewport, user_unit):
     if not 0.01 <= ratio <= 1e6:
         return None
     return {"ratio": ratio, "units": "m" if unit in _METRIC else "ft", "unit": unit,
-            "label": str(measure.get("/R", "")).strip()}  # (the reader names unlabelled ones)
+            "label": str(measure.get("/R", "")).strip(),  # (the reader names unlabelled ones)
+            **taller(measure)}
 
 
 def stored_scales(path, password=None):

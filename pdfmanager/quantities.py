@@ -106,7 +106,12 @@ def _scale(measure):
     elif math.isclose(area, per * per, rel_tol=1e-6):
         area = 1.0  # (ZPDF before 0.43 wrote the whole factor here)
     return {"per": per, "unit": unit, "dist": dist, "dist_unit": dist_unit, "area": area, "area_unit": area_unit,
-            "label": _str(measure.get("/R")).strip()}
+            "label": _str(measure.get("/R")).strip(), **viewports.taller(measure)}
+
+
+def _even(points, scale):
+    """``points`` as they'd be on a sheet that isn't stretched (viewports.stretch)."""
+    return [(x, y * scale["tall"]) for x, y in points] if scale and scale.get("tall") else points
 
 
 def _from_viewport(view):
@@ -115,7 +120,8 @@ def _from_viewport(view):
     per = view["ratio"] / 72 * 0.0254 if metric else view["ratio"] / 72 / 12
     unit = "m" if metric else "ft"
     return {"per": per, "unit": unit, "dist": per, "dist_unit": unit, "area": 1.0,
-            "area_unit": "m²" if metric else "sq ft", "label": view.get("label") or ""}
+            "area_unit": "m²" if metric else "sq ft", "label": view.get("label") or "",
+            **({"tall": view["tall"]} if view.get("tall") else {})}
 
 
 def _scale_words(scale):
@@ -199,6 +205,7 @@ def read(path, password=None):
                     item = {**base, "kind": "Circle", "group": group, "name": name, "measured": words,
                             "scale": _scale_words(scale), "quantity": None, "unit": ""}
                     if scale:
+                        points = _even(points, scale)
                         r = math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1])
                         item.update(quantity=math.pi * r * r * scale["per"] ** 2 * scale["area"],
                                     unit=scale["area_unit"],
@@ -231,12 +238,13 @@ def read(path, password=None):
                     continue
                 if scale:
                     holes = annot.get("/ZPDFHoles")
-                    cut = sum(_area(_pairs(_nums(h))) for h in holes) if isinstance(holes, list) else 0
+                    cut = sum(_area(_even(_pairs(_nums(h)), scale)) for h in holes) if isinstance(holes, list) else 0
+                    points = _even(points, scale)
                     item.update(quantity=max(_area(points) - cut, 0) * scale["per"] ** 2 * scale["area"],
                                 unit=scale["area_unit"],
                                 perimeter=_length(points + points[:1]) * scale["dist"], perimeter_unit=scale["dist_unit"])
             elif scale:
-                item.update(quantity=_length(points) * scale["dist"], unit=scale["dist_unit"])
+                item.update(quantity=_length(_even(points, scale)) * scale["dist"], unit=scale["dist_unit"])
             items.append(item)
         items.extend(counts.values())
     return items

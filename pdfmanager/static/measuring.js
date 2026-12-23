@@ -22,7 +22,9 @@ const DOUBT_PX = 6;  // another point no more than this further from the pointer
 const FREE_PX = 1.5; // how exactly a hand puts a point on nothing, on screen
 const samePoint = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6;
 const GEOMETRY_PAGES = 8;  // how many pages' lines to keep per document
-const isScale = (s) => !!s && typeof s === "object" && Number.isFinite(s.ratio) && s.ratio > 0 && (s.units === "ft" || s.units === "m") && typeof s.label === "string";
+const FEW_LINES = 400;     // a page with a big picture and no more lines than this is a scan
+const isTall = (t) => t === undefined || (Number.isFinite(t) && t > 0.5 && t < 2);
+const isScale = (s) => isTall(s?.tall) && !!s && typeof s === "object" && Number.isFinite(s.ratio) && s.ratio > 0 && (s.units === "ft" || s.units === "m") && typeof s.label === "string";
 
 /** Reader's measuring, as a class it extends (``class Reader extends
  *  Measuring(Object)``): the same object, its methods in a file of their own.
@@ -234,12 +236,20 @@ export const Measuring = (Base) => class extends Base {
   }
 
   /** A viewport scale stored in the PDF, with a name. */
-  #storedScale({ ratio, units, label }) {
+  #storedScale({ ratio, units, label, tall }) {
     const near = measure.nearestScale(ratio, units);
-    return { ratio, units, label: label || (near.off < 0.005 ? near.scale.label : `1:${+ratio.toFixed(ratio < 10 ? 2 : 0)}`), stored: true };
+    return { ratio, units, label: label || (near.off < 0.005 ? near.scale.label : `1:${+ratio.toFixed(ratio < 10 ? 2 : 0)}`), stored: true, ...(tall ? { tall } : {}) };
   }
 
-  #scaleKey() { return "pdfm-scale:" + this._key(); }
+  /** The scales set by hand are kept with the document, and with which file
+   *  it was ("#": its content and its place): see #storedScales. */
+  #keepScales(tab = this.activeTab) { store.set("pdfm-scale:" + this._key(), { ...tab.scales, "#": [tab.ownName || null, tab.path || null] }); }
+
+  #keptScales() {
+    const saved = store.get("pdfm-scale:" + this._key(), {}), scales = {};
+    if (saved && typeof saved === "object") for (const [k, v] of Object.entries(saved)) if (v === false || isScale(v)) scales[k] = v;
+    return { scales, of: Array.isArray(saved?.["#"]) ? saved["#"] : [] };
+  }
 
   /** The current page's scale: what is known is shown at once. Reading it
    *  from the sheet (once per page) waits until the page is drawn and has
@@ -251,9 +261,7 @@ export const Measuring = (Base) => class extends Base {
     const tab = this.activeTab, doc = this.doc;
     if (!tab || !doc) return;
     if (!tab.scales) {
-      const saved = store.get(this.#scaleKey(), {});
-      tab.scales = {};
-      if (saved && typeof saved === "object") for (const [k, v] of Object.entries(saved)) if (v === false || isScale(v)) tab.scales[k] = v;
+      tab.scales = this.#keptScales().scales;
     }
     tab.detected ||= new Map();
     this.#showScale();
@@ -315,7 +323,7 @@ export const Measuring = (Base) => class extends Base {
       if (doc !== this.doc || !tab.checked) return;
       const found = written.checkSheet(written.textsOf(content, notes), geometry, page.view, tab.detected.get(n) || null,
         { step: geometry.step, unit: page.userUnit || 1, stored: tab.viewports?.get(n)?.length > 1 ? tab.viewports.get(n) : null, name: (vp) => this.#storedScale(vp) });
-      found.views = found.views.map((v) => ({ bbox: v.bbox, n: v.n, against: v.against || 0, scale: { ratio: v.ratio, units: v.units, label: v.label, view: true, ...(v.share !== 1 ? { share: v.share } : {}) } }));
+      found.views = found.views.map((v) => ({ bbox: v.bbox, n: v.n, against: v.against || 0, scale: { ratio: v.ratio, units: v.units, label: v.label, view: true, ...(v.share !== 1 ? { share: v.share } : {}), ...(found.tall ? { tall: found.tall } : {}) } }));
       tab.checked.set(n, found);
     } catch (e) { /* not checked: the scale stays as it was read */ }
     if (doc !== this.doc || tab !== this.activeTab) return;
@@ -334,7 +342,7 @@ export const Measuring = (Base) => class extends Base {
       found.checkedFor = scale;
       const said = written.judge(found.dims, scale, found.options);
       const says = said ? (said.says === "agrees" ? "agrees" : "differs") : null;
-      found.check = { says, n: Math.max(said?.n || 0, says && !tab.scales?.[n] ? found.views.reduce((k, v) => k + v.n, 0) : 0), scale: said && said.says !== "agrees" ? { ...written.named(said, scale), from: said.n } : null };
+      found.check = { says, n: Math.max(said?.n || 0, says && !tab.scales?.[n] ? found.views.reduce((k, v) => k + v.n, 0) : 0), scale: said && said.says !== "agrees" ? { ...written.named(said, scale), from: said.n, ...(scale.tall ? { tall: scale.tall } : {}) } : null };
     }
     return found.check;
   }
@@ -350,7 +358,7 @@ export const Measuring = (Base) => class extends Base {
     const views = tab.checked?.get(n)?.views || [], kinds = new Set(views.map((v) => v.scale.label));
     let say = null;
     if (check?.says === "corrected") {
-      say = scale.sheet ? `The sheet says ${scale.sheet}, but ${check.n} dimensions written on it come out right at ${scale.share !== 1 ? `${(scale.share * 100).toFixed(1).replace(/\.0$/, "")}% of that size` : scale.label}. Lengths are worked out from the dimensions.`
+      say = scale.tall && scale.sheet && Math.abs(scale.share - 1) < 0.001 ? `This scan is stretched: the ${check.n} dimensions written on it come out right at ${scale.label}. Each length goes by its own direction.` : scale.sheet ? `The sheet says ${scale.sheet}, but ${check.n} dimensions written on it come out right at ${scale.share !== 1 ? `${(scale.share * 100).toFixed(1).replace(/\.0$/, "")}% of that size` : scale.label}. Lengths are worked out from the dimensions.`
         : `No scale is written on this sheet, but ${check.n} of its dimensions agree on ${scale.label}, so that's used.`;
     } else if (check?.says === "differs") {
       say = `The scale set for this sheet is ${scale.label}, but ${check.n} dimensions written on it say ${check.scale.label}. “Use 1:${+check.scale.ratio.toFixed(1)}” in the scale bar changes it.`;
@@ -379,19 +387,45 @@ export const Measuring = (Base) => class extends Base {
 
   /** {page: [viewport scale, biggest first]} stored in the PDF (see viewports.py). */
   async #storedScales(tab) {
+    const kept = this.#keptScales(), as = JSON.stringify(tab.scales), said = await this.#askAbout(tab, "/api/scales");
+    // Two documents can have the same identifier (sheets split from one set in
+    // the same second): the scale kept may be the other one's.
+    if (said?.own && !tab.ownName) {
+      tab.ownName = said.own;
+      const [own, path] = kept.of;
+      const here = tab === this.activeTab;
+      if (JSON.stringify(tab.scales) !== as) { if (here) this.#keepScales(tab); }  // (set just now)
+      else if (own && own !== said.own && !(path && path === tab.path)) { tab.scales = {}; if (here) this.#showScale(); }
+    }
+    return said?.pages || {};
+  }
+
+  /** ``geometry`` with the lines the computer finds in page ``n``'s picture
+   *  (see scanlines.py); as it was when it finds none. */
+  async #withScan(tab, n, geometry) {
+    const wait = setTimeout(() => { if (this.measureMode && tab === this.activeTab) this.toast("Reading the lines of this scan…", 4000); }, 700);
+    try {
+      const found = await this.#askAbout(tab, "/api/scanlines", { page: n });
+      return found?.lines?.length ? await snap.withScan(geometry, found) : geometry;
+    } finally { clearTimeout(wait); }
+  }
+
+  /** What the computer says to ``path`` about the document of ``tab``; null if it can't. */
+  async #askAbout(tab, path, fields = {}) {
     try {
       const body = new FormData();
+      for (const [k, v] of Object.entries(fields)) body.append(k, String(v));
       if (tab.fileId && !tab.edited) body.append("id", tab.fileId);
       else {
         const bytes = tab === this.activeTab ? await this._fullBytes() : tab.bytes;  // (annotations don't matter here)
-        if (!bytes) return {};
+        if (!bytes) return null;
         body.append("file", new Blob([bytes], { type: "application/pdf" }), "file.pdf");
       }
       if (tab.password) body.append("password", tab.password);
-      const res = await fetch("/api/scales", { method: "POST", body, headers: { "X-Pdfm-Token": this.token } });
-      return res.ok ? (await res.json()).pages || {} : {};
+      const res = await fetch(path, { method: "POST", body, headers: { "X-Pdfm-Token": this.token } });
+      return res.ok ? await res.json() : null;
     } catch (e) {
-      return {};
+      return null;
     }
   }
 
@@ -452,9 +486,9 @@ export const Measuring = (Base) => class extends Base {
   #useCheckedScale() {
     const n = this.pdfViewer?.currentPageNumber || 1, check = this.#scaleCheck(n), tab = this.activeTab;
     if (!check?.scale || !tab) return;
-    const { ratio, units, label } = check.scale, sheet = this.#sheetScale(n);
-    if (sheet && Math.abs(sheet.ratio / ratio - 1) < 0.0005) { delete tab.scales[n]; store.set(this.#scaleKey(), tab.scales); this.#showScale(); }
-    else this.#setPageScale(n, { ratio, units, label });
+    const { ratio, units, label, tall } = check.scale, sheet = this.#sheetScale(n);
+    if (sheet && Math.abs(sheet.ratio / ratio - 1) < 0.0005) { delete tab.scales[n]; this.#keepScales(tab); this.#showScale(); }
+    else this.#setPageScale(n, { ratio, units, label, ...(tall ? { tall } : {}) });
     this.toast(`Scale set to ${this.#pageScale(n).label}, from the sheet's own dimensions.`, 5000);
   }
 
@@ -470,7 +504,7 @@ export const Measuring = (Base) => class extends Base {
       tab.scales[n] = scale;
       tab.scales["*"] = scale;  // and for pages that show no scale of their own
     }
-    store.set(this.#scaleKey(), tab.scales);
+    this.#keepScales(tab);
     this.#showScale();
   }
 
@@ -478,8 +512,8 @@ export const Measuring = (Base) => class extends Base {
     const tab = this.activeTab;
     tab.scales ||= {};
     tab.scales[n] = scale;
-    tab.scales["*"] = scale;
-    store.set(this.#scaleKey(), tab.scales);
+    if (!scale.tall) tab.scales["*"] = scale;  // (each scan is stretched in its own way)
+    this.#keepScales(tab);
     this.#showScale();
   }
 
@@ -690,6 +724,17 @@ export const Measuring = (Base) => class extends Base {
    *  roundest that the file's own points allow (see measure.fit). */
   #sizes(n, scale) {
     const uu = this.pdfViewer.getPageView(n - 1)?.pdfPage?.userUnit || 1, grid = this.#round(scale) ? 0 : this.#fileGrid(n);
+    // (On a stretched sheet an arc isn't one any more: it's measured along short lines.)
+    if (scale?.tall) {
+      const even = (pts, bent, closed) => measure.evened(bent?.some(Boolean) ? bends.flatten(pts, bent, closed, Math.PI / 180) : pts, scale), plain = this.#sizes(n, { ...scale, tall: undefined });
+      return {
+        length: plain.length,
+        path: (pts, bent = null) => plain.path(even(pts, bent, false)),
+        around: (pts, bent = null) => plain.around(even(pts, bent, true)),
+        area: (pts, holes = [], bent = null, holesBent = []) => plain.area(even(pts, bent, true), holes.map((h, i) => even(h, holesBent[i], true))),
+        circle: (pts) => plain.circle(even(pts)),
+      };
+    }
     return {
       length: (points) => measure.fit(points * uu, scale, grid),
       path: (pts, bent = null) => measure.fitPath(pts, scale, grid, uu, false, bent),
@@ -741,7 +786,8 @@ export const Measuring = (Base) => class extends Base {
       if (this.measureMode && this.pdfViewer.currentPageNumber === n && !tab.noLinesHinted) {
         let hint = null;
         if (why) hint = "This sheet's lines couldn't be read, so points go exactly where you click: zoom in close.";
-        else if (!geometry.count) hint = "This sheet has no line work to snap to (a scan?): points go exactly where you click, so zoom in close.";
+        else if (geometry.scan) hint = "This sheet is a scan. Its lines were read from the picture, so points snap to them.";
+        else if (!geometry.count) hint = "This sheet has no line work to snap to: points go exactly where you click, so zoom in close.";
         else if (geometry.truncated) hint = "This sheet has more lines than can be read; snapping covers the first part of it.";
         if (hint) { tab.noLinesHinted = true; this.toast(hint, 6000); }
       }
@@ -753,6 +799,7 @@ export const Measuring = (Base) => class extends Base {
       .then(() => { if (!snap) throw new Error("snapping unavailable"); return doc.getPage(n); })
       .then((page) => page.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })
         .then((ops) => snap.buildFromOperatorList(ops, pdfjs.OPS, page.view))
+        .then((geometry) => (geometry.picture >= 0.5 && geometry.count <= FEW_LINES ? this.#withScan(tab, n, geometry) : geometry))
         .finally(() => { try { page.cleanup?.(); } catch (_) {} }))
       .then((geometry) => done(geometry, null), (e) => done(null, e));
     return null;
@@ -1186,15 +1233,15 @@ export const Measuring = (Base) => class extends Base {
    *  long it really is, show what scale that makes and the standard scale
    *  it matches, and set it for this sheet or every sheet. */
   async #scaleFromLine(d) {
-    const length = measure.distance(d.pts[0], d.pts[1]) * (this.pdfViewer.getPageView(d.page - 1).pdfPage?.userUnit || 1);
+    const uu = this.pdfViewer.getPageView(d.page - 1).pdfPage?.userUnit || 1, length = measure.distance(d.pts[0], d.pts[1]) * uu;
     if (length < 1) return;
-    const current = this.#pageScale(d.page);
+    const current = this.#pageScale(d.page), run = [(d.pts[1][0] - d.pts[0][0]) * uu, (d.pts[1][1] - d.pts[0][1]) * uu];
+    const before = this.activeTab.scales?.[d.page]?.by || [];  // the lines it was set from, for a sheet that is stretched
     const units = current?.units || "ft";
-    const name = (scale) => (scale.custom ? scale.label.replace(/^Set from a dimension \((.*)\)$/, "≈ $1") : scale.label);
+    const name = (scale) => (scale.custom ? scale.label.replace(/^Set from (?:a|two) dimensions? \((.*)\)$/, "≈ $1") : scale.label);
     const now = el("p", { class: "rd-now" }, current
-      ? `At the current scale (${name(current)}), that line measures ${measure.formatLength(length, current, this.units, this.#round(current))}.`
+      ? `At the current scale (${name(current)}), that line measures ${measure.formatLength(measure.distance(...measure.evened([[0, 0], run], current)), current, this.units, this.#round(current))}.`
       : `On the paper, that line is ${(length / 72).toFixed(3)} in long.`);
-    const uu = this.pdfViewer.getPageView(d.page - 1).pdfPage?.userUnit || 1;
     const accs = d.pts.map((p) => this.#accOf(d, p)), loose = accs.reduce((sum, a) => sum + (a && a[1] !== 1 ? a[0] : 0), 0) * uu / length;
     const warn = loose > 0.0005 ? el("p", { class: "rd-warn" }, `${accs.some((a) => a?.[1] > 1) ? "More than one point was close to where you clicked" : "An end was placed by hand"}, so the scale may be ${(loose * 100).toFixed(loose < 0.01 ? 2 : 1)}% off, and every length with it. To be exact, cancel, zoom in and click again; a longer line helps too.`) : null;
     const input = el("input", { type: "text", placeholder: units === "m" ? "e.g. 3.6 m or 3600 mm" : "e.g. 12'-6\" or 3.6 m", "aria-label": "Real length", autocomplete: "off" });
@@ -1212,8 +1259,14 @@ export const Measuring = (Base) => class extends Base {
       const ratio = real ? real.inches / (length / 72) : NaN;
       if (!real || !(ratio >= 0.05 && ratio <= 20000)) { pick = null; result.hidden = true; return; }
       const exact = measure.scaleFrom(length, real), near = measure.nearestScale(ratio, real.units);
-      pick = { exact, near: near && near.off < 0.03 ? near : null };
-      if (pick.near && pick.near.off < 0.001) {  // the same thing: no choice to make
+      pick = { exact, near: near && near.off < 0.03 ? near : null, by: [...run, real.inches], both: null };
+      const two = before.map((by) => measure.scaleOfTwo(by, pick.by)).find(Boolean), more = two && Math.abs(two.tall - 1);
+      if (more > Math.max(0.001, loose) && more < 0.15) pick.both = this.#stretched(d.page, two, real.units);
+      if (pick.both) {
+        result.replaceChildren(el("p", {}, `Together with the one you set before, this shows that the sheet is ${(more * 100).toFixed(more < 0.01 ? 2 : 1)}% longer one way than the other, as copies and scans often are:`),
+          radio("rd-which", "both", `keep both: each length goes by its own direction, ${name(pick.both)}`, true),
+          radio("rd-which", "exact", `only this one, for every direction: ${name(pick.near?.off < 0.001 ? pick.near.scale : exact)}`, false));
+      } else if (pick.near && pick.near.off < 0.001) {  // the same thing: no choice to make
         result.replaceChildren(el("p", {}, `That makes the scale ${pick.near.scale.label}, a standard scale.`));
         result.append(el("input", { type: "radio", name: "rd-which", value: "near", checked: true, hidden: true }));
       } else if (pick.near) {
@@ -1241,21 +1294,30 @@ export const Measuring = (Base) => class extends Base {
         : "Type a length such as 12'-6\", 150\", 3.6 m or 3600 mm.";
       error.hidden = false;
     }
-    const useNear = pick.near && result.querySelector("input[value=near]")?.checked;
-    const scale = useNear ? pick.near.scale : pick.exact;
+    const chosen = (value) => !!result.querySelector(`input[value=${value}]`)?.checked, both = !!pick.both && chosen("both");
+    const plain = pick.near && (pick.both ? pick.near.off < 0.001 : chosen("near")) ? pick.near.scale : pick.exact;
+    const scale = both ? { ...pick.both, by: [pick.by, ...before.filter((by) => measure.scaleOfTwo(by, pick.by))].slice(0, 2) } : { ...plain, by: [pick.by] };
     const all = scope.querySelector("input[value=all]")?.checked;
     if (all) {
       const tab = this.activeTab;
       tab.scales ||= {};
-      for (let p = 1; p <= this.doc.numPages; p++) tab.scales[p] = scale;
+      for (let p = 1; p <= this.doc.numPages; p++) tab.scales[p] = p === d.page ? scale : { ...scale, by: undefined };  // (the line is on this page)
       tab.scales["*"] = scale;
-      store.set(this.#scaleKey(), tab.scales);
+      this.#keepScales(tab);
       this.#showScale();
     } else {
       this.#setPageScale(d.page, scale);
     }
     this.measureTool("distance");
-    this.toast(`Scale set to ${name(scale)}${all ? " for every sheet" : ""}. Click two points to measure.`, 5000);
+    const other = this.activeTab.geometry?.get(d.page)?.scan && !both;
+    this.toast(`Scale set to ${name(scale)}${all ? " for every sheet" : ""}. `
+      + (other ? "This sheet is a scan, which may be stretched: set it from a dimension the other way too, and both ways come out right." : "Click two points to measure."), other ? 7000 : 5000);
+  }
+
+  /** A scale with one ratio across the page and another up it, named as the page is seen. */
+  #stretched(n, { ratio, tall }, units) {
+    const turned = (this.pdfViewer.getPageView(n - 1)?.viewport?.rotation || 0) % 180 !== 0, up = ratio * tall, says = (r) => `1:${+r.toFixed(r < 100 ? 2 : 1)}`;
+    return { ratio, tall, units, custom: true, label: `Set from two dimensions (${says(turned ? up : ratio)} across, ${says(turned ? ratio : up)} up)` };
   }
 
   /** Esc, Enter, Backspace and Tab while measuring. True if the key was used. */
@@ -1430,7 +1492,7 @@ export const Measuring = (Base) => class extends Base {
       return { text: `${n} ${n === 1 ? "item" : "items"}`, sub: "", real: null, count: n, units: scale?.units };
     }
     if (m.kind === "angle") {
-      const deg = measure.angle(m.pts[0], m.pts[1], m.pts[2]);
+      const deg = measure.angle(...measure.evened(m.pts.slice(0, 3), scale));
       return { text: `${deg.toFixed(1)}°`, sub: "", real: null, angle: deg, units: scale?.units };
     }
     if (m.kind === "circle") {
@@ -1515,7 +1577,7 @@ export const Measuring = (Base) => class extends Base {
     const sel = this.measureMode ? this.selected : null;
     const isPicked = (id, i, hole = null) => sel && sel.id === id && (sel.hole ?? null) === hole && (sel.index === null || sel.index === undefined || sel.index === i);
     const slopeLine = (a, b) => {
-      const s = measure.slopeInfo(a, b);
+      const s = measure.slopeInfo(...measure.evened([a, b], scale));
       if (s.dist < 1) return null;
       let extra = `${s.angleDeg.toFixed(1)}°`;
       if (scale?.units === "m" && s.gradePct !== null && s.gradePct > 0.2 && s.gradePct < 200) extra += ` (${s.gradePct.toFixed(1)}%)`;
@@ -1604,7 +1666,7 @@ export const Measuring = (Base) => class extends Base {
       const r = 26, mid = a1 + span / 2;
       into.append(make("path", { d: `M${vx + r * Math.cos(a1)} ${vy + r * Math.sin(a1)}A${r} ${r} 0 0 ${span > 0 ? 1 : 0} ${vx + r * Math.cos(a2)} ${vy + r * Math.sin(a2)}`,
         class: "rd-measure-arc" + hot }));
-      label(vx + 50 * Math.cos(mid), vy + 50 * Math.sin(mid), [`${measure.angle(pts[0], pts[1], pts[2]).toFixed(1)}°`], hot, id);
+      label(vx + 50 * Math.cos(mid), vy + 50 * Math.sin(mid), [`${measure.angle(...measure.evened(pts.slice(0, 3), scale)).toFixed(1)}°`], hot, id);
     };
     // A run of lines: each segment's length beside it, the total at its end.
     const drawPath = (pts, { draft = false, hot = "", id = null, bent = null } = {}) => {
@@ -1924,7 +1986,9 @@ export const Measuring = (Base) => class extends Base {
     const grid = this.#fileGrid(this.pdfViewer?.currentPageNumber || 1), sheet = scale?.units;
     if (!measure.finest(scale, grid)) return null;
     const apart = measure.formatInches(measure.realInches(grid, scale), sheet === "m" ? "mm" : "in", sheet, sheet === "m" ? "1" : "1/16");
-    return el("p", { class: "rd-mnote" }, `The program that made this PDF put its points about ${apart} apart at this scale, so any length can be that much off. `
+    const scan = this.activeTab?.geometry?.get(this.pdfViewer?.currentPageNumber || 1)?.scan;
+    return el("p", { class: "rd-mnote" }, (scan ? `This sheet is a scan, and its lines can be read to about ${apart} at this scale, so any length can be that much off. `
+      : `The program that made this PDF put its points about ${apart} apart at this scale, so any length can be that much off. `)
       + (this.#round(scale) ? "Automatic rounding shows the roundest length within that." : "The roundest length within that is shown."));
   }
 
@@ -2113,7 +2177,7 @@ export const Measuring = (Base) => class extends Base {
         ...(m.kind === "area" ? { at: this.#labelAt(m.pts, m.holes, bent) } : {}),
         label: m.label || "", group: m.group || "", value: v.text + (v.off ? " " + v.off : ""), sub: (m.kind === "area" || m.kind === "circle") ? v.sub : "",
         color: this.#groupColor(m.group) || "#1f4fd8",
-        scale: scale ? { ratio: scale.ratio, units: scale.units, label: scale.label } : null };
+        scale: scale ? { ratio: scale.ratio, units: scale.units, label: scale.label, ...(scale.tall ? { tall: scale.tall } : {}) } : null };
     });
     const version = tab.version || 0;
     await this._applyMarkup(changes, "Could not put the measurements in the PDF: ");

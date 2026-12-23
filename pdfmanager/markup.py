@@ -37,7 +37,7 @@ import time
 from pypdf.generic import (ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject, NullObject,
                            FloatObject, NameObject, NumberObject, TextStringObject)
 
-from pdfmanager import core
+from pdfmanager import core, viewports
 
 KINDS = ("note", "underline", "strikeout", "rect", "ellipse", "cloud", "line", "arrow", "measure", "link",
          "stamp", "polycloud", "polyline", "callout", "dimension")
@@ -754,9 +754,11 @@ def _measure_dict(scale):
     x = [fmt(unit, per_point, 1000 if metric else 1)]
     length = [fmt("m", 1, 1000)] if metric else [fmt("ft", 1, 1), fmt("in", 12, 16)]
     area = [fmt("m²" if metric else "sq ft", 1, 100)]
+    tall = viewports.stretch(scale.get("tall"))
     return DictionaryObject({
         NameObject("/Type"): NameObject("/Measure"), NameObject("/Subtype"): NameObject("/RL"),
         NameObject("/R"): TextStringObject(str(scale.get("label") or "")[:80]),
+        **({NameObject("/Y"): ArrayObject([fmt(unit, per_point * tall, 1000 if metric else 1)]), NameObject("/CYX"): FloatObject(1)} if tall else {}),
         NameObject("/X"): ArrayObject(x), NameObject("/D"): ArrayObject(length), NameObject("/A"): ArrayObject(area),
         NameObject("/O"): ArrayObject([FloatObject(0), FloatObject(0)])})
 
@@ -933,7 +935,7 @@ def _scale_of(measure):
         return None
     metric = unit == "m"
     return {"ratio": per * 72 / 0.0254 if metric else per * 72 * 12, "units": "m" if metric else "ft",
-            "label": str(measure.get("/R", ""))}
+            "label": str(measure.get("/R", "")), **viewports.taller(measure)}
 
 
 def describe(annot):

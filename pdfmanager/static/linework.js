@@ -349,7 +349,7 @@ const isWhite = (hex) => typeof hex === "string" && /^#f[a-f]f[a-f]f[a-f]$/i.tes
  *  ``veils`` ([region, before, layer]), and hide the segments whose
  *  ``order[i]`` is less than ``before``. */
 export function segmentsFromOperatorList({ fnArray, argsArray }, OPS, view = null) {
-  const out = Object.assign([], { truncated: false, contexts: null, layerOf: null, flags: [], shapeOf: [], curves: [], circles: [], centers: [], step: 0, veils: [], order: null });
+  const out = Object.assign([], { truncated: false, contexts: null, layerOf: null, flags: [], shapeOf: [], curves: [], circles: [], centers: [], step: 0, veils: [], order: null, picture: 0 });
   if (!fnArray || !argsArray || typeof OPS?.constructPath !== "number") return out;  // not the pdf.js we know
   const reader = new Reader(out, view);
   // Marked content: the layer chain open at each level (an index into contexts).
@@ -378,7 +378,7 @@ export function segmentsFromOperatorList({ fnArray, argsArray }, OPS, view = nul
   on("setFillColorN", () => reader.set({ fillWhite: false, fillClear: false, solid: false }));
   on("setStrokeTransparent", () => reader.set({ strokeClear: true }));
   on("setFillTransparent", () => reader.set({ fillClear: true, solid: false }));
-  for (const name of ["paintImageXObject", "paintInlineImageXObject", "paintImageMaskXObject", "paintSolidColorImageMask"]) on(name, () => reader.ink([0, 0, 1, 1]));
+  for (const name of ["paintImageXObject", "paintInlineImageXObject", "paintImageMaskXObject", "paintSolidColorImageMask"]) on(name, () => { reader.ink([0, 0, 1, 1]); reader.picture(); });
   on("shadingFill", () => reader.ink(null));
   const paints = new Map();
   for (const [name, stroke, fill] of [["stroke", 1], ["closeStroke", 1], ["fill", 0, "nonzero"], ["eoFill", 0, "evenodd"], ["fillStroke", 1, "nonzero"],
@@ -396,6 +396,7 @@ class Reader {
     this.layer = 0;
     this.gs = { m: [1, 0, 0, 1, 0, 0], clip: { box: view ? [Math.min(view[0], view[2]), Math.min(view[1], view[3]), Math.max(view[0], view[2]), Math.max(view[1], view[3])] : [-1e7, -1e7, 1e7, 1e7], shapes: [] },
       strokeWhite: false, strokeClear: false, fillWhite: false, fillClear: false, solid: true, strokeAlpha: 1, fillAlpha: 1, normal: true, veiled: false };
+    this.sheet = view ? this.gs.clip.box : null;
     this.stack = [];
     this.masks = 0;         // groups deep in something drawn only as a mask
     this.clipping = null;   // the next path is a frame
@@ -428,6 +429,19 @@ class Reader {
   }
 
   groupEnd() { if (this.masks) this.masks--; this.restore(); }
+
+  /** How much of the page its pictures cover (most of it: a scan, which may be
+   *  in strips or layers). */
+  picture() {
+    const [a, b, c, d, e, f] = this.gs.m, page = this.sheet, box = [0, 0, 0, 0];
+    if (!page) return;
+    for (const [k, p, q, o] of [[0, a, c, e], [1, b, d, f]]) {
+      const all = [o, o + p, o + q, o + p + q];
+      box[k] = Math.max(page[k], Math.min(...all)); box[k + 2] = Math.min(page[k + 2], Math.max(...all));
+    }
+    const share = Math.max(0, box[2] - box[0]) * Math.max(0, box[3] - box[1]) / ((page[2] - page[0]) * (page[3] - page[1]) || 1);
+    this.out.picture += share;
+  }
 
   /** The cells of a box, in turn (every one of them, up to a big page's). */
   * #cells(b) {

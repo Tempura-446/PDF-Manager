@@ -102,6 +102,7 @@ export function writtenLength(text) {
  *  past the marks). */
 export function spansAt(geometry, { at: [cx, cy], dir: [ux, uy], w, h }) {
   const nx = -uy, ny = ux, reach = 2.6 * h, side = w / 2 + 3 * h, S = geometry.segments;
+  const loose = geometry.scan ? 2 * geometry.step : 0;  // (what is one line on a scan may be a little off itself)
   const box = (s0, s1, o0, o1) => {  // around a strip along the text
     const xs = [], ys = [];
     for (const s of [s0, s1]) for (const o of [o0, o1]) { xs.push(cx + ux * s + nx * o); ys.push(cy + uy * s + ny * o); }
@@ -114,10 +115,10 @@ export function spansAt(geometry, { at: [cx, cy], dir: [ux, uy], w, h }) {
   const rows = [];  // lines along the text, by how far beside it
   for (const i of box(-side, side, -reach, reach)) {
     const [s1, o1, s2, o2] = along(i), len = Math.abs(s2 - s1);
-    if (len < h * 0.4 || Math.abs(o2 - o1) > 0.006 * len + 0.02) continue;
+    if (len < h * 0.4 || Math.abs(o2 - o1) > 0.006 * len + 0.02 + loose) continue;
     const o = (o1 + o2) / 2;
     if (Math.abs(o) > reach || Math.min(s1, s2) > side || Math.max(s1, s2) < -side) continue;
-    let row = rows.find((r) => Math.abs(r.o - o) < 0.15);
+    let row = rows.find((r) => Math.abs(r.o - o) < 0.15 + loose);
     if (!row) rows.push(row = { o, parts: [] });
     row.parts.push([Math.min(s1, s2), Math.max(s1, s2)]);
   }
@@ -166,12 +167,14 @@ export function spansAt(geometry, { at: [cx, cy], dir: [ux, uy], w, h }) {
 
 /** Every written dimension that has a line: [{str, inches, units, about, bare, at, spans}]. */
 export function dimensionsOf(texts, geometry) {
-  const out = [];
+  const out = [], c = Math.cos(geometry.tilt || 0), s = Math.sin(geometry.tilt || 0);
   for (const text of texts) {
     if (text.str.length > 24 || !/\d/.test(text.str)) continue;
     const real = writtenLength(text.str);
     if (!real) continue;
-    const spans = spansAt(geometry, text);
+    // (A scan's text is recognised as if the sheet lay straight.)
+    const [ux, uy] = text.dir, dir = geometry.scan && Math.min(Math.abs(ux), Math.abs(uy)) < 0.06 ? [Math.round(ux) * c - Math.round(uy) * s, Math.round(ux) * s + Math.round(uy) * c] : text.dir;
+    const spans = spansAt(geometry, { ...text, dir });
     if (spans.length) out.push({ ...real, str: text.str, at: text.at, spans });
     if (out.length >= 600) break;
   }
@@ -246,6 +249,21 @@ export function vote(dims, { step = 0, unit = 1, near = null } = {}) {
     unsure: 0.0001 + (step + 0.02) * Math.sqrt(used.length) / lens, rival, used: used.map((v) => ({ ...dims[v.i], span: v.s })) };
 }
 
+/** ``dims`` as they'd be on a sheet that isn't stretched (measure.js, evened). */
+export function evenedDims(dims, tall) {
+  return tall ? dims.map((d) => ({ ...d, spans: d.spans.map((s) => ({ ...s, len: Math.hypot(s.b[0] - s.a[0], (s.b[1] - s.a[1]) * tall) })) })) : dims;
+}
+
+/** How much a scan is stretched (measure.js: ``tall``), when its dimensions
+ *  across and up it agree each among themselves and not with each other;
+ *  else 0. ``ratio``: about what its scale is. */
+export function stretchOf(dims, ratio, options = {}) {
+  const [across, up] = [0, 1].map((k) => vote(dims.map((d) => ({ ...d, spans: d.spans.filter(({ a, b }) => Math.abs(b[1 - k] - a[1 - k]) < 0.1 * Math.abs(b[k] - a[k])) })).filter((d) => d.spans.length), { ...options, near: [ratio, 1.08] }));
+  if (![across, up].every((v) => v && v.n >= 3 && v.kinds >= 2 && v.clear && v.n * 2 >= v.of)) return 0;
+  const tall = up.ratio / across.ratio;
+  return Math.abs(tall - 1) > Math.max(0.0015, 3 * (across.unsure + up.unsure)) ? tall : 0;
+}
+
 /** ``dims`` with the bare numbers taken as so many millimetres each. */
 export function sizedAt(dims, times) {
   return dims.map((d) => (d.bare ? { ...d, bare: false, inches: d.inches * times, about: d.about * times / 10 ** (d.places || 0) } : d));
@@ -261,6 +279,7 @@ export function sizedAt(dims, times) {
  *  Bare numbers only count when the sheet has a scale, which then
  *  tells millimetres from metres. */
 export function judge(dims, scale, { step = 0, unit = 1 } = {}) {
+  dims = evenedDims(dims, scale?.tall);
   const sized = dims.filter((d) => !d.bare), options = { step, unit };
   const same = (v, ratio) => Math.abs(v.ratio / ratio - 1) <= Math.max(0.001, 3 * v.unsure);
   const answer = (says, v, units) => ({ says, ratio: v.ratio, units, n: v.n, of: v.of, unsure: v.unsure, used: v.used, times: v.times });
@@ -461,9 +480,19 @@ export function checkSheet(texts, geometry, page, sheet = null, { stored = null,
     out.views = titled.views;
     return out;
   }
-  const said = judge(dims, sheet, options);
-  if (said?.says === "differs" || said?.says === "found") out.scale = as(named(said, sheet), said.n);
+  let said = judge(dims, sheet, options);
+  // A copy or a scan is often longer one way than the other.
+  const about = said?.ratio || sheet?.ratio, tall = geometry.scan && !sheet?.tall && about ? stretchOf(sizedAt(dims, said?.times || 1), about, options) : 0;
+  if (tall) {
+    said = judge(evenedDims(dims, tall), sheet, options);
+    const scale = !said || said.says === "agrees" || said.says === "doubts" ? sheet && { ...sheet, share: 1 } : named(said, sheet), more = Math.abs(tall - 1) * 100;
+    if (scale) {
+      out.tall = tall;
+      out.scale = { ...as(scale, said?.n || 0), tall, label: `${scale.label}, stretched ${more.toFixed(more < 1 ? 2 : 1)}%` };
+    }
+  } else if (said?.says === "differs" || said?.says === "found") out.scale = as(named(said, sheet), said.n);
   if (said?.times) dims = sizedAt(dims, said.times);  // (bare numbers, once their unit is settled)
-  out.views = viewsOf(texts, dims, geometry, page, out.scale || sheet, options).views;
+  const main = out.scale || sheet;
+  out.views = viewsOf(texts, evenedDims(dims, main?.tall), geometry, page, main && { ...main, tall: undefined }, options).views;
   return out;
 }

@@ -231,6 +231,7 @@ class Handler(
         "/api/images/list": "_images_list",
         "/api/images/edit": "_images_edit",
         "/api/scales": "_scales",
+        "/api/scanlines": "_scan_lines",
         "/api/layers": "_layers",
         "/api/layers/save": "_post_layers_save",
         "/api/layers/flatten": "_post_layers_flatten",

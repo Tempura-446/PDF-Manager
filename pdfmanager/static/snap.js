@@ -71,6 +71,9 @@ export class Geometry {
     this.veils = segments.veils || [];          // covers on layers
     this.order = segments.order || null;
     this.step = segments.step || 0;             // the grid the file's own points are on (0: too fine to matter)
+    this.picture = segments.picture || 0;       // how much of the page its pictures cover
+    this.scan = !!segments.scan;                // lines found in that picture (see withScan)
+    this.tilt = segments.tilt || 0;             // how far a scan is turned, in radians
     this.shown = null;  // per layer chain: shown (null: every line counts)
     this.grid = new Grid();
     this.centerGrid = new Grid();
@@ -326,6 +329,32 @@ export function markedContent({ fnArray, argsArray }, OPS, skipXObjects) {
 /** The lines of a page, ready to snap to; ``view`` is the page's own box. */
 export function fromOperatorList(opList, OPS, view = null) {
   return new Geometry(segmentsFromOperatorList(opList, OPS, view));
+}
+
+/** The same page with the lines found in its picture as well (``lines``: flat
+ *  [x1, y1, x2, y2, ...]; ``off``: how far off they may be; scanlines.py). */
+export function withScan(geometry, { lines, off }) {
+  const out = geometry.segments, n = lines.length / 4;
+  out.flags ||= []; out.shapeOf ||= [];
+  for (let i = 0; i < n; i++) {
+    out.push(lines[i * 4], lines[i * 4 + 1], lines[i * 4 + 2], lines[i * 4 + 3]);
+    out.flags.push(0); out.shapeOf.push(-1);
+    out.layerOf?.push(0); out.order?.push(Infinity);
+  }
+  // How far the sheet was turned on the scanner: what most of its flat and
+  // upright lines say, by length.
+  const turns = [];
+  for (let i = 0; i < n; i++) {
+    const dx = lines[i * 4 + 2] - lines[i * 4], dy = lines[i * 4 + 3] - lines[i * 4 + 1], a = Math.atan2(dy, dx), t = a - Math.round(a / (Math.PI / 2)) * Math.PI / 2;
+    if (Math.abs(t) < 0.06) turns.push([t, Math.hypot(dx, dy)]);
+  }
+  turns.sort((p, q) => p[0] - q[0]);
+  let left = turns.reduce((sum, [, w]) => sum + w, 0) / 2;
+  out.tilt = turns.find(([, w]) => (left -= w) <= 0)?.[0] || 0;
+  out.scan = true;
+  out.step = Math.max(out.step || 0, 2 * off);  // (each end may be ``off`` off)
+  for (const c of out.centers || []) c.seen = false;
+  return Geometry.build(out);
 }
 
 /** Like fromOperatorList, but without freezing the page while it works. */

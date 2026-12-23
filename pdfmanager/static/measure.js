@@ -368,6 +368,22 @@ export function scaleFrom(points, real) {
   return { ratio, units: real.units, label: `Set from a dimension (${label})`, custom: true };
 }
 
+/** ``points`` as they'd be on a sheet that isn't stretched: a scale's
+ *  ``tall`` is how many times as much a length up the page is worth as one
+ *  across it (a copy or a scan is often a little longer one way). */
+export const evened = (points, scale) => (scale?.tall ? points.map(([x, y]) => [x, y * scale.tall]) : points);
+
+/** The scale two lines of known length give together, each [dx, dy, inches]
+ *  in points of the page: {ratio (across the page), tall}, or null when they
+ *  run too much the same way to tell the two directions apart. */
+export function scaleOfTwo([ax, ay, a], [bx, by, b]) {
+  if (Math.abs(ax * bx + ay * by) > 0.6 * Math.hypot(ax, ay) * Math.hypot(bx, by)) return null;
+  // (across · dx)² + (up · dy)² = length², for both: linear in the squares.
+  const den = ax * ax * by * by - bx * bx * ay * ay, across = (a * a * by * by - b * b * ay * ay) / den, up = (ax * ax * b * b - bx * bx * a * a) / den;
+  if (!(across > 0 && up > 0)) return null;
+  return { ratio: Math.sqrt(across) * PT_PER_IN, tall: Math.sqrt(up / across) };
+}
+
 /** Length of a polyline and area of a polygon, both in PDF points. */
 export function distance(a, b) { return Math.hypot(b[0] - a[0], b[1] - a[1]); }
 export function polygonArea(points) {
