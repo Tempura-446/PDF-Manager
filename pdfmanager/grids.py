@@ -92,6 +92,7 @@ def _borders(lines, ats, cuts):
             along[i].append(line)
     out = []
     for here in along:
+        here.sort(key=lambda line: line[5])  # as drawn: of two at one place the last one shows
         row = []
         for a, b in zip(cuts, cuts[1:]):
             spans, best = [], None
@@ -99,7 +100,8 @@ def _borders(lines, ats, cuts):
                 lo, hi = max(a, x0 - TOUCH), min(b, x1 + TOUCH)
                 if hi > lo:
                     spans.append((lo, hi))
-                    best = max(best or (0, color), (width, color), key=lambda w: w[0])
+                    if best is None or width >= 0.8 * best[0] and hi - lo >= 0.7 * (b - a):
+                        best = (width, color)
             covered, end = 0.0, a
             for lo, hi in sorted(spans):
                 covered += max(0.0, hi - max(lo, end))

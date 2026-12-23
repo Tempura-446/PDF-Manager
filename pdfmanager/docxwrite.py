@@ -101,6 +101,7 @@ class Label(NamedTuple):
     y1: float
     angle: int
     para: Para
+    behind: bool = False
 
 
 class Sheet:
@@ -336,14 +337,14 @@ class _Writer:
                    '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData>')
         return f"<w:r><w:drawing>{self._anchor(p[:4], graphic, True)}</w:drawing></w:r>"
 
-    def _wps(self, box, look, behind, kind="rect", angle=0, text="", body=""):
+    def _wps(self, box, look, behind, kind="rect", angle=0, text="", body="", warp=""):
         cx, cy = round((box[2] - box[0]) * EMU), round((box[3] - box[1]) * EMU)
         turn = f' rot="{angle * 60000}"' if angle else ""
         what = '<wps:cNvSpPr txBox="1"/>' if text else "<wps:cNvSpPr/>"
         graphic = ('<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp>'
                    f'{what}<wps:spPr><a:xfrm{turn}><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
                    f'<a:prstGeom prst="{kind}"><a:avLst/></a:prstGeom>{look}</wps:spPr>{text}'
-                   f'<wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"{body}/></wps:wsp></a:graphicData>')
+                   f'<wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"{body}>{warp}</wps:bodyPr></wps:wsp></a:graphicData>')
         return ('<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>'
                 f"{self._anchor(box, graphic, behind)}</w:drawing></mc:Choice></mc:AlternateContent></w:r>")
 
@@ -365,8 +366,10 @@ class _Writer:
             (x0, y0, x1, y1), angle = box, 0
             mx, my, w, h = (x0 + x1) / 2, (y0 + y1) / 2, y1 - y0, x1 - x0
             box = (mx - w / 2, my - h / 2, mx + w / 2, my + h / 2)
-        return self._wps(box, "<a:noFill/><a:ln><a:noFill/></a:ln>", False, angle=angle, text=text,
-                         body=f'{turned} wrap="none"')
+        # At any other angle the text is WordArt, which fills its box.
+        warp = '<a:prstTxWarp prst="textPlain"><a:avLst/></a:prstTxWarp>' if angle % 90 else ""
+        return self._wps(box, "<a:noFill/><a:ln><a:noFill/></a:ln>", label.behind, angle=angle, text=text,
+                         body=f'{turned} wrap="none"', warp=warp)
 
     def placed(self, things):
         return "".join(self._picture(t) if isinstance(t, Picture) else self._label(t) if isinstance(t, Label)

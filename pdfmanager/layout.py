@@ -82,7 +82,9 @@ def font_look(name, flags=0, weight=0):
                      r"(?:Italic|Oblique)?)$", family)
         if m and m.group(2):
             family, style = m.group(1), m.group(2)
-    bold = bool(_BOLD.search(style)) or weight >= 600 or bool(flags & FORCE_BOLD)
+    key = re.sub(r"(PSMT|PS|MT|Std|LT)$", "", family.replace(" ", "")).lower()
+    # ``weight`` is a guess from the font's stems: the name of a common font knows better.
+    bold = bool(_BOLD.search(style)) or bool(flags & FORCE_BOLD) or (weight >= 600 and key not in _FAMILIES)
     italic = bool(_ITALIC.search(style)) or bool(flags & ITALIC)
     if _TEX.match(family):
         upper = family.upper()
@@ -91,7 +93,6 @@ def font_look(name, flags=0, weight=0):
         common = ("Courier New" if "TT" in upper or "MONO" in upper else
                   "Arial" if "SS" in upper or "SANS" in upper else "Times New Roman")
         return common, bold, italic
-    key = re.sub(r"(PSMT|PS|MT|Std|LT)$", "", family.replace(" ", "")).lower()
     if key in _FAMILIES:
         return _FAMILIES[key], bold, italic
     if _MEANINGLESS.match(family) or len(key) < 3:
@@ -864,7 +865,8 @@ def _chars(textpage, geometry):
             own = widths[at] * size_set * math.hypot(matrix.a, matrix.b) if at else 0.0
             if 0.05 < own < c.advance:
                 c.advance = own
-        c.color = tuple(min(255, v.value) for v in rgba[:3])
+        alpha = min(255, rgba[3].value) / 255  # pale (a watermark): its colour on white paper
+        c.color = tuple(round(255 - (255 - min(255, v.value)) * (alpha or 1)) for v in rgba[:3])
         c.hidden = mode in (3, 7) or rgba[3].value == 0
         c.link, c.space, c.raised = None, space, 0  # raised: 1 a raised mark, -1 a lowered one
         space = False
@@ -965,8 +967,9 @@ def _shown(chars, full, bare, scale):
         if x1 - x0 < 0.2 or y1 - y0 < 0.2:
             out.append(True)  # a glyph without an outline: nothing to tell by
             continue
-        box = (max(0, int(x0 * scale)), max(0, int(y0 * scale)),
-               min(w, math.ceil(x1 * scale)), min(h, math.ceil(y1 * scale)))
+        thin = (y1 - y0) * scale < 2  # a dash, drawn on the next row of pixels as easily
+        box = (max(0, int(x0 * scale)), max(0, int(y0 * scale) - thin),
+               min(w, math.ceil(x1 * scale)), min(h, math.ceil(y1 * scale) + thin))
         out.append(box[2] > box[0] and box[3] > box[1] and diff.crop(box).getextrema()[1] >= 24)
     return out
 

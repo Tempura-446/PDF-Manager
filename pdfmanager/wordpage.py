@@ -299,14 +299,17 @@ class _Reader:
             if line is None or (before and s.x0 - line.x1 > 12 * line.size) or \
                     (not before and line.x0 - s.x1 > 3 * line.size):
                 continue
-            self.blanks.setdefault(id(line), []).append(_Piece(s.x0, s.x1, leader="underscore", line=line))
             self.used.add(k)
+            if not any(abs(p.x0 - s.x0) < 2 and abs(p.x1 - s.x1) < 2 for p in self.blanks.get(id(line), ())):
+                self.blanks.setdefault(id(line), []).append(_Piece(s.x0, s.x1, leader="underscore", line=line))
 
     def pieces(self, line):
         """The _Pieces of a line, its rows of dots and lines to write on too."""
         out = []
         marker = line.marker()
         starts = {start for start, _ in line.pieces()} | ({marker[0]} if marker else set())
+        starts |= {k for k in range(1, len(line.chars)) if line.chars[k].space and line.chars[k].text == "_"
+                   and line.chars[k - 1].text == "_" and line.chars[k].x0 - line.chars[k - 1].x1 > 0.15 * line.size}
         cuts = sorted(starts | {len(line.chars)})
         for a, b in zip(cuts, cuts[1:]):
             chars = line.chars[a:b]
@@ -602,7 +605,8 @@ class _Reader:
         if first.leader:
             tabs.insert(0, (first.x1 - x0, "left", first.leader))
         # Room to spare: a line that turns out wider mustn't wrap.
-        right = min(0.0, x1 - max(p.x1 for p in kept) - max(0.5 * size, 0.06 * (kept[-1].x1 - kept[-1].x0)))
+        spare = 0.2 if any(webpage._CJK.match(c.text) for c in kept[-1].chars) else 0.06
+        right = min(0.0, x1 - max(p.x1 for p in kept) - max(0.5 * size, spare * (kept[-1].x1 - kept[-1].x0)))
         return _Text([kept], [base], size, first.x0 - x0, right, 0, tabs=tabs, level=level, item=item)
 
     def _paragraph(self, thing, lines, k, x0, x1, lead=()):
@@ -695,6 +699,8 @@ class _Reader:
                 if c.space:
                     break
                 word.append(c)
+                if c.text in "-‐–—":
+                    break  # a line can end here too
             hyphen = a.chars[-1].text in "-‐­"
             more = width[k] + self.type.width(word) + (0 if hyphen else 0.2 * b.size)
             if room is not None:  # Word closes up the spaces of justified text to fit a word more
@@ -857,21 +863,22 @@ def _low(node):
 def _settle(reader, nodes, top, x0, x1, bottom=None, fills=None, page=False):
     """[Para | Table] for the nodes of a region that starts at ``top``, and
     where they end; ``bottom``: where the region does. ``page``: the region
-    is a page. Word drops the space above the first paragraph after a page
-    break, so an empty line of that height takes its place."""
+    is a page. Word drops the space above the first paragraph of a page, so
+    a line of a point starts it."""
     out, y = [], _tw(top)
+    if page and nodes:
+        out.append(Para(line=TW))
+        y += TW
     for k, node in enumerate(nodes):
         follows = _low(nodes[k + 1]) if k + 1 < len(nodes) else bottom
         if isinstance(node, _Text):
-            if page and not out and _tw(_low(node)) - y >= TW:
-                out.append(Para(line=_tw(_low(node)) - y))
-                y = _tw(_low(node))
             y = _settle_text(reader, out, node, y, follows)
             continue
         gap = _tw(node.top) - y
         if gap >= TW or not out or isinstance(out[-1], Table):
             if out or gap >= TW:
-                out.append(Para(line=max(TW, gap)))
+                # Space above a line, not a tall line: that would have to stand clear of page headers.
+                out.append(Para(line=TW, before=max(0, gap - TW)))
                 y += max(TW, gap)
         table, height = (_grid_table if isinstance(node, _Grid) else _beside_table)(reader, node, y, x0, fills)
         out.append(table)
@@ -886,13 +893,9 @@ def _within(body, over):
         if over <= 0:
             return
         if isinstance(item, Para):
-            if item.runs:
-                less = min(over, item.before)
-                item.before -= less
-            else:
-                less = min(over, item.line - TW)
-                item.line -= less
-            over -= max(0, less)
+            less = min(over, item.before)
+            item.before -= less
+            over -= less
 
 
 def _settle_text(reader, out, node, y, follows):
@@ -929,7 +932,9 @@ def _grid_table(reader, node, y, x0, fills):
         while c < len(xs) - 1:
             cell, content = owner[r, c]
             left, _, right, bottom = grid.cell_box(cell)
-            borders = {side: (width, layout.hex_color(color)) for side, (width, color) in cell.borders.items()}
+            fill = fills(grid.cell_box(cell)) if fills else None
+            borders = {side: (width, layout.hex_color(color)) for side, (width, color) in cell.borders.items()
+                       if fill or min(color) < 250}  # white on white is no line
             merge = None if cell.rows == 1 else "restart" if r == cell.row else "continue"
             made = []
             above, below = (cell.borders.get(side, (0,))[0] for side in ("top", "bottom"))
@@ -939,11 +944,13 @@ def _grid_table(reader, node, y, x0, fills):
                     end = max(end, low + _tw(below) + (TW if made and isinstance(made[-1], Table) else 0))
             if not made:
                 made = [Para(line=max(TW, min(_tw(12), ys[r + 1] - start - _tw(above + below + 0.5))), left=60)]
-            cells.append(Cell(made, cell.cols, merge, borders, fills(grid.cell_box(cell)) if fills else None))
+            cells.append(Cell(made, cell.cols, merge, borders, fill))
             c += cell.cols
         rows.append((max(TW, end - start), cells))
         start = max(start + TW, end)  # a row that grew takes from the next
-    return Table(xs[0] - _tw(x0), [b - a for a, b in zip(xs, xs[1:])], rows), start - ys[0]
+    below = max((cell.borders.get("bottom", (0,))[0] for cell, _ in node.cells
+                 if cell.row + cell.rows == len(ys) - 1), default=0)  # stands under the last row
+    return Table(xs[0] - _tw(x0), [b - a for a, b in zip(xs, xs[1:])], rows), start - ys[0] + _tw(below)
 
 
 def _beside_table(reader, node, y, x0, fills):
@@ -1166,13 +1173,14 @@ def _near(rows):
 def _frame(reader, rows):
     """A running header or footer: paragraphs in one place of their own."""
     reach = [reader._reach(ln) for row in rows for ln in row]
-    x0, x1 = min(r[0] for r in reach) - 1, max(r[1] for r in reach) + 6
+    x0, x1 = min(r[0] for r in reach) - 1, max(r[1] for r in reach) + 1
     nodes = [reader._row(row, x0, x1) for row in rows]
     top = _low(nodes[0])
     paras, end = _settle(reader, nodes, top, x0, x1)
+    spare = max(0, min(max(6, 0.25 * (x1 - x0)), reader.page.width - x1 - 1))  # so that a line that turns out wider doesn't wrap
     for para in paras:
-        para.frame = (_tw(x0), _tw(top), _tw(x1 - x0), end - _tw(top))
-        para.right = 0
+        para.frame = (_tw(x0), _tw(top), _tw(x1 - x0 + spare), end - _tw(top))
+        para.right = max(0, para.right) + _tw(spare) if para.align in ("right", "center") else 0
     return paras
 
 
@@ -1180,12 +1188,15 @@ def _label(reader, line):
     """A line at a place of its own (turned text, letters on a drawing)."""
     piece = _Piece(line.x0, line.x1, line.chars, line=line)
     node = _Text([[piece]], [line.base], line.size, 0, 0, 0)
-    height = NATURAL * line.size
-    along, across = (line.x0 + line.x1 + 4) / 2, line.base - UP * height + height / 2
-    x, y = layout.to_page(line.angle, along, across)
-    w = line.x1 - line.x0 + 4
+    height, w = NATURAL * line.size, line.x1 - line.x0 + 4
+    top = line.base - UP * height
+    if line.angle % 90:  # it fills its box: as high as its letters
+        low = 0.2 if re.search("[gjpqyQ,;()]", line.text) else 0
+        top, height, w = line.base - 0.72 * line.size, (0.72 + low) * line.size, w - 4
+    x, y = layout.to_page(line.angle, line.x0 + w / 2, top + height / 2)
+    pale = line.size > 30 and min(line.chars[0].color) > 150  # a watermark
     return Label(x - w / 2, y - height / 2, x + w / 2, y + height / 2, line.angle,
-                 Para(reader.runs(node), round(_tw(height))))
+                 Para(reader.runs(node), round(_tw(NATURAL * line.size))), pale)
 
 
 def read(doc, page, type_, writer, running, numbers, margins):
@@ -1218,9 +1229,11 @@ def read(doc, page, type_, writer, running, numbers, margins):
     left, top, right, _ = margins
     x0, x1 = left, page.width - right
     nodes = reader.nodes(loose, outer, x0, x1) if loose or outer else []
-    top = max(0.0, min([top, *(_low(n) if isinstance(n, _Text) else n.top - 1 for n in nodes[:1])]))
+    edges = [_low(n) - 1 if isinstance(n, _Text) else n.top - 2 for n in nodes[:1]]
+    edges += [ln.base - 1.2 * ln.size - 1 for ln in heads]
+    top = max(0.0, min([top, *edges]))
     body, end = _settle(reader, nodes, top, x0, x1, page.height, _tints(doc, index, page) if found else None, True)
-    _within(body, end + (TW if body and isinstance(body[-1], Table) else 0) - _tw(page.height) + 2)
+    _within(body, end + (TW if body and isinstance(body[-1], Table) else 0) - _tw(page.height) + 2 * TW)
     if page.covered:
         if not body or isinstance(body[-1], Table):
             body.append(Para(line=TW))
@@ -1289,10 +1302,10 @@ def convert(path, output, password=None, pages=None):
     for sheet, start in zip(sheets, tops):  # one margin for all: the rest is an empty line
         room = _tw(start) - _tw(top)
         if room and sheet.body:
-            if isinstance(sheet.body[0], Para) and not sheet.body[0].runs:
-                sheet.body[0].line += room
-            else:
-                sheet.body.insert(0, Para(line=max(TW, room)))
+            if len(sheet.body) < 2 or not isinstance(sheet.body[1], Para):
+                sheet.body.insert(1, Para(line=TW))
+                room = max(0, room - TW)
+            sheet.body[1].before += room
     return docxwrite.write(sheets, output, plain, title or Path(path).stem, lang,
                            (_tw(left), _tw(top), _tw(right), 0))
 
