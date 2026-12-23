@@ -4,7 +4,9 @@ shape, short blanks, dotted rules on scans, tables with label cells."""
 
 import pypdfium2 as pdfium
 import pytest
+from PIL import Image
 from reportlab.lib.pagesizes import letter
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from pdfmanager import formdetect
@@ -175,3 +177,79 @@ def test_tick_boxes_with_a_drop_shadow_on_a_scan(tmp_path):
             c.drawString(x + 18, 601, "Choice")
     found = _found(_scan(_page(tmp_path / "a.pdf", draw)))
     assert [f["type"] for f in found] == ["checkbox", "checkbox"]
+
+
+# -- found in review after 3.4.1 -------------------------------------------------------------
+
+def _grid(c, widths, rows, x=72, y=600, height=24):
+    """A ruled table; ``rows`` are the texts of its cells."""
+    edges = [x]
+    for w in widths:
+        edges.append(edges[-1] + w)
+    for i in range(len(rows) + 1):
+        c.line(x, y - i * height, edges[-1], y - i * height)
+    for e in edges:
+        c.line(e, y, e, y - len(rows) * height)
+    for i, row in enumerate(rows):
+        for e, text in zip(edges, row):
+            c.drawString(e + 4, y - i * height - 15, text)
+
+
+def test_labels_over_a_page_sized_background_are_not_fields(tmp_path):
+    def draw(c):
+        c.drawImage(ImageReader(Image.new("RGB", (306, 396), (250, 250, 245))), 0, 0, 612, 792)
+        _grid(c, [120, 200], [("Name", ""), ("Street", ""), ("Phone", "")])
+    path = _page(tmp_path / "a.pdf", draw)
+    assert [f["name"] for f in _found(path)] == ["Name", "Street", "Phone"]
+    quick = formdetect.detect(path, quick=True).get(1, [])
+    assert [f["name"] for f in quick] == ["Name", "Street", "Phone"]
+
+
+def test_the_space_above_a_table_of_many_columns_is_not_a_field(tmp_path):
+    head = ("Item", "Size", "Unit", "Cost", "Total")
+    path = _page(tmp_path / "a.pdf", lambda c: _grid(c, [60] * 5, [head, ("abc",) * 5]))
+    assert _found(path) == []
+
+
+def test_a_label_cell_names_its_field_in_reading_order(tmp_path):
+    path = _page(tmp_path / "a.pdf", lambda c: _grid(c, [120, 200], [("Zip code", ""), ("Emergency contact", "")]))
+    assert [f["name"] for f in _found(path)] == ["Zip code", "Emergency contact"]
+
+
+def test_short_values_in_a_filled_table_are_not_the_start_of_a_blank(tmp_path):
+    path = _page(tmp_path / "a.pdf", lambda c: _grid(c, [80] * 3, [("1.", "No", "12")] * 4))
+    assert _found(path) == []
+    path = _page(tmp_path / "b.pdf", lambda c: _grid(c, [80, 80], [("Rent", "$"), ("Food", "$")]))
+    assert len(_found(path)) == 2
+
+
+def test_a_box_with_room_of_its_own_keeps_its_field_beside_an_empty_one(tmp_path):
+    def draw(c):
+        c.setFont("Helvetica", 7)
+        _grid(c, [200, 200], [("", "")], height=50)
+        c.drawString(75, 591, "Address")
+        c.setFont("Helvetica", 10)
+        _grid(c, [240, 120], [("Name:", "")], y=500)
+    names = [f["name"] for f in _found(_page(tmp_path / "a.pdf", draw))]
+    assert len(names) == 4 and "Address" in names and "Name" in names
+
+
+def test_the_parts_of_a_split_date_are_not_whole_dates(tmp_path):
+    def draw(c):
+        c.drawString(72, 600, "Date:")
+        for i, x in enumerate((104, 131, 158)):
+            c.line(x, 598, x + 20, 598)
+            if i < 2:
+                c.drawString(x + 22, 600, "/")
+        c.drawString(72, 560, "Date:")
+        c.line(104, 558, 204, 558)
+    found = _found(_page(tmp_path / "a.pdf", draw))
+    assert [f.get("format") for f in found] == [None, None, None, "date"]
+
+
+@pytest.mark.parametrize("size", [8, 10, 12])
+def test_underscore_dates_get_a_field_for_each_part(tmp_path, size):
+    def draw(c):
+        c.setFont("Helvetica", size)
+        c.drawString(72, 600, "Date: __/__/____")
+    assert len(_found(_page(tmp_path / "a.pdf", draw))) == 3

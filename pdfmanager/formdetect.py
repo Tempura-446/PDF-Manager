@@ -570,8 +570,20 @@ class _WordIndex:
 
 def _clean(label):
     label = re.sub(r"[_.…]{2,}", " ", label)
-    label = re.sub(r"\s+", " ", label).strip(" :*#()[]-–—_.\t")
+    label = re.sub(r"\s+", " ", label).strip(" :*#()[]-–—_./\t")
     return label[:40].strip()
+
+
+def _in_reading_order(words):
+    """Line by line, each left to right. (By their middles alone, the "Zip"
+    of "Zip code" comes last: its p reaches lower.)"""
+    lines = []
+    for w in sorted(words, key=lambda w: w[3] + w[1]):
+        if lines and w[1] < (lines[-1][0][1] + lines[-1][0][3]) / 2 < w[3]:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    return [w for line in lines for w in sorted(line, key=lambda w: w[0])]
 
 
 def _row_words(words, top, bottom):
@@ -1068,13 +1080,15 @@ QUICK_MAX_SIDE = 1500      # points: just over the long side of A3 and Tabloid
 QUICK_MAX_STROKES = 12000
 
 
-def _blank_pictures(page, arr, to_px, coord_scale=1.0):
+def _blank_pictures(page, arr, to_px, coord_scale=1.0, lines_known=False):
     """Paint the page's photos and screenshots white before lines are
     looked for: the edges in a picture are not boxes to write in (found on
     Windows: a brochure and a software guide were offered "Make it
     fillable" for boxes inside their pictures). A picture filling most of
     a page with no text of its own to read is its scan, and is left alone;
-    a cover photo behind printed text is not."""
+    a cover photo behind printed text is not, unless the page's lines are
+    known without looking (``lines_known``): then what is printed over the
+    picture has to stay, or every label would look like an empty cell."""
     import pypdfium2 as pdfium
     import pypdfium2.raw as raw
 
@@ -1097,8 +1111,8 @@ def _blank_pictures(page, arr, to_px, coord_scale=1.0):
         y1 = min(int(max(ys) * coord_scale + 0.5), height)
         if x1 <= x0 or y1 <= y0:
             continue
-        if not printed and (x1 - x0) * (y1 - y0) >= 0.6 * width * height:
-            continue  # the page's own scan
+        if (lines_known or not printed) and (x1 - x0) * (y1 - y0) >= 0.6 * width * height:
+            continue  # the page's own scan, or its background
         arr[y0:y1, x0:x1] = 255
 
 
@@ -1160,6 +1174,24 @@ def _text_at(ink, a, b, top, bottom, pt):
     filled = [i for i, c in enumerate(ink.rows((a, top - 14 * pt, b, bottom + 6 * pt))) if c]
     return bool(filled) and 4 * pt <= filled[-1] - filled[0] + 1 <= 16 * pt \
         and abs(filled[-1] - 14 * pt) <= 4 * pt
+
+
+def _starts_a_blank(text, mode):
+    """Whether the little there is at the left of a cell comes before what is
+    to be filled in ("$"), rather than being what the cell holds ("12",
+    "No"). A scan has no text to tell by."""
+    return mode == "scan" or not any(ch.isalnum() for ch in text)
+
+
+def _covered(spans, a, b):
+    """How much of a..b the spans cover together."""
+    total, x = 0, a
+    for s0, s1 in sorted(spans):
+        s0, s1 = max(s0, x), min(s1, b)
+        if s1 > s0:
+            total += s1 - s0
+            x = s1
+    return total
 
 
 def _on_letters(ink, x0, x1, bottom, pt):
@@ -1301,9 +1333,9 @@ def _extract_page(page, textpage, quick=False):
                     raw_arr = raw_arr[:, :, 0]
                 arr = raw_arr.copy()
                 if quick:
-                    _blank_pictures(page, arr, to_px, coord_scale=1.0 / SCALE)
+                    _blank_pictures(page, arr, to_px, coord_scale=1.0 / SCALE, lines_known=True)
                 else:
-                    _blank_pictures(page, arr, to_px)
+                    _blank_pictures(page, arr, to_px, lines_known=True)
             finally:
                 bitmap.close()
         return ("vector", page_w, page_h, words, chars, flat, upright, dotted, shaded, arr, to_pdf, quick)
@@ -1396,13 +1428,15 @@ def _analyze_page(payload):
                 found.append(((x0 + 2, y0 + 2, x1 - 2, y1 - 2), "text"))
                 continue
             caption = " ".join(
-                wd[4] for wd in widx.band(inner[1] - 20 * pt, inner[3] + 20 * pt)
-                if wd[2] > inner[0] and wd[0] < inner[2] and wd[3] > inner[1] and wd[1] < inner[3]
-                and overlap(wd[:4], inner) > 0.5
+                wd[4] for wd in _in_reading_order(
+                    wd for wd in widx.band(inner[1] - 20 * pt, inner[3] + 20 * pt)
+                    if wd[2] > inner[0] and wd[0] < inner[2] and wd[3] > inner[1] and wd[1] < inner[3]
+                    and overlap(wd[:4], inner) > 0.5)
             ).strip()
             # The cell beside it is the one to write in: this one names it.
+            # (Unless it's as wide itself, with a place of its own to write in.)
             beside = blank.right_of(cell)
-            if beside is not None:
+            if beside is not None and x1 - x0 < 0.8 * (beside[2] - beside[0]):
                 named[beside] = _clean(caption)
                 continue
             if not quick and any(k[0][2] <= x0 + 2 * pt and x0 - k[0][2] <= 8 * pt
@@ -1421,9 +1455,12 @@ def _analyze_page(payload):
             if free_below >= 11 * pt and free_above <= 0.6 * free_below:
                 options.append((below, "multiline" if free_below > 40 * pt and w > 60 else "text"))
             if free_right >= 40 * pt and h >= 9 and (
-                    caption.endswith(":") or (not quick and x1 - x0 - free_right <= 20 * pt)):
+                    caption.endswith(":") or (not quick and x1 - x0 - free_right <= 20 * pt
+                                              and _starts_a_blank(caption, mode))):
                 options.append((right, "multiline" if h > 40 and free_right > 60 * pt else "text"))
-            if options:
+            if beside is not None and not options:
+                named[beside] = _clean(caption)
+            elif options:
                 found.append(max(options, key=lambda o: (o[0][2] - o[0][0]) * (o[0][3] - o[0][1])))
 
     if square_cells and not quick:
@@ -1443,9 +1480,10 @@ def _analyze_page(payload):
 
     # Lines to write on: the space above a line that isn't part of a box.
     lines = list(flat) + dotted
+    typed = set(_underscore_lines(chars, pt)) if mode == "vector" else ()
     if ink is not None and lines:
         for i, (y, x0, x1, t, ltop, lbottom) in enumerate(lines):
-            if (quick and i in used) or x1 - x0 < MIN_BLANK * pt:
+            if (quick and i in used) or x1 - x0 < (6 if lines[i] in typed else MIN_BLANK) * pt:
                 continue
             if mode == "scan" and _on_letters(ink, x0, x1, lbottom, pt):
                 continue
@@ -1473,7 +1511,7 @@ def _analyze_page(payload):
                 fx0, fx1 = x0 + a, x0 + b
                 if listed and a < 4 * pt:
                     continue
-                if any(min(fx1, u1) - max(fx0, u0) > 0.3 * (fx1 - fx0) for u0, u1 in used.get(i, ())):
+                if _covered(used.get(i, ()), fx0, fx1) > 0.3 * (fx1 - fx0):
                     continue
                 rows = ink.rows((fx0, top - 22 * pt, fx1, top))
                 clear = next((n for n, c in enumerate(reversed(rows)) if c > 1), len(rows))
@@ -1540,7 +1578,8 @@ def _analyze_page(payload):
         if kind in ("text", "multiline") and SIGNATURE.search(name) and box[2] - box[0] >= 60 * pt:
             kind = "signature"
         entry = {"box": box, "type": kind, "name": name}
-        if kind == "text" and name and DATE_FIELD.search(name):
+        # (A shorter one is for the day, the month or the year alone.)
+        if kind == "text" and name and box[2] - box[0] >= MIN_LINE * pt and DATE_FIELD.search(name):
             entry["format"] = "date"
             entry["date"] = _date_pattern(name)
         fields.append(entry)
