@@ -15,9 +15,8 @@ The Android app starts again:
 
 Long files, much faster:
 
-- **Many tools now use all processor cores (`workers.py`)** and read each page once: PDF to Word, HTML, Markdown, EPUB, PowerPoint and Excel, Compare, Redline, pictures of the pages, comic archives, finding bookmarks, and tagging.
-- **PDF to Excel, Word, HTML, Markdown and EPUB find tables without reading the file a second time (`tables.py`)**.
-- **Compress is about four times as fast on scans (`scanlayers.py`, `imaging.py`)**, with exactly the same result.
+- **Many tools now use all processor cores (`workers.py`)** and read each page once. For a mixed file of 204 pages on a computer with four cores: PDF to Word 10 s (was 43 s), HTML 9 s (61 s), Markdown 7 s (66 s), EPUB 9 s (70 s), PowerPoint 11 s (46 s), Excel 7 s (18 s), Compare 4 s (19 s), Redline 10 s (20 s), finding bookmarks 5 s (17 s), pictures of the pages 6 s (16 s), tagging 21 s (28 s). 1,000 pages to Word take 52 s.
+- **Compress is about three times as fast on long scans (`scanlayers.py`, `imaging.py`)**: 11 s for the same file (was 36 s), with exactly the same result.
 - **A long file no longer needs several GB of memory**, and Cancel works at once. Short files are done as before.
 - **More exact text in the same converters (`layout.py`)**: letters of fonts that aren't in the PDF no longer depend on what was read before, and fewer spaces are missing or too many in tables.
 
