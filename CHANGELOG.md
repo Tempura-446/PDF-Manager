@@ -4,18 +4,6 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
-## Not released yet
-
-Measuring that lands on the right point, or says it isn't sure:
-
-- **Points go exactly where the drawing has them (`linework.js`, `snap.js`)**: on the circle or curve itself, on the end of a line where the sheet cuts it off, and on the centre of circles drawn as many short lines. Lines that don't show (outside their frame, under a white box, see-through, on a layer that's off) are no longer snapped to.
-- **The nearest point wins**: the end of a line further away no longer beats the line right under the pointer.
-- **"±" when it isn't sure (`measuring.js`)**: with a whole sheet on screen, the two sides of a wall can be a few pixels apart. If another point was as likely, the hint says how many there are and how far apart, the magnifier zooms until you can tell them apart, and the measurement shows by how much it may be off. **Check** in the list zooms in on that point; Tab picks another one. Points placed by hand say so too, and so does setting the scale from a line.
-- **Choose how finely to round (`measure.js`)**: from 1 cm to 0.01 mm, 1 inch to 1/64 inch, or 1 to 4 decimals of a foot. Automatic goes by the scale: 12.70 mm at full size instead of 13 mm, and small areas in mm² or square inches instead of 0.000 m².
-- **No more stray fractions on house plans at 1/4" = 1' and 1/8" = 1' (`measure.js`, `linework.js`)**: AutoCAD and many other CAD programs put a PDF's points on a grid of 1/600 inch, so a room of 15' 0" measured 14' 11 15/16". ZPDF now recognises such a grid and shows the roundest length it allows. In a real set of plans at 1/4" = 1', 104 of 106 printed sizes come out as printed; it was 37. Totals, perimeters and areas follow, so they add up. The list says how far apart the PDF's own points are; choose a rounding yourself to see the length exactly as the file has it.
-- **Scales and lengths written with ¼, ½ or ⅛ as one character** are recognised.
-- **Two clicks on the same point are no measurement**, and a double-click no longer makes one of zero length.
-
 ## 3.5.0
 
 PDF to Word that keeps the page, and tools that check they did no damage:
@@ -26,6 +14,16 @@ PDF to Word that keeps the page, and tools that check they did no damage:
 - **Tools that shouldn't change how pages look now check it (`looks.py`)**: Compress, Repair, Flatten, PDF/A, Remove hidden data, Make safe and Tag compare every page with the original. Compress puts the original pictures of a changed page back; otherwise ZPDF names the pages and saves nothing. It adds about 14 ms a page.
 - **Arabic and Hebrew come out in the right order (`layout.py`)** in Word, HTML, Markdown and EPUB; their letters were in reverse order before. Side-by-side columns in these languages are still read left one first.
 - **Bold, italic and spaces are recognised better** in the same exports: text a PDF draws twice, outlines or tilts to make it look bold or italic, fonts whose name says nothing, and words that ran together.
+
+Measuring on drawings that lands on the right point, or says it isn't sure:
+
+- **Points go exactly where the drawing has them (`linework.js`, `snap.js`)**: on the circle or curve itself, on the end of a line where the sheet cuts it off, and on the centre of circles drawn as many short lines. Lines that don't show (outside their frame, under a white box, see-through, on a layer that's off) are no longer snapped to.
+- **The nearest point wins**: the end of a line further away no longer beats the line right under the pointer.
+- **"±" when it isn't sure (`measuring.js`)**: with a whole sheet on screen, the two sides of a wall can be a few pixels apart. If another point was as likely, the hint says how many there are and how far apart, the magnifier zooms until you can tell them apart, and the measurement shows by how much it may be off. **Check** in the list zooms in on that point; Tab picks another one. Points placed by hand say so too, and so does setting the scale from a line.
+- **Choose how finely to round (`measure.js`)**: from 1 cm to 0.01 mm, 1 inch to 1/64 inch, or 1 to 4 decimals of a foot. Automatic goes by the scale: 12.70 mm at full size instead of 13 mm, and small areas in mm² or square inches instead of 0.000 m².
+- **No more stray fractions on house plans at 1/4" = 1' and 1/8" = 1' (`measure.js`, `linework.js`)**: AutoCAD and many other CAD programs put a PDF's points on a grid of 1/600 inch, so a room of 15' 0" measured 14' 11 15/16". ZPDF now recognises such a grid and shows the roundest length it allows. In a real set of plans at 1/4" = 1', 104 of 106 printed sizes come out as printed; it was 37. Totals, perimeters and areas follow, so they add up. The list says how far apart the PDF's own points are; choose a rounding yourself to see the length exactly as the file has it.
+- **Scales and lengths written with ¼, ½ or ⅛ as one character** are recognised.
+- **Two clicks on the same point are no measurement**, and a double-click no longer makes one of zero length.
 
 ## 3.4.3
 
