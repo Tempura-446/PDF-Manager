@@ -940,3 +940,22 @@ def test_button_actions_and_checkbox_show_hide(tmp_path):
 
 
 
+
+
+def test_new_fields_tab_along_rows_whatever_their_height(tmp_path):
+    c = canvas.Canvas(str(tmp_path / "a.pdf"), pagesize=A4)
+    c.drawString(72, 740, "Form")
+    c.save()
+
+    def order(*boxes):
+        forms.add_fields(tmp_path / "a.pdf", tmp_path / "b.pdf", [
+            {"page": 1, "type": "text", "name": name, "rect": list(rect)} for name, rect in boxes])
+        return [str(a.get_object()["/T"]) for a in PdfReader(str(tmp_path / "b.pdf")).pages[0]["/Annots"]]
+    # The same row, wherever on the page it is.
+    for y in range(300, 316):
+        assert order(("right", (300, y, 420, y + 18)), ("left", (100, y, 220, y + 16))) == ["left", "right"]
+    assert order(("short", (300, 700, 400, 712)), ("tall", (72, 660, 250, 711))) == ["tall", "short"]
+    # A tall box beside two rows doesn't make one of them.
+    assert order(("b2", (320, 650, 400, 670)), ("a2", (220, 650, 300, 670)), ("b1", (320, 680, 400, 700)),
+                 ("a1", (220, 680, 300, 700)), ("tall", (72, 600, 200, 700)), ("last", (72, 560, 300, 580))) == [
+        "tall", "a1", "b1", "a2", "b2", "last"]

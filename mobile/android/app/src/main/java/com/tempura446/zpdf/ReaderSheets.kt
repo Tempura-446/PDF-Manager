@@ -328,6 +328,8 @@ internal object ReaderSheets {
                         val items = ArrayList<String>(f.options.size + 1).apply {
                             add("")
                             addAll(f.options)
+                            // (A combo box can hold something that isn't one of its choices.)
+                            if (f.fieldType == "choice" && f.value.isNotBlank() && none { it.equals(f.value, ignoreCase = true) }) add(f.value)
                         }
                         val adapter = ArrayAdapter(act, android.R.layout.simple_spinner_item, items).apply {
                             setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
@@ -336,7 +338,8 @@ internal object ReaderSheets {
                             this.adapter = adapter
                             background = UiTokens.shapeBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
                             setPadding(host.dp(10), host.dp(6), host.dp(10), host.dp(6))
-                            val idx = items.indexOfFirst { it.equals(f.value, ignoreCase = true) }
+                            val idx = items.indexOf(f.value).takeIf { it >= 0 }
+                                ?: items.indexOfFirst { it.equals(f.value, ignoreCase = true) }
                             if (idx >= 0) setSelection(idx)
                         }
                         fieldsBox.addView(sp)

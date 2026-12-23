@@ -6,6 +6,18 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.print.PageRange
 import androidx.test.core.app.ApplicationProvider
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSString
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDResources
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDChoice
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDComboBox
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDListBox
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -15,6 +27,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 class DocumentEngineAndToolsTest {
 
@@ -159,5 +172,54 @@ class DocumentEngineAndToolsRoboTest {
         assertTrue(fit.translateY >= 18f - 0.1f)
         assertEquals(18f + (576f - drawnW) / 2f, fit.translateX, 0.1f)
         assertEquals(18f + (756f - drawnH) / 2f, fit.translateY, 0.1f)
+    }
+
+    @Test
+    fun dropdownsShowAndKeepWhatIsChosen() {
+        val ctx: Context = ApplicationProvider.getApplicationContext()
+        DocumentOpener.ensurePdfBox(ctx)
+        val src = File(ctx.cacheDir, "choices.pdf")
+        PDDocument().use { pd ->
+            val page = PDPage(PDRectangle.LETTER)
+            pd.addPage(page)
+            val form = PDAcroForm(pd)
+            pd.documentCatalog.acroForm = form
+            form.defaultResources = PDResources().apply { put(COSName.getPDFName("Helv"), PDType1Font.HELVETICA) }
+            form.defaultAppearance = "/Helv 10 Tf 0 g"
+            fun add(field: PDChoice, name: String, y: Float) {
+                field.partialName = name
+                field.setOptions(listOf("Red", "Green", "Blue"))
+                field.widgets[0].rectangle = PDRectangle(72f, y, 150f, 40f)
+                field.widgets[0].page = page
+                page.annotations.add(field.widgets[0])
+                form.fields.add(field)
+            }
+            val colour = PDComboBox(form)
+            add(colour, "Colour", 600f)
+            colour.setValue("Green")
+            add(PDComboBox(form), "Empty", 540f)
+            val several = PDListBox(form).apply { isMultiSelect = true }
+            add(several, "Several", 480f)
+            several.cosObject.setItem(COSName.V, COSArray().apply { add(COSString("Red")); add(COSString("Blue")) })
+            pd.save(src)
+        }
+        val shown = MobilePdfTools.inspectFormFields(ctx, Uri.fromFile(src)).associate { it.fullyQualifiedName to it.value }
+        assertEquals(mapOf("Colour" to "Green", "Empty" to "", "Several" to "Red"), shown)
+
+        fun saved(values: Map<String, String>): Map<String, List<String>> {
+            val out = File(ctx.cacheDir, "choices_out.pdf")
+            MobilePdfTools.fillFormFields(ctx, Uri.fromFile(src), Uri.fromFile(out), values)
+            return PDDocument.load(out).use { pd ->
+                pd.documentCatalog.acroForm.fields.associate { it.partialName to (it as PDChoice).value.filter { v -> v.isNotEmpty() } }
+            }
+        }
+        // Saved as it was shown, nothing changes: both choices of a list are still there.
+        assertEquals(
+            mapOf("Colour" to listOf("Green"), "Empty" to emptyList(), "Several" to listOf("Red", "Blue")),
+            saved(shown),
+        )
+        // Another choice, and none.
+        assertEquals(listOf("Blue"), saved(shown + ("Colour" to "Blue"))["Colour"])
+        assertEquals(emptyList<String>(), saved(shown + ("Colour" to ""))["Colour"])
     }
 }

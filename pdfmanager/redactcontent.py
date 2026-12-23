@@ -1220,6 +1220,37 @@ def remove(path, password, areas, regexes=()):
     return data, failed, removed
 
 
+_BROKEN = re.compile(r"[-\u2010\x02\ufffe\xad][ \t]*\r?\n[ \t]*|[\x02\ufffe]")  # a word that goes on on the next line
+_UNSEEN = re.compile("[\x00\x01\x03-\x08\x0b\x0c\x0e-\x1f\xad\u200b-\u200d\u2060\ufeff]")
+
+
+def shown(text):
+    """``text`` without what doesn't show in it, or around it."""
+    return _UNSEEN.sub(" ", text).strip()
+
+
+def page_texts(textpage):
+    """What a page says, in each way it can be read, to look for words in:
+    [(text, the character index in pdfium of each of its letters)]. More than
+    one when a word is broken over two lines ("Alexan-der" is also Alexander,
+    and "4929-" and "1234" are one number), or when there are characters in it
+    that don't show (which may stand for spaces, or for nothing)."""
+    text = core.text_by_char(textpage)
+    readings = [(_UNSEEN.sub(" ", text), range(len(text)))]
+    if _BROKEN.search(text) or _UNSEEN.search(text):
+        for hyphen in ("-", ""):
+            said, index, at = [], [], 0
+            for m in _BROKEN.finditer(text):
+                said.append(text[at:m.start()] + hyphen)
+                index += range(at, m.start() + len(hyphen))
+                at = m.end()
+            said.append(text[at:])
+            index += range(at, len(text))
+            letters = [(ch, i) for ch, i in zip("".join(said), index) if not _UNSEEN.match(ch)]
+            readings.append(("".join(ch for ch, _ in letters), [i for _, i in letters]))
+    return readings
+
+
 def _chars(textpage):
     """[(character, (x0, y0, x1, y1))] of a pdfium text page, with None
     boxes for spaces and line breaks."""
@@ -1354,7 +1385,7 @@ def _verify(path, password, data, areas, regexes, loose=()):
                     old_text = old_page.get_textpage()
                     new_text = new_page.get_textpage()
                     old, new = _chars(old_text), _chars(new_text)
-                    full = new_text.get_text_range()
+                    texts = [text for text, _ in page_texts(new_text)]
                 finally:
                     if old_text is not None:
                         old_text.close()
@@ -1370,7 +1401,7 @@ def _verify(path, password, data, areas, regexes, loose=()):
                 reason = None
                 if any(_center_in(box, boxes) for _, box in new):
                     reason = "some text under a box couldn't be removed"
-                elif any(r.search(full) for r in regexes):
+                elif any(r.search(text) for r in regexes for text in texts):
                     reason = "the words you searched for could still be found"
                 elif number not in loose and not _same_places(old, new, sum(gone)):
                     reason = "the rest of the text would have moved"

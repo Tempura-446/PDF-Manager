@@ -200,6 +200,30 @@ def open_qpdf(path, password=None, **kwargs):
         pdf.close()
 
 
+def text_by_char(textpage):
+    """The page's text with exactly one character for each of pdfium's, so
+    that ``text[i]`` is the one whose box or font has index ``i``. The text
+    pdfium gives in one piece can leave some out (those with no Unicode
+    value) and joins the two halves of others, which shifts all that follow."""
+    text, count = textpage.get_text_range(), textpage.count_chars()
+    if len(text) == count:
+        return text
+    import pypdfium2.raw as raw
+
+    codes = [raw.FPDFText_GetUnicode(textpage.raw, i) for i in range(count)]
+    out = []
+    for i, code in enumerate(codes):
+        after = codes[i + 1] if i + 1 < count else 0
+        if 0xD800 <= code < 0xDC00 <= after < 0xE000:
+            code = 0x10000 + ((code - 0xD800) << 10) + (after - 0xDC00)
+        elif 0xD800 <= code < 0xE000 or code > 0x10FFFF:
+            code = 0  # (the second half, or nothing at all)
+        elif 0x93 <= code <= 0x97:
+            code = ord(bytes([code]).decode("cp1252"))  # (quotes and dashes of Windows, left out as control characters)
+        out.append(chr(code))
+    return "".join(out)
+
+
 def show_whole_page(page):
     """A pdfium ``page`` whose crop box lies outside its media box has no
     size at all; such a page is shown whole (as pdf.js and Acrobat do)."""
