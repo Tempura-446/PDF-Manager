@@ -255,6 +255,31 @@ class _Reader:
                             Stroke(at, a, at, b, width, color, dashed))
 
 
+def _joined(things):
+    """Things with the pieces of one line, drawn end to end or twice, as one."""
+    out, lines = [], {}
+    for t in things:
+        if not isinstance(t, Stroke) or t.dashed:
+            out.append(t)
+            continue
+        at, a, b = (t.y0, t.x0, t.x1) if t.level else (t.x0, t.y0, t.y1)
+        for near in (round(at * 2) - 1, round(at * 2), round(at * 2) + 1):
+            for k in lines.get((t.level, near, t.color), ()):
+                o = out[k]
+                oa, ob = (o.x0, o.x1) if o.level else (o.y0, o.y1)
+                if abs((o.y0 if o.level else o.x0) - at) <= 0.35 and a <= ob + 0.6 and b >= oa - 0.6:
+                    a, b, wide = min(a, oa), max(b, ob), max(o.width, t.width)
+                    out[k] = (o._replace(x0=a, x1=b, width=wide) if o.level else o._replace(y0=a, y1=b, width=wide))
+                    break
+            else:
+                continue
+            break
+        else:
+            lines.setdefault((t.level, round(at * 2), t.color), []).append(len(out))
+            out.append(t)
+    return out
+
+
 def read(page, geometry, most=20000):
     """What is drawn on the pdfium ``page``, in the order it is drawn, or
     None when there are more than ``most`` things (a map: it is a picture)."""
@@ -265,4 +290,4 @@ def read(page, geometry, most=20000):
     if count > 4 * most:
         return None
     reader.walk(count, raw.FPDFPage_GetObject, page, (1, 0, 0, 1, 0, 0), (0, 0, geometry.width, geometry.height))
-    return reader.out if len(reader.out) <= most else None
+    return _joined(reader.out) if len(reader.out) <= most else None

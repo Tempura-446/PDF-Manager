@@ -113,7 +113,7 @@ def metrics(family):
 
 class Char:
     __slots__ = ("text", "x0", "x1", "base", "size", "angle", "family", "bold", "italic",
-                 "color", "hidden", "link", "space", "box", "raised", "origin")
+                 "color", "hidden", "link", "space", "box", "raised", "origin", "font")
 
     def style(self):
         return (self.family, round(self.size * 2) / 2, self.bold, self.italic, self.color,
@@ -565,6 +565,7 @@ class Page:
         # (text, origin in the PDF's coordinates, size) of what was left out: a
         # second copy of text, or text that is not on the page as shown.
         self.dropped = list(dropped)
+        self.unseen = set()  # ids of characters that don't show (covered, white on white)
         self.width, self.height = geometry.width, geometry.height
         self.images = images
         self.shapes = list(shapes)  # boxes of what is drawn with lines and fills
@@ -695,18 +696,20 @@ class Document:
             rules, shapes = _rules(page, geometry)
         finally:
             page.close()
-        chars, dropped = self._seen(index, geometry, chars)
+        chars, dropped, unseen = self._seen(index, geometry, chars)
         for link_index, link in enumerate(links):
             x0, y0, x1, y1 = link["box"]
             for c in chars:
                 cx, cy = (c.box[0] + c.box[2]) / 2, (c.box[1] + c.box[3]) / 2
                 if x0 - 1 <= cx <= x1 + 1 and y0 - 1 <= cy <= y1 + 1:
                     c.link = link_index
-        return Page(index + 1, geometry, chars, links, images, rules, shapes, dropped)
+        page = Page(index + 1, geometry, chars, links, images, rules, shapes, dropped)
+        page.unseen = unseen
+        return page
 
     def _seen(self, index, geometry, chars):
         """(the characters a reader sees once each, [(text, origin, size)] of the
-        others): a character drawn twice at (nearly) the same place once;
+        others, ids of the characters kept that don't show): a character drawn twice at (nearly) the same place once;
         text wholly off the page left out; and text that doesn't show
         (invisible, white on white, under a picture, cut off by a clipping
         path or in a hidden layer) left out when it is a second copy of
@@ -715,7 +718,7 @@ class Document:
         drawn = chars
         chars, dropped = _dedupe(chars)
         if not chars:
-            return chars, dropped
+            return chars, dropped, set()
         shown = None
         if self.has_background(index):
             try:
@@ -732,7 +735,7 @@ class Document:
         if rest:
             dropped += [(c.text, c.origin, c.size) for c in drawn if id(c) in rest]
             kept = [c for c in kept if id(c) not in rest]
-        return kept, dropped
+        return kept, dropped, {id(c) for k, c in enumerate(chars) if not shown[k]}
 
     def size(self, index):
         """(width, height) of page ``index`` as shown."""
@@ -843,6 +846,7 @@ def _chars(textpage, geometry):
             c.x0 = min(start, c.x1 - 0.05)
         c.base = px * n[0] + py * n[1]
         c.family, c.bold, c.italic = fonts[key]
+        c.font = key[0]  # the font's own name
         c.color = tuple(min(255, v.value) for v in rgba[:3])
         c.hidden = mode in (3, 7) or rgba[3].value == 0
         c.link, c.space, c.raised = None, space, 0  # raised: 1 a raised mark, -1 a lowered one
