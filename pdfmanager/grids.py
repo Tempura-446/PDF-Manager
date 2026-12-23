@@ -197,7 +197,7 @@ def find(things, texts=()):
         if len(bars) >= 3 and len(bars) > len(inside):
             continue  # a chart: bars and curves over its grid lines
         narrow = min(b - a for ats in (xs, ys) for a, b in zip(ats, ats[1:]))
-        if len(cells) > 12 and narrow < 6 and len(inside) < 0.12 * len(cells):
+        if len(cells) > 12 and narrow < 6 and len(inside) < 0.25 * len(cells):
             continue  # part of a drawing: lines across each other with hardly a word between
         grids.append(grid)
         used |= {ln[5] for ln in flat + tall}

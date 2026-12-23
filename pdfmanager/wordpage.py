@@ -274,9 +274,14 @@ class _Reader:
     def rules(self, lines):
         """Level lines that belong to text: under words, or to write on."""
         rows = sorted(lines, key=lambda ln: ln.base)
+        ends = {(round(s.x0 / 2), round(y / 2)) for s in self.things if isinstance(s, drawn.Stroke) and not s.level
+                and s.y1 - s.y0 > 4 for y in (s.y0, s.y1)}
         for k, s in enumerate(self.things):
             if k in self.used or not isinstance(s, drawn.Stroke) or not s.level or s.width > 2.5:
                 continue
+            if any((round(x / 2) + dx, round(s.y0 / 2) + dy) in ends for x in (s.x0, s.x1)
+                   for dx in (-1, 0, 1) for dy in (-1, 0, 1)):
+                continue  # the edge of a box
             near = [ln for ln in rows if -0.12 * ln.size <= s.y0 - ln.base <= 0.42 * ln.size]
             over = [c for ln in near for c in ln.chars if s.x0 - 0.5 <= (c.x0 + c.x1) / 2 <= s.x1 + 0.5]
             if over:
@@ -747,7 +752,7 @@ class _Reader:
         if c.family == SIGNS:  # what follows a sign stays where it was
             spacing += max(-round(0.4 * size * TW), min(round((c.advance - SIGN * size) * TW), 0))
         shift = 0
-        if base is not None and not c.raised and abs(base - c.base) > 0.08 * main:
+        if base is not None and not c.raised and abs(base - c.base) > (0.08 if c.size < 0.9 * main else 0.3) * main:
             shift = max(-60, min(60, round(2 * (base - c.base))))
         return Look(name, max(2, round(size * 2)), c.bold, c.italic, layout.hex_color(c.color), id(c) in self.under,
                     c.raised, spacing, self.type.scale(c) if stand_in else 100,
@@ -872,6 +877,22 @@ def _settle(reader, nodes, top, x0, x1, bottom=None, fills=None, page=False):
         out.append(table)
         y += height
     return out, y
+
+
+def _within(body, over):
+    """Take ``over`` twips from the space above the last paragraphs, so that
+    text at the very foot of a page doesn't go on to the next."""
+    for item in reversed(body):
+        if over <= 0:
+            return
+        if isinstance(item, Para):
+            if item.runs:
+                less = min(over, item.before)
+                item.before -= less
+            else:
+                less = min(over, item.line - TW)
+                item.line -= less
+            over -= max(0, less)
 
 
 def _settle_text(reader, out, node, y, follows):
@@ -1198,7 +1219,8 @@ def read(doc, page, type_, writer, running, numbers, margins):
     x0, x1 = left, page.width - right
     nodes = reader.nodes(loose, outer, x0, x1) if loose or outer else []
     top = max(0.0, min([top, *(_low(n) if isinstance(n, _Text) else n.top - 1 for n in nodes[:1])]))
-    body, _ = _settle(reader, nodes, top, x0, x1, page.height, _tints(doc, index, page) if found else None, True)
+    body, end = _settle(reader, nodes, top, x0, x1, page.height, _tints(doc, index, page) if found else None, True)
+    _within(body, end + (TW if body and isinstance(body[-1], Table) else 0) - _tw(page.height) + 2)
     if page.covered:
         if not body or isinstance(body[-1], Table):
             body.append(Para(line=TW))
