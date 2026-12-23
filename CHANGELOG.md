@@ -4,6 +4,15 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.4.2
+
+Fixes for Make Fillable in 3.4.1 (`formdetect.py`):
+
+- **No fields where nothing is to be filled in**: beside short values such as `12` or `No` in a filled table (in a scanned one they can still appear), in the space above a table with many columns, or on top of the labels of a page with a full-page background picture.
+- **Boxes keep their own field**: an "Address" or "Name:" box with room to write in no longer loses its field to an empty box of about the same size or smaller beside it.
+- **Dates in parts**: the blanks for day, month and year no longer each ask for a whole date, and `__/__/____` gets all three at small text sizes too.
+- **Names in the right order**: "Zip code", not "code Zip".
+
 ## 3.4.1
 
 Make Fillable finds more on real forms, and ZPDF closes when its window does:
