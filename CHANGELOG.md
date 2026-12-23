@@ -4,6 +4,19 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.4.3
+
+An important fix for redacting by search, and fixes for forms, OCR packs and Android:
+
+- **Redacting by search could cover the wrong words (`redact.py`, `redactcontent.py`)**: in some PDFs (those with characters that don't show, often in place of spaces) the black boxes landed on other words, the words searched for stayed readable, and the check afterwards could still say the file was clean. Words and numbers broken over two lines (`Alexan-` / `der`, `4929-` / `1234`) weren't found at all. Both are fixed. **If you redacted by search in an earlier version, look the result over, or redact the original again.** Boxes drawn by hand were not affected.
+- **PDF to Word and sheet links (`layout.py`, `sheetsets.py`)**: words in the same PDFs keep their right place.
+- **Make Fillable finds more (`formdetect.py`)**: scans with a stamp or page number printed on them, lines with a speck or a divider on them, and boxes whose edge is drawn as a frame. On scans it now finds 68% of the fields (was 66%), with 17% false ones (was 16%).
+- **Make Fillable puts fields in better places**: not on logos, nor on lines that are hidden; grids of touching tick boxes stay tick boxes; "Date signed" is no longer a signature; and Tab goes along each row.
+- **Dates in the form's own order**: a date field uses the order printed on the form, such as `(DD/MM/YYYY)`. Where none is printed and the page isn't on US paper, it takes any text.
+- **Text in form fields follows the zoom in the reader (`reader-render.js`)**.
+- **The OCR Tiny pack is used once installed (`ocr/models.py`, `models_manager.py`)**, also where an old download of Small is still there; that download can now be removed in Settings.
+- **Android**: dropdowns in forms show what is chosen, and lists with several choices keep them when saved.
+
 ## 3.4.2
 
 Fixes for Make Fillable in 3.4.1 (`formdetect.py`):
