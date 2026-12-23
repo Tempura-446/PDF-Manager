@@ -1,0 +1,992 @@
+# Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
+"""PDF → Word that keeps the page: real paragraphs and tables, set where the
+page has them.
+
+Each page of the PDF is a page of the same size. Its text is cut into bands
+from top to bottom; a band is a paragraph, a row of pieces set with tab stops
+(a label and its value, a line to write on), a table where lines are drawn
+around cells, or, for text side by side (columns, panels), a table without
+borders. Line heights and the space above each paragraph come from the
+page's own baselines. Pictures and other drawn things stay at their place
+behind the text; page headers and footers and turned text have a place of
+their own too. docxwrite.py writes what this module works out."""
+
+import io
+import re
+import statistics
+from pathlib import Path
+
+from pdfmanager import docxwrite, drawn, fonts, grids, layout, progress, webpage
+from pdfmanager.docxwrite import Cell, Label, Look, Para, Picture, Run, Shape, Sheet, Table
+
+TW = 20               # twips in a point
+UP, DOWN = 0.8, 0.2   # of an exact line height, above and below the baseline
+NATURAL = 1.17        # line height of a line on its own, in font sizes
+MOST_SHAPES = 250     # drawn things on a page kept as shapes; more are a picture
+PICTURE_DPI = 200
+
+# Fonts that computers with Word have, with the width of their space (font
+# sizes): text in one keeps its font. Other text gets Arial, Times New Roman
+# or Courier New, its letters widened or narrowed to the width they had.
+KNOWN = {"Arial": 0.278, "Times New Roman": 0.25, "Courier New": 0.6, "Calibri": 0.226, "Cambria": 0.22,
+         "Verdana": 0.352, "Georgia": 0.241, "Tahoma": 0.313, "Trebuchet MS": 0.301, "Segoe UI": 0.274,
+         "Consolas": 0.55, "Candara": 0.212, "Constantia": 0.25, "Corbel": 0.2, "Century Gothic": 0.277,
+         "Comic Sans MS": 0.299, "Garamond": 0.25, "Palatino Linotype": 0.25, "Book Antiqua": 0.25}
+_KNOWN = {name.replace(" ", "").lower(): name for name in KNOWN}
+_AFM = {"Arial": ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"),
+        "Times New Roman": ("Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"),
+        "Courier New": ("Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique")}
+_LEADER = re.compile(r"([._…])(?: ?\1){4,}")
+
+
+class Scanned(Exception):
+    """The file is a scan with recognised text: its text is better flowed."""
+
+
+# -- the width of text --------------------------------------------------------------
+
+class _Type:
+    """How each font of the file is written in Word, and how wide its text is."""
+
+    def __init__(self):
+        self.seen = {}    # (family, bold, italic): [width in the PDF, width in the stand-in]
+        self.names = {}
+
+    def name(self, family):
+        """(the font to name in Word, whether it's a stand-in)"""
+        if family not in self.names:
+            known = _KNOWN.get(family.replace(" ", "").lower())
+            kind = fonts.kind_of(family)
+            self.names[family] = (known, False) if known else (
+                "Times New Roman" if kind == "serif" else "Courier New" if kind == "mono" else "Arial", True)
+        return self.names[family]
+
+    @staticmethod
+    def _plain(name, c):
+        from reportlab.pdfbase import pdfmetrics
+
+        try:
+            return pdfmetrics.stringWidth(c.text, _AFM[name][c.bold + 2 * c.italic], 1.0)
+        except Exception:  # a letter the metrics don't have
+            return (c.x1 - c.x0) / c.size
+
+    def learn(self, chars):
+        for before, c in zip([None, *chars], chars):
+            name, stand_in = self.name(c.family)
+            if stand_in and c.text.isascii() and c.text.isalnum() and not _same_box(before, c):
+                total = self.seen.setdefault((c.family, c.bold, c.italic), [0.0, 0.0])
+                total[0] += (c.x1 - c.x0) / c.size
+                total[1] += self._plain(name, c)
+
+    def scale(self, c):
+        """The width of letters like ``c``, in percent of the stand-in's."""
+        pdf, plain = self.seen.get((c.family, c.bold, c.italic), (0, 0))
+        if plain < 5:
+            return 100
+        percent = round(100 * pdf / plain)
+        return 100 if abs(percent - 100) <= 1 else max(50, min(180, percent))
+
+    def width(self, chars):
+        """The width of ``chars`` (spaces between them too) as Word sets them."""
+        total, before = 0.0, None
+        for c in chars:
+            name, stand_in = self.name(c.family)
+            size = round(c.size * 2) / 2
+            scale = self.scale(c) / 100 if stand_in else 1.0
+            if before is not None and c.space:
+                total += KNOWN[name] * size * scale
+            if not _same_box(before, c):
+                total += self._plain(name, c) * size * scale if stand_in else (c.x1 - c.x0) * size / c.size
+            before = c
+        return total
+
+
+def _same_box(a, b):
+    """Letters read from one glyph ("ffi") share its box."""
+    return a is not None and abs(a.x0 - b.x0) < 0.05 and abs(a.x1 - b.x1) < 0.05
+
+
+# -- what stands on a page -----------------------------------------------------------
+
+class _Piece:
+    """Part of a line: its characters, or a line to write on or a row of dots
+    (``leader``: "underscore" or "dot")."""
+
+    def __init__(self, x0, x1, chars=(), leader=None, line=None):
+        self.x0, self.x1, self.chars, self.leader, self.line = x0, x1, list(chars), leader, line
+
+
+class _Thing:
+    """Something with a box to find a place for: lines of text (a list of
+    paragraphs, each a list of lines) or a grid."""
+
+    def __init__(self, box, paragraphs=None, align="l", spacing=None, grid=None):
+        self.x0, self.y0, self.x1, self.y1 = box
+        self.paragraphs, self.align, self.spacing, self.grid = paragraphs, align, spacing, grid
+
+    @property
+    def lines(self):
+        return [ln for p in self.paragraphs or () for ln in p]
+
+
+class _Text:
+    """A paragraph to be: ``rows`` are lines, each a list of _Pieces."""
+
+    def __init__(self, rows, bases, size, left, right, first, align="left", spacing=None, tabs=(), level=0,
+                 item=False, breaks=()):
+        self.rows, self.bases, self.size, self.spacing = rows, bases, size, spacing
+        self.left, self.right, self.first, self.align, self.tabs = left, right, first, align, tabs
+        self.level, self.item, self.breaks = level, item, breaks
+
+    @property
+    def top(self):
+        return self.bases[0] - 0.75 * self.size
+
+
+class _Grid:
+    def __init__(self, grid, cells):
+        self.grid, self.cells, self.top = grid, cells, grid.ys[0]  # cells: [(grids.Cell, [nodes], fill)]
+
+
+class _Beside:
+    """Regions side by side: ``rows`` of cells of nodes, between ``xs``."""
+
+    def __init__(self, xs, rows, tops):
+        self.xs, self.rows, self.tops, self.top = xs, rows, tops, tops[0]
+
+
+def _split(things, axis, gap):
+    """Things in groups with a gap between them along ``axis`` ("x" or "y")."""
+    lo, hi = axis + "0", axis + "1"
+    groups, end = [], None
+    for thing in sorted(things, key=lambda t: getattr(t, lo)):
+        if end is None or getattr(thing, lo) - end >= gap:
+            groups.append([])
+        groups[-1].append(thing)
+        end = max(end, getattr(thing, hi)) if end is not None else getattr(thing, hi)
+    return groups
+
+
+class _Reader:
+    """Works out one page. ``writer`` (webpage._Writer) says what is a heading."""
+
+    def __init__(self, page, type_, writer, things, links):
+        self.page, self.type, self.writer, self.links = page, type_, writer, links
+        self.things = things or []
+        self.used = set()       # things drawn that are part of the text or a table
+        self.under = set()      # ids of underlined characters
+        self.blanks = {}        # id(line): [_Piece], the lines to write on beside it
+        self.labels = []        # (Line): text with a place of its own
+        self.item = False       # whether the last paragraph was a list item
+
+    # -- lines ------------------------------------------------------------------------
+
+    def _reach(self, line):
+        pieces = self.blanks.get(id(line), ())
+        return min([line.x0, *(p.x0 for p in pieces)]), max([line.x1, *(p.x1 for p in pieces)])
+
+    def rules(self, lines):
+        """Level lines that belong to text: under words, or to write on."""
+        rows = sorted(lines, key=lambda ln: ln.base)
+        for k, s in enumerate(self.things):
+            if k in self.used or not isinstance(s, drawn.Stroke) or not s.level or s.width > 2.5:
+                continue
+            near = [ln for ln in rows if -0.12 * ln.size <= s.y0 - ln.base <= 0.42 * ln.size]
+            over = [c for ln in near for c in ln.chars if s.x0 - 0.5 <= (c.x0 + c.x1) / 2 <= s.x1 + 0.5]
+            if over:
+                size = over[0].size
+                if (min(c.x0 for c in over) - s.x0 < 0.7 * size and s.x1 - max(c.x1 for c in over) < 0.7 * size
+                        and all(s.y0 - c.base < 0.3 * c.size for c in over) and len({c.base for c in over}) <= 2):
+                    self.under.update(id(c) for c in over)
+                    self.used.add(k)
+                continue
+            if s.x1 - s.x0 < 12 or not near:
+                continue
+            before = [ln for ln in near if ln.x1 <= s.x0 + 2]
+            after = [ln for ln in near if ln.x0 >= s.x1 - 2]
+            line = max(before, key=lambda ln: ln.x1) if before else min(after, key=lambda ln: ln.x0, default=None)
+            if line is None or (before and s.x0 - line.x1 > 12 * line.size) or \
+                    (not before and line.x0 - s.x1 > 3 * line.size):
+                continue
+            self.blanks.setdefault(id(line), []).append(_Piece(s.x0, s.x1, leader="underscore", line=line))
+            self.used.add(k)
+
+    def pieces(self, line):
+        """The _Pieces of a line, its rows of dots and lines to write on too."""
+        out = []
+        marker = line.marker()
+        starts = {start for start, _ in line.pieces()} | ({marker[0]} if marker else set())
+        cuts = sorted(starts | {len(line.chars)})
+        for a, b in zip(cuts, cuts[1:]):
+            chars = line.chars[a:b]
+            text = "".join(c.text if len(c.text) == 1 else "~" for c in chars)
+            at = 0
+            for m in re.finditer(r"([._…])\1{4,}", text):
+                if m.start() > at:
+                    out.append(_Piece(chars[at].x0, chars[m.start() - 1].x1, chars[at:m.start()], line=line))
+                out.append(_Piece(chars[m.start()].x0, chars[m.end() - 1].x1, line=line,
+                                  leader="underscore" if m.group(1) == "_" else "dot"))
+                at = m.end()
+            if at < len(chars):
+                out.append(_Piece(chars[at].x0, max(c.x1 for c in chars[at:]), chars[at:], line=line))
+        out += self.blanks.get(id(line), [])
+        return sorted(out, key=lambda p: p.x0)
+
+    def _has_leader(self, line):
+        return id(line) in self.blanks or bool(_LEADER.search(line.text))
+
+    def thing(self, block):
+        """A layout.Block as a _Thing; a line with a leader ends its paragraph."""
+        paragraphs = []
+        for para in block.paragraphs:
+            paragraphs.append([])
+            for line in para:
+                if paragraphs[-1] and self._has_leader(paragraphs[-1][-1]):
+                    paragraphs.append([])
+                paragraphs[-1].append(line)
+        return self._boxed(paragraphs, block.align, block.spacing)
+
+    def _boxed(self, paragraphs, align="l", spacing=None):
+        lines = [ln for p in paragraphs for ln in p]
+        reach = [self._reach(ln) for ln in lines]
+        return _Thing((min(r[0] for r in reach), min(ln.base - 0.72 * ln.size for ln in lines),
+                       max(r[1] for r in reach), max(ln.base + 0.12 * ln.size for ln in lines)),
+                      paragraphs, align, spacing)
+
+    # -- from things to nodes -------------------------------------------------------------
+
+    def nodes(self, lines, found, x0, x1, depth=0):
+        """The nodes, one under the other, of lines and grids between x0 and x1."""
+        things = [self.thing(b) for b in layout.blocks_of(lines)] if lines else []
+        things += [_Thing(g.box, grid=g) for g in found]
+        return self.arrange(things, x0, x1, depth)
+
+    def arrange(self, things, x0, x1, depth=0):
+        bands, out, k = _split(things, "y", -0.5), [], 0
+        kinds = [self._kind(band) for band in bands]
+        while k < len(bands):
+            if kinds[k][0] != "columns" or depth > 6:
+                out += self._band(bands[k], kinds[k], x0, x1, depth)
+                k += 1
+                continue
+            last, gutters = self._stretch(bands, kinds, k)
+            out.append(self._beside(bands[k:last + 1], gutters, x0, x1, depth))
+            k = last + 1
+        return out
+
+    def _kind(self, band):
+        """("one" | "rows" | "hang" | "columns" | "tangle", its groups side by side)"""
+        if len(band) == 1:
+            return "one", [band]
+        groups = _split(band, "x", 3)
+        if len(groups) < 2:
+            return "tangle", groups
+        if any(t.grid for t in band):
+            return "columns", groups
+        return self._rows_or_columns(groups), groups
+
+    def _rows_or_columns(self, groups):
+        bases = [sorted(ln.base for t in g for ln in t.lines) for g in groups]
+
+        def lined_up(line, k):
+            tol = 0.2 * line.size
+            return any(abs(b - line.base) <= tol for j, other in enumerate(bases) if j != k for b in other)
+
+        wraps = []
+        for k, group in enumerate(groups):
+            for para in (p for t in group for p in t.paragraphs if len(p) > 1):
+                words = sum(len(ln.text.split()) for ln in para) / len(para)
+                if words >= 4 or not all(lined_up(ln, k) for ln in para[1:]):
+                    wraps.append((k, para))
+        if not wraps:
+            loose = [ln for k, g in enumerate(groups) for t in g for ln in t.lines if not lined_up(ln, k)]
+            rows = len({round(b / 3) for g in bases for b in g})
+            return "rows" if len(loose) <= max(1, 0.34 * rows) and self._clear_rows(groups) else "columns"
+        last = len(groups) - 1
+        if {k for k, _ in wraps} == {last}:
+            starts = [p[0] for t in groups[last] for p in t.paragraphs]
+            others = [ln for g in groups[:last] for t in g for ln in t.lines]
+            if all(any(abs(ln.base - s.base) <= 0.2 * ln.size for s in starts) for ln in others):
+                return "hang"
+        return "columns"
+
+    @staticmethod
+    def _clear_rows(groups):
+        """Whether the lines make rows far enough apart to be set one by one."""
+        lines = sorted((ln for g in groups for t in g for ln in t.lines), key=lambda ln: ln.base)
+        return all(b.base - a.base <= 0.2 * max(a.size, b.size) or b.base - a.base >= 0.75 * min(a.size, b.size)
+                   for a, b in zip(lines, lines[1:]))
+
+    @staticmethod
+    def _gutters(groups):
+        return [(max(t.x1 for t in a), min(t.x0 for t in b)) for a, b in zip(groups, groups[1:])]
+
+    @staticmethod
+    def _keep(gutters, band):
+        """The gutters that ``band`` leaves open, as narrow as it makes them."""
+        out = []
+        for lo, hi in gutters:
+            for t in band:
+                if t.x0 <= lo + 0.1 and t.x1 >= hi - 0.1:
+                    lo, hi = 1, 0
+                elif t.x1 > lo and t.x0 <= lo:
+                    lo = t.x1
+                elif t.x0 < hi and t.x1 >= hi:
+                    hi = t.x0
+                elif t.x0 > lo and t.x1 < hi:  # stands in it: the wider side stays
+                    lo, hi = (lo, t.x0) if t.x0 - lo >= hi - t.x1 else (t.x1, hi)
+                if hi - lo < 3:
+                    break
+            else:
+                out.append((lo, hi))
+        return out
+
+    def _stretch(self, bands, kinds, k):
+        """How far down the columns of band ``k`` go on: (last band, gutters)."""
+        gutters, last, j = self._gutters(kinds[k][1]), k, k + 1
+        size = statistics.median([ln.size for t in bands[k] for ln in t.lines] or [10])
+        while j < len(bands):
+            kept = self._keep(gutters, bands[j])
+            gap = min(t.y0 for t in bands[j]) - max(t.y1 for b in bands[last:j] for t in b)
+            if not kept or gap > 6 * size:
+                break
+            if kinds[j][0] == "columns" or (len(kinds[j][1]) > 1 and len(kept) == len(gutters)):
+                last, gutters = j, kept
+            elif len(kept) < len(gutters) or gap > 1.6 * size or any(
+                    ln.size > 1.15 * size for t in bands[j] for ln in t.lines):
+                break
+            elif all(t.x0 >= kept[0][1] - 0.1 or t.x1 <= kept[-1][0] + 0.1 for t in bands[j]):
+                last, gutters = j, kept
+            j += 1
+        return last, gutters
+
+    def _beside(self, bands, gutters, x0, x1, depth):
+        cuts = [(lo + hi) / 2 for lo, hi in gutters]
+        things = [t for b in bands for t in b]
+        xs = [min(x0, min(t.x0 for t in things)), *cuts, max(x1, max(t.x1 for t in things))]
+
+        def cells(group):
+            return [self.arrange([t for t in group if a <= (t.x0 + t.x1) / 2 < b], a, b, depth + 1)
+                    for a, b in zip(xs, xs[1:])]
+
+        def prose(a, b):
+            return any(len(p) >= 2 and sum(len(ln.text.split()) for ln in p) >= 4 * len(p)
+                       for t in things if a <= (t.x0 + t.x1) / 2 < b for p in t.paragraphs or ())
+
+        # Columns of running text are read one after the other; anything else
+        # (the rows of a table without lines) row by row.
+        rows = [things] if sum(prose(a, b) for a, b in zip(xs, xs[1:])) >= 2 or any(
+            t.grid for t in things) else bands
+        return _Beside(xs, [cells(row) for row in rows], [min(t.y0 for t in row) for row in rows])
+
+    def _band(self, band, kind, x0, x1, depth):
+        kind, groups = kind
+        if kind == "one":
+            thing = band[0]
+            if thing.grid:
+                return [self._grid(thing.grid, depth)]
+            return [self._paragraph(thing, p, k, x0, x1) for k, p in enumerate(thing.paragraphs)]
+        if kind == "hang":
+            return self._hanging(groups, x0, x1)
+        lines = [ln for t in band if not t.grid for ln in t.lines]
+        out = []
+        if kind == "tangle":
+            solid = [t for t in band if t.grid]
+            loose = [self._boxed([p]) for t in band if not t.grid for p in t.paragraphs]
+            if len(loose) + len(solid) == len(band):
+                loose = [self._boxed([[ln]]) for ln in lines]
+            if len(loose) + len(solid) > len(band) and depth < 6:
+                return self.arrange(loose + solid, x0, x1, depth + 1)
+            for thing in solid:  # lines set across a table: at places of their own
+                self.labels += lines
+                return [self._grid(t.grid, depth) for t in sorted(solid, key=lambda t: t.y0)[:1]]
+        for row in self._rows_of(lines):
+            out.append(self._row(row, x0, x1))
+        return out
+
+    @staticmethod
+    def _rows_of(lines):
+        rows = []
+        for line in sorted(lines, key=lambda ln: ln.base):
+            if rows and abs(line.base - rows[-1][0].base) <= 0.45 * max(line.size, rows[-1][0].size):
+                rows[-1].append(line)
+            else:
+                rows.append([line])
+        return [sorted(row, key=lambda ln: ln.x0) for row in rows]
+
+    # -- paragraphs ------------------------------------------------------------------------
+
+    def _level(self, lines, after=None):
+        self.writer.list_kind = "ul" if self.item else None
+        if any(id(ln) in self.writer.running for ln in lines):
+            return 0
+        return self.writer._level(lines, after)
+
+    def _row(self, lines, x0, x1):
+        """Lines on one row (or one line) as a paragraph with tab stops."""
+        pieces = sorted((p for ln in lines for p in self.pieces(ln)), key=lambda p: p.x0)
+        kept, end = [], None
+        for piece in pieces:  # set over the one before: it gets a place of its own
+            if end is not None and piece.x0 < end - 0.35 * lines[0].size and piece.chars:
+                self.labels.append(_line_of(piece))
+                continue
+            kept.append(piece)
+            end = max(end or piece.x1, piece.x1)
+        main = max(lines, key=lambda ln: ln.x1 - ln.x0)
+        base, size = main.base, max(ln.size for ln in lines)
+        level = self._level(lines) if len(lines) == 1 else 0
+        self.item = item = bool(layout.LIST_ITEM.match(lines[0].text)) and not level
+        first = kept[0]
+        if len(kept) == 1 and not first.leader:
+            middle, wide = (first.x0 + first.x1) / 2, first.x1 - first.x0
+            if abs(middle - (x0 + x1) / 2) <= 1.0 and first.x0 - x0 > size:
+                return _Text([kept], [base], size, 0, 0, 0, "center", level=level)
+            if x1 - first.x1 <= 1.0 and first.x0 - x0 > max(size, 0.35 * (x1 - x0)) and wide < 0.6 * (x1 - x0):
+                return _Text([kept], [base], size, 0, x1 - first.x1, 0, "right", level=level)
+        tabs = []
+        for before, piece in zip(kept, kept[1:]):
+            if piece.leader:
+                if piece.x0 - before.x1 > 0.4 * size:
+                    tabs.append((piece.x0 - x0, "left", None))
+                tabs.append((piece.x1 - x0, "left", piece.leader))
+            elif not (before.leader and piece.x0 - before.x1 < 0.6 * size):
+                tabs.append((piece.x0 - x0, "left", None))
+        if first.leader:
+            tabs.insert(0, (first.x1 - x0, "left", first.leader))
+        right = min(0.0, x1 - max(p.x1 for p in kept) - 0.5 * size)
+        return _Text([kept], [base], size, first.x0 - x0, right, 0, tabs=tabs, level=level, item=item)
+
+    def _paragraph(self, thing, lines, k, x0, x1, lead=()):
+        """Lines of running text as a paragraph. ``lead``: pieces before the
+        first line on its row (the paragraph hangs from them)."""
+        if len(lines) == 1 and not lead:
+            node = self._row(lines, x0, x1)
+            if thing.align == "ctr" and node.align == "left" and len(thing.lines) > 1 and not node.tabs:
+                node = self._centred([lines[0]], thing, x0, x1, node.level)
+            elif node.align != "left" and thing.align in ("l", "just") and len(thing.lines) > 1:
+                node.align, node.left, node.right = "left", lines[0].x0 - x0, min(0, x1 - lines[0].x1 - 2)
+            return node
+        after = thing.paragraphs[k + 1] if k + 1 < len(thing.paragraphs) else None
+        level = 0 if lead else self._level(lines, after)
+        self.item = item = bool(layout.LIST_ITEM.match(lines[0].text)) and not level
+        if thing.align == "ctr" and not lead:
+            return self._centred(lines, thing, x0, x1, level)
+        size = max(ln.main_size for ln in lines)
+        gaps = [b.base - a.base for a, b in zip(lines, lines[1:])]
+        spacing = statistics.fmean(gaps) if gaps else thing.spacing
+        if thing.align == "r" and not lead and not item:
+            left = min(ln.x0 for ln in lines)
+            rows, room, breaks = self._fit(lines, None, thing.x1 - left)
+            return _Text(rows, [ln.base for ln in lines], size, thing.x1 - room - x0, x1 - thing.x1, 0, "right",
+                         spacing, level=level, breaks=breaks)
+        pieces = [p for p in lead] + self.pieces(lines[0]) if lead or item else None
+        left = min((ln.x0 for ln in lines[1:]), default=lines[0].x0)
+        tabs = []
+        if pieces and len(pieces) > 1:
+            tabs = [(p.x0 - x0, "left", None) for p in pieces[1:]]
+            if not lines[1:]:
+                left = pieces[-1].x0
+        start = pieces[0].x0 if pieces else lines[0].x0
+        just = thing.align == "just" and len(lines) > 1
+        rows, room, breaks = self._fit(lines, pieces, thing.x1 - left if just else None, left)
+        return _Text(rows, [ln.base for ln in lines], size, left - x0, x1 - left - room, start - left,
+                     "both" if just else "left", spacing if len(lines) > 1 else None, tabs, level, item, breaks)
+
+    def _centred(self, lines, thing, x0, x1, level):
+        middle = statistics.fmean((ln.x0 + ln.x1) / 2 for ln in thing.lines)
+        rows, room, breaks = self._fit(lines, None, None)
+        gaps = [b.base - a.base for a, b in zip(lines, lines[1:])]
+        return _Text(rows, [ln.base for ln in lines], max(ln.main_size for ln in lines), middle - room / 2 - x0,
+                     x1 - middle - room / 2, 0, "center", statistics.fmean(gaps) if gaps else None, level=level,
+                     breaks=breaks)
+
+    def _fit(self, lines, first=None, room=None, left=None):
+        """(rows of pieces, the width to set them in, the lines after which a
+        new line is forced) so that Word ends each line where the page does.
+        ``room``: the width when it is given (justified text)."""
+        rows = [first if first and k == 0 else [_Piece(ln.x0, ln.x1, ln.chars, line=ln)]
+                for k, ln in enumerate(lines)]
+        width = [self.type.width(ln.chars) for ln in lines]
+        if left is not None:  # the first line may start before or after the others
+            width[0] += lines[0].x0 - left
+            if first and len(first) > 1:
+                width[0] = first[-1].x0 - left + self.type.width(first[-1].chars)
+        longer = []           # the width a line would have with the next one's first word
+        for k, (a, b) in enumerate(zip(lines, lines[1:])):
+            word = [b.chars[0]]
+            for c in b.chars[1:]:
+                if c.space:
+                    break
+                word.append(c)
+            hyphen = a.chars[-1].text in "-‐­"
+            longer.append(width[k] + self.type.width(word) + (0 if hyphen else 0.2 * b.size))
+        if room is None:
+            room = max(width)
+            most = min(longer, default=room * 1.02 + 2)
+            room += max(0.4, min(0.5 * (most - room), 0.6 * lines[0].size)) if most > room else 0.4
+        breaks, slack = set(), 0.003 * room + 0.15
+        self.squeeze = getattr(self, "squeeze", {})
+        for k, line in enumerate(lines):
+            count = max(1, len(line.chars) - 1 + sum(c.space for c in line.chars[1:]))
+            if width[k] > room - slack:
+                self.squeeze[id(line)] = max(-1.0, (room - slack - width[k]) / count)
+            elif k < len(longer) and longer[k] <= room + slack:
+                wider = (room + 2 * slack - longer[k]) / count
+                if longer[k] - width[k] > 3 * slack and wider * count <= 0.04 * room:
+                    self.squeeze[id(line)] = wider
+                else:
+                    breaks.add(k)
+        return rows, room, breaks
+
+    def _hanging(self, groups, x0, x1):
+        """Labels before paragraphs that start on their rows."""
+        out = []
+        left = [ln for g in groups[:-1] for t in g for ln in t.lines]
+        for thing in sorted(groups[-1], key=lambda t: t.y0):
+            for k, para in enumerate(thing.paragraphs):
+                here = [ln for ln in left if abs(ln.base - para[0].base) <= 0.2 * ln.size]
+                lead = [p for ln in sorted(here, key=lambda ln: ln.x0) for p in self.pieces(ln)]
+                if lead and any(p.leader for p in lead):
+                    out.append(self._row(here + [para[0]], x0, x1))
+                    if para[1:]:
+                        out.append(self._paragraph(thing, para[1:], k, x0, x1))
+                else:
+                    out.append(self._paragraph(thing, para, k, x0, x1, lead))
+        return out
+
+    # -- tables ---------------------------------------------------------------------------------
+
+    def _grid(self, grid, depth):
+        cells = []
+        for cell in grid.cells:
+            x0, _, x1, _ = grid.cell_box(cell)
+            lines, inner = grid.inside.get(id(cell), ((), ()))
+            cells.append((cell, self.nodes(lines, inner, x0, x1, depth + 1) if lines or inner else []))
+        return _Grid(grid, cells)
+
+    # -- runs --------------------------------------------------------------------------------------
+
+    def look(self, c, main, spacing=0):
+        name, stand_in = self.type.name(c.family)
+        size = main if c.raised else c.size
+        return Look(name, max(2, round(size * 2)), c.bold, c.italic, layout.hex_color(c.color), id(c) in self.under,
+                    c.raised, spacing, self.type.scale(c) if stand_in else 100,
+                    self.links(c.link) if c.link is not None else None)
+
+    def runs(self, node):
+        out = []
+
+        def add(text, look):
+            if out and out[-1].look == look:
+                out[-1] = Run(out[-1].text + text, look)
+            elif text:
+                out.append(Run(text, look))
+
+        for k, row in enumerate(node.rows):
+            for n, piece in enumerate(row):
+                line = piece.line
+                main = line.main_size
+                if piece.leader:
+                    look = self.look(line.chars[0], main)._replace(under=False, raised=0, href=None, spacing=0)
+                    apart = n and piece.x0 - row[n - 1].x1 > 0.4 * node.size
+                    add("\t\t" if apart else "\t", look)
+                    continue
+                spacing = self._spacing(piece, node)
+                for i, c in enumerate(piece.chars):
+                    look = self.look(c, main, spacing)
+                    if i == 0 and n:
+                        close = row[n - 1].leader and piece.x0 - row[n - 1].x1 < 0.6 * node.size
+                        add(" " if close else "\t", out[-1].look if out else look)
+                    elif c.space and i:
+                        before = out[-1].look if out else look
+                        add(" ", before if before.raised == 0 else look._replace(raised=0))
+                    add(c.text, look)
+            if k + 1 < len(node.rows):
+                self._join(out, node, k)
+        return out
+
+    def _join(self, out, node, k):
+        """The end of line ``k`` of a paragraph and the start of the next."""
+        text, look = out[-1]
+        following = node.rows[k + 1][0].chars[0].text
+        if k in node.breaks:
+            out[-1] = Run(text + "\n", look)
+        elif text[-1:] in "-‐­" and len(text) > 1 and text[-2].isalpha() and following[:1].islower():
+            words = (("".join(r.text for r in out[-3:])).split() or [""])[-1]
+            if not webpage._compound(words):
+                out[-1] = Run(text[:-1] + "\xad", look)
+        elif not (webpage._CJK.match(text[-1:]) and webpage._CJK.match(following[:1])) and text[-1:] not in "-/":
+            out[-1] = Run(text + " ", look)
+
+    def _spacing(self, piece, node):
+        """Twips to add to each letter so that the text is as wide as it was."""
+        points = getattr(self, "squeeze", {}).get(id(piece.line))
+        count = len(piece.chars) - 1 + sum(c.space for c in piece.chars[1:])
+        if points is None:
+            if len(node.rows) > 1 or count < 1:
+                return 0
+            wide = self.type.width(piece.chars)
+            goal = piece.chars[-1].x1 - piece.chars[0].x0
+            if abs(goal - wide) <= max(0.6, 0.012 * goal):
+                return 0
+            points = (goal - wide) / count
+        size = piece.line.size
+        return int(max(-0.12 * size, min(size, points)) * TW // 1)
+
+
+def _line_of(piece):
+    line = layout.Line(piece.chars[0])
+    line.chars, line.x1 = list(piece.chars), piece.x1
+    line.size, line.base = piece.line.size, piece.line.base
+    return line
+
+
+# -- from nodes to paragraphs and tables with their measures -------------------------------------
+
+def _tw(points):
+    return round(points * TW)
+
+
+def _low(node):
+    return node.top if not isinstance(node, _Text) or node.spacing is None else node.bases[0] - UP * node.spacing
+
+
+def _settle(reader, nodes, top, x0, x1, bottom=None, fills=None):
+    """[Para | Table] for the nodes of a region that starts at ``top``, and
+    where they end; ``bottom``: where the region does."""
+    out, y = [], _tw(top)
+    for k, node in enumerate(nodes):
+        follows = _low(nodes[k + 1]) if k + 1 < len(nodes) else bottom
+        if isinstance(node, _Text):
+            y = _settle_text(reader, out, node, y, follows)
+            continue
+        gap = _tw(node.top) - y
+        if gap >= TW or not out or isinstance(out[-1], Table):
+            if out or gap >= TW:
+                out.append(Para(line=max(TW, gap)))
+                y += max(TW, gap)
+        table, height = (_grid_table if isinstance(node, _Grid) else _beside_table)(reader, node, y, x0, fills)
+        out.append(table)
+        y += height
+    return out, y
+
+
+def _settle_text(reader, out, node, y, follows):
+    size, count, first, last = _tw(node.size), len(node.rows), _tw(node.bases[0]), _tw(node.bases[-1])
+    line = _tw(node.spacing) if node.spacing and count > 1 else round(NATURAL * size)
+    if count == 1 and follows is not None:
+        line = max(round(0.98 * size), min(line, round((_tw(follows) - last) / DOWN)))
+    before = first - round(UP * line) - y
+    if before < 0:  # no room for it: lines a little closer together
+        line = max(round(0.92 * size), min(line, round((last + DOWN * line - y) / count)
+                                           if count > 1 else round((first - y) / UP)))
+        before = max(0, first - round(UP * line) - y)
+    before = min(before, 31000)
+    out.append(Para(reader.runs(node), line, before, _tw(node.left), _tw(node.right), _tw(node.first), node.align,
+                    [(_tw(at), kind, leader) for at, kind, leader in node.tabs], node.level, node.item))
+    return y + before + line * count
+
+
+def _grid_table(reader, node, y, x0, fills):
+    grid = node.grid
+    xs, ys = [_tw(x) for x in grid.xs], [_tw(v) for v in grid.ys]
+    heights = [b - a for a, b in zip(ys, ys[1:])]
+    owner = {}
+    for cell, content in node.cells:
+        for r in range(cell.row, cell.row + cell.rows):
+            owner[r, cell.col] = (cell, content)
+    rows = []
+    for r, height in enumerate(heights):
+        cells, c = [], 0
+        while c < len(xs) - 1:
+            cell, content = owner[r, c]
+            left, top, right, bottom = grid.cell_box(cell)
+            borders = {side: (width, layout.hex_color(color)) for side, (width, color) in cell.borders.items()
+                       if (side != "top" or r == cell.row) and (side != "bottom" or r == cell.row + cell.rows - 1)}
+            merge = None if cell.rows == 1 else "restart" if r == cell.row else "continue"
+            made = []
+            if r == cell.row:
+                made, _ = _settle(reader, content, top, left, right, bottom - 0.5, fills)
+            if not made:
+                made = [Para(line=max(TW, min(_tw(12), height - 30)), left=60)]
+            cells.append(Cell(made, cell.cols, merge, borders, fills(grid.cell_box(cell)) if fills else None))
+            c += cell.cols
+        rows.append((height, cells))
+    return Table(xs[0] - _tw(x0), [b - a for a, b in zip(xs, xs[1:])], rows), ys[-1] - ys[0]
+
+
+def _beside_table(reader, node, y, x0, fills):
+    xs, rows, start, tops = [_tw(x) for x in node.xs], [], y, [*node.tops[1:], None]
+    for row, following in zip(node.rows, tops):
+        cells, end = [], y
+        for nodes, left, right in zip(row, node.xs, node.xs[1:]):
+            made, low = _settle(reader, nodes, y / TW, left, right, following, fills)
+            end = max(end, low + (TW if made and isinstance(made[-1], Table) else 0))
+            cells.append(Cell(made or [Para(line=TW)]))
+        end = max(end, y + TW)
+        rows.append((end - y, cells))
+        y = end
+    return Table(xs[0] - _tw(x0), [b - a for a, b in zip(xs, xs[1:])], rows), y - start
+
+
+# -- what is placed behind the text -----------------------------------------------------------------
+
+def _pack(image):
+    small = image.resize((max(1, image.width // 4), max(1, image.height // 4)), 0)
+    flat = small.getcolors(400) is not None
+    buf = io.BytesIO()
+    if flat:
+        image.save(buf, "PNG", compress_level=6)
+    else:
+        image.save(buf, "JPEG", quality=88)
+    return buf.getvalue(), "png" if flat else "jpeg"
+
+
+def _placed(doc, index, page, things, used):
+    """The drawn things not taken into the text or a table: shapes, and
+    pictures of what isn't lines and boxes."""
+    rest = [t for k, t in enumerate(things) if k not in used] if things is not None else None
+    if not doc.has_background(index):
+        rest = [t for t in rest or [] if not isinstance(t, drawn.Art)]
+        return [_shape(t) for t in rest][:MOST_SHAPES]
+    if rest is None:
+        art, rest = [(0, 0, page.width, page.height)], []
+    else:
+        art = [(t.x0 - 0.5, t.y0 - 0.5, t.x1 + 0.5, t.y1 + 0.5) for t in rest if isinstance(t, drawn.Art)]
+        rest = [t for t in rest if not isinstance(t, drawn.Art)]
+        if len(rest) > MOST_SHAPES:  # a map, a drawing: a picture of it
+            art += [(t.x0 - 1, t.y0 - 1, t.x1 + 1, t.y1 + 1) for t in rest]
+            rest = []
+    art = webpage._merge_boxes([(max(0, a[0]), max(0, a[1]), min(page.width, a[2]), min(page.height, a[3]))
+                                for a in art])
+    reach = 4
+    while len(art) > 40:
+        art = webpage._merge_boxes([(min(b[0] for b in g), min(b[1] for b in g), max(b[2] for b in g),
+                                     max(b[3] for b in g)) for g in webpage._clusters(art, reach)])
+        reach *= 2
+    out = [_shape(t) for t in rest if not any(a[0] <= t.x0 and a[1] <= t.y0 and t.x1 <= a[2] and t.y1 <= a[3]
+                                              for a in art)]
+    if art:
+        image = doc.render(index, PICTURE_DPI, without_text=True)
+        sx, sy = image.width / page.width, image.height / page.height
+        for x0, y0, x1, y1 in art:
+            box = (int(x0 * sx), int(y0 * sy), min(image.width, int(x1 * sx) + 1), min(image.height, int(y1 * sy) + 1))
+            if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+                continue
+            crop = image.crop(box)
+            if min(low for low, _ in crop.getextrema()) >= 250:
+                continue  # nothing to see
+            out.append(Picture(box[0] / sx, box[1] / sy, box[2] / sx, box[3] / sy, *_pack(crop)))
+    return out
+
+
+def _shape(t):
+    if isinstance(t, drawn.Stroke):
+        return Shape(t.x0, t.y0, t.x1, t.y1, None, layout.hex_color(t.color), t.width, t.dashed)
+    return Shape(t.x0, t.y0, t.x1, t.y1, layout.hex_color(t.fill) if t.fill else None,
+                 layout.hex_color(t.stroke) if t.stroke else None, t.width)
+
+
+def _tints(doc, index, page):
+    """fills(box): the colour of a cell on the page, or None when white."""
+    if not doc.has_background(index):
+        return None
+    import numpy as np
+
+    image = np.asarray(doc.render(index, 72, without_text=True))
+    sy, sx = image.shape[0] / page.height, image.shape[1] / page.width
+
+    def fill(box):
+        x0, y0, x1, y1 = box
+        inset = min(2.0, (x1 - x0) / 4, (y1 - y0) / 4)
+        part = image[int((y0 + inset) * sy):max(int((y0 + inset) * sy) + 1, int((y1 - inset) * sy)),
+                     int((x0 + inset) * sx):max(int((x0 + inset) * sx) + 1, int((x1 - inset) * sx))]
+        if not part.size:
+            return None
+        flat = part.reshape(-1, 3)
+        color = np.median(flat, axis=0)
+        if color.min() >= 250 or (np.abs(flat - color).max(axis=1) <= 6).mean() < 0.6:
+            return None  # white, or a picture
+        return layout.hex_color(tuple(int(v) for v in color))
+
+    return fill
+
+
+# -- a page ------------------------------------------------------------------------------------------
+
+def _into_cells(found, lines):
+    """Lines and smaller grids into the cells they are in: (the grids not in
+    another, the lines in none)."""
+    found = sorted(found, key=lambda g: (g.box[2] - g.box[0]) * (g.box[3] - g.box[1]))
+    outer = []
+
+    def cell_at(grid, x, y):
+        x0, y0, x1, y1 = grid.box
+        if x0 - 1 <= x <= x1 + 1 and y0 - 1 <= y <= y1 + 1:
+            for cell in grid.cells:
+                a, b, c, d = grid.cell_box(cell)
+                if a - 1 <= x <= c + 1 and b - 1 <= y <= d + 1:
+                    return cell
+        return None
+
+    for grid in found:
+        grid.inside = {}
+    for k, grid in enumerate(found):
+        x0, y0, x1, y1 = grid.box
+        for other in found[k + 1:]:
+            a, b, c, d = other.box
+            if a - 1 <= x0 and b - 1 <= y0 and x1 <= c + 1 and y1 <= d + 1:
+                cell = cell_at(other, (x0 + x1) / 2, (y0 + y1) / 2)
+                box = other.cell_box(cell) if cell else (0, 0, 0, 0)
+                if cell and box[0] - 1 <= x0 and x1 <= box[2] + 1 and box[1] - 1 <= y0 and y1 <= box[3] + 1:
+                    other.inside.setdefault(id(cell), ([], []))[1].append(grid)
+                    break
+        else:
+            outer.append(grid)
+    loose = []
+    for line in lines:
+        rest = line
+        for grid in found:
+            x0, y0, x1, y1 = grid.box
+            y = line.base - 0.3 * line.size
+            if not y0 - 1 <= y <= y1 + 1 or rest.x1 <= x0 or rest.x0 >= x1:
+                continue
+            here = {}
+            for c in rest.chars:
+                cell = cell_at(grid, (c.x0 + c.x1) / 2, y)
+                here.setdefault(id(cell) if cell else None, []).append(c)
+            if set(here) == {None}:
+                continue
+            for key, chars in here.items():
+                part = rest
+                if len(here) > 1:
+                    part = layout.Line(chars[0])
+                    part.chars, part.x1 = chars, max(c.x1 for c in chars)
+                    part.base, part.size = line.base, line.size
+                if key is None:
+                    loose.append(part)
+                else:
+                    grid.inside.setdefault(key, ([], []))[0].append(part)
+            break
+        else:
+            loose.append(rest)
+    return outer, loose
+
+
+def _frame(reader, lines, page):
+    """A running header or footer as a paragraph with a place of its own."""
+    lines = sorted(lines, key=lambda ln: ln.x0)
+    x0, x1 = min(reader._reach(ln)[0] for ln in lines), max(reader._reach(ln)[1] for ln in lines)
+    node = reader._row(lines, x0, x1 + 4)
+    node.align, node.left, node.right = "left", 0, 0
+    line = round(NATURAL * _tw(node.size))
+    return Para(reader.runs(node), line, 0, tabs=[(_tw(at), kind, leader) for at, kind, leader in node.tabs],
+                frame=(_tw(x0), _tw(node.bases[0]) - round(UP * line), _tw(x1 - x0 + 6), line))
+
+
+def _label(reader, line):
+    """A line at a place of its own (turned text, letters on a drawing)."""
+    piece = _Piece(line.x0, line.x1, line.chars, line=line)
+    node = _Text([[piece]], [line.base], line.size, 0, 0, 0)
+    height = NATURAL * line.size
+    along, across = (line.x0 + line.x1 + 4) / 2, line.base - UP * height + height / 2
+    x, y = layout.to_page(line.angle, along, across)
+    w = line.x1 - line.x0 + 4
+    return Label(x - w / 2, y - height / 2, x + w / 2, y + height / 2, line.angle,
+                 Para(reader.runs(node), round(_tw(height))))
+
+
+def read(doc, page, type_, writer, running, numbers, margins):
+    """The docxwrite.Sheet of a page. ``running``: ids of the lines of its
+    header and footer; ``numbers``: {page number: its number in the result}."""
+    index = page.number - 1
+    raw = doc.doc[index]
+    try:
+        things = drawn.read(raw, page.geometry)
+    finally:
+        raw.close()
+
+    def links(k):
+        link = page.links[k]
+        if "uri" in link:
+            return webpage._safe_uri(link["uri"])
+        return f"#page-{numbers[link['page']]}" if link["page"] in numbers else None
+
+    reader = _Reader(page, type_, writer, things, links)
+    lines = [ln for ln in page.lines if ln.angle == 0]
+    turned = [ln for ln in page.lines if ln.angle != 0]
+    boxes = [(ln.x0, ln.base - 0.7 * ln.size, ln.x1, ln.base) for ln in lines]
+    found, reader.used = grids.find(things or [], boxes)
+    heads = [ln for ln in lines if id(ln) in running]
+    lines = [ln for ln in lines if id(ln) not in running]
+    reader.rules(lines + heads)
+    outer, loose = _into_cells(found, lines)
+    left, top, right, _ = margins
+    x0, x1 = left, page.width - right
+    nodes = reader.nodes(loose, outer, x0, x1) if loose or outer else []
+    body, _ = _settle(reader, nodes, top, x0, x1, page.height, _tints(doc, index, page) if found else None)
+    frames = [_frame(reader, row, page) for row in reader._rows_of(heads)]
+    placed = _placed(doc, index, page, things, reader.used)
+    placed += [_label(reader, ln) for ln in turned + reader.labels]
+    return Sheet(page.width, page.height, body, frames, placed)
+
+
+# -- the file ------------------------------------------------------------------------------------------
+
+def _margins(pages, running):
+    """(left, top, right) for every page, in points: where most of the text
+    starts and ends."""
+    lefts, rights, tops = [], [], []
+    for page in pages:
+        lines = [ln for ln in page.lines if ln.angle == 0 and id(ln) not in running]
+        if lines:
+            lefts.append(min(ln.x0 for ln in lines))
+            rights.append(page.width - max(ln.x1 for ln in lines))
+            tops.append(min(ln.base - ln.size for ln in lines))
+    if not lefts:
+        return 36.0, 36.0, 36.0
+    side = lambda values: max(0.0, min(statistics.median(values), 144.0))  # noqa: E731
+    return side(lefts), max(0.0, min(min(tops) - 4, 144.0)), side(rights)
+
+
+def convert(path, output, password=None, pages=None):
+    """Convert ``path`` to a Word document that keeps its pages. Raises
+    Scanned when most of the file is a scan with recognised text."""
+    with layout.Document(path, password, pages) as doc:
+        read_, sizes, looks, type_ = [], {}, {}, _Type()
+        hidden = shown = 0
+        for n, index in enumerate(doc.indices):
+            progress.report(n, 2 * len(doc.indices), "page")
+            page = doc.page(index)
+            read_.append(page)
+            type_.learn(page.chars)
+            for c in page.chars:
+                key = (type_.name(c.family)[0], round(c.size * 2))
+                looks[key] = looks.get(key, 0) + 1
+                hidden, shown = hidden + c.hidden, shown + (not c.hidden)
+            for line in page.lines:
+                sizes[round(line.main_size)] = sizes.get(round(line.main_size), 0) + len(line.chars)
+        if hidden > shown:
+            raise Scanned
+        body = max(sizes, key=sizes.get) if sizes else 12
+        running, kept = webpage._running([(p, None) for p in read_], body)
+        plain = Look(*max(looks, key=looks.get)) if looks else Look()
+        bold = _mostly_bold(read_)
+        left, top, right = _margins(read_, running | kept)
+        numbers = {page.number: n + 1 for n, page in enumerate(read_)}
+        sheets, title = [], doc.title
+        for n, page in enumerate(read_):
+            progress.report(len(read_) + n, 2 * len(read_), "page")
+            writer = webpage._Writer(body, bold, numbers, page, kept)
+            sheets.append(read(doc, page, type_, writer, running | kept, numbers, (left, top, right, 0)))
+        lang = doc.lang
+    return docxwrite.write(sheets, output, plain, title or Path(path).stem, lang,
+                           (_tw(left), _tw(top), _tw(right), 0))
+
+
+def _mostly_bold(pages):
+    bold = total = 0
+    for page in pages:
+        bold += sum(c.bold for c in page.chars)
+        total += len(page.chars)
+    return bold > 0.6 * total

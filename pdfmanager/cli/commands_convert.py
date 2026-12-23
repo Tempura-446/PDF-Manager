@@ -80,8 +80,8 @@ def run_form(a, src, out, pw):
 def run_to_word(a, src, out, pw):
     notes = []
     result, engine = office.pdf_to_word(src, out, engine=a.engine, password=pw, notes=notes)
-    how = {"word": "Microsoft Word", "basic": "built-in converter",
-           "layout": "LibreOffice, exact layout"}[engine]
+    how = {"word": "Microsoft Word", "page": "built-in converter, pages kept",
+           "basic": "built-in converter, text that flows", "layout": "LibreOffice, exact layout"}[engine]
     return f"{result}  ({how})" + "".join(f"\n  note: {note}" for note in notes)
 
 

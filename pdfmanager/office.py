@@ -20,6 +20,7 @@ packages are needed.
 """
 
 import io
+import logging
 import os
 import re
 import shutil
@@ -40,7 +41,7 @@ EXCEL_TYPES = {".xls", ".xlsx", ".xlsm", ".xlsb", ".ods", ".csv"}
 POWERPOINT_TYPES = {".ppt", ".pptx", ".pptm", ".pps", ".ppsx", ".odp"}
 OFFICE_TYPES = WORD_TYPES | EXCEL_TYPES | POWERPOINT_TYPES
 HTML_TYPES = {".html", ".htm", ".xhtml", ".mht", ".mhtml"}
-TO_WORD_ENGINES = ("auto", "word", "basic", "layout")
+TO_WORD_ENGINES = ("auto", "word", "page", "basic", "layout")
 TIMEOUT = 300
 
 
@@ -314,7 +315,8 @@ def _word_time_limit(pages):
 
 def pdf_to_word(path, output, engine="auto", password=None, notes=None):
     """Convert a PDF to an editable Word document. Returns (output, engine
-    used): "word", "basic" or "layout". With "auto", Word is used when it's
+    used): "word", "page" (ZPDF's own, keeps the pages), "basic" (ZPDF's own,
+    text that flows) or "layout". With "auto", Word is used when it's
     installed; if it fails or doesn't finish, ZPDF's own converter is used
     and ``notes`` (a list) is told why."""
     global _word_stalled
@@ -360,7 +362,31 @@ def pdf_to_word(path, output, engine="auto", password=None, notes=None):
                     "Exact layout needs LibreOffice, which isn't installed on this computer: install it "
                     "(free, https://www.libreoffice.org) and try again, or choose the Built-in converter")
             return _libreoffice(src, output, "docx:MS Word 2007 XML", "writer_pdf_import"), "layout"
+        if engine != "basic":
+            made = _page_docx(src, output, notes)
+            if made:
+                return made, "page"
         return basic_docx(src, output), "basic"
+
+
+def _page_docx(path, output, notes=None):
+    """The conversion that keeps the pages, or None when the file is better
+    off with text that flows: a scan with recognised text, or one this
+    conversion can't work out (``notes`` is told)."""
+    from pdfmanager import wordpage
+
+    try:
+        return wordpage.convert(path, output)
+    except wordpage.Scanned:
+        return None
+    except (core.PdfManagerError, progress.Cancelled, MemoryError):
+        raise
+    except Exception as exc:
+        logging.getLogger("zpdf").warning("PDF to Word, keeping the pages: %r", exc, exc_info=True)
+        if notes is not None:
+            notes.append("This file's pages couldn't be kept as they are, so its text was converted "
+                         "without its layout.")
+        return None
 
 
 def basic_docx(path, output, password=None):
