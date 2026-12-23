@@ -6,6 +6,8 @@
 // are shown: "ft" (feet and inches) or "m" (metres and millimetres).
 // Lengths on the page are in PDF points (72 to the inch).
 
+import { lengthOf, swell } from "./bends.js";
+
 const PT_PER_IN = 72;
 const MM_PER_IN = 25.4;
 
@@ -244,20 +246,24 @@ export function finest(scale, grid = 0) {
   return scale.units === "m" ? String(steps[k]) : steps[k] === 1 ? "1" : `1/${1 / steps[k]}`;
 }
 
-/** The length of a run of lines (or round a closed one), each line fitted, so what is shown adds up. */
-export function fitPath(pts, scale, grid = 0, uu = 1, closed = false) {
+/** The length of a run of lines (or round a closed one), each line fitted, so what is shown adds up.
+ *  ``bends``: how its lines bend (see bends.js); a bent one is as long as it is. */
+export function fitPath(pts, scale, grid = 0, uu = 1, closed = false, bends = null) {
   let sum = 0;
   for (let i = closed ? 0 : 1; i < pts.length; i++) {
-    const a = pts[(i + pts.length - 1) % pts.length], b = pts[i], len = distance(a, b);
+    const from = (i + pts.length - 1) % pts.length, a = pts[from], b = pts[i], len = distance(a, b);
+    if (bends?.[from]) { sum += lengthOf(a, b, bends[from]) * uu; continue; }
     // Both ways a point can be off count, for a line at an angle.
     sum += len ? fit(len * uu, scale, grid * (Math.abs(b[0] - a[0]) + Math.abs(b[1] - a[1])) / len) : 0;
   }
   return sum;
 }
 
-/** An area less its cut-outs, in square points. With square corners it's what its fitted sides make. */
-export function fitArea(pts, holes, scale, grid = 0, uu = 1) {
-  const ring = (points) => {
+/** An area less its cut-outs, in square points. With square corners it's what its fitted sides make.
+ *  ``bends`` and ``holeBends``: how the sides bend. */
+export function fitArea(pts, holes, scale, grid = 0, uu = 1, bends = null, holeBends = []) {
+  const ring = (points, bent) => {
+    if (bent) return bentArea(points, bent) * uu * uu;
     const square = scale && grid > 0 && points.every((p, i) => {
       const q = points[(i + 1) % points.length];
       return Math.min(Math.abs(q[0] - p[0]), Math.abs(q[1] - p[1])) * uu <= grid * SLACK;
@@ -271,24 +277,31 @@ export function fitArea(pts, holes, scale, grid = 0, uu = 1) {
     });
     return Math.hypot(...at) < 1e-6 ? polygonArea(corners) : polygonArea(points) * uu * uu;  // (sides that don't meet again: as it is)
   };
-  return Math.max(0, ring(pts) - (holes || []).reduce((sum, h) => sum + ring(h), 0));
+  return Math.max(0, ring(pts, bends) - (holes || []).reduce((sum, h, i) => sum + ring(h, holeBends?.[i]), 0));
 }
 
 /** How far off a measurement of ``kind`` may be when each of its points may
  *  be ``offs[i]`` points of the page off (null: not known), at worst: in
  *  points, square points (area) or degrees (angle). Null if a point's isn't
- *  known; for an area, ``holes`` and ``holeOffs`` count too. */
-export function spread(kind, pts, offs, holes = [], holeOffs = []) {
+ *  known; for an area, ``holes`` and ``holeOffs`` count too. ``bends`` and
+ *  ``holeBends``: how the lines bend. */
+export function spread(kind, pts, offs, holes = [], holeOffs = [], bends = null, holeBends = []) {
   const known = (list, n) => Array.isArray(list) && list.length === n && list.every((v) => Number.isFinite(v));
   if (kind === "count") return 0;
   if (!known(offs, pts.length) || !holes.every((h, i) => known(holeOffs?.[i], h.length))) return null;
   if (kind === "area") {  // a corner that moves turns the line between its neighbours' ends
-    const ring = (r, o) => r.reduce((sum, _, i) => sum + o[i] * distance(r[(i + r.length - 1) % r.length], r[(i + 1) % r.length]) / 2, 0);
-    return ring(pts, offs) + holes.reduce((sum, h, i) => sum + ring(h, holeOffs[i]), 0);
+    const ring = (r, o, bent) => r.reduce((sum, p, i) => {
+      const from = (i + r.length - 1) % r.length, a = r[from], b = r[(i + 1) % r.length];
+      return sum + o[i] * (bent?.[from] || bent?.[i] ? lengthOf(a, p, bent[from]) + lengthOf(p, b, bent[i]) : distance(a, b)) / 2;
+    }, 0);
+    return ring(pts, offs, bends) + holes.reduce((sum, h, i) => sum + ring(h, holeOffs[i], holeBends?.[i]), 0);
   }
   if (kind === "angle") {
     const arm = (i) => (offs[i] + offs[1]) / Math.max(1e-9, distance(pts[i], pts[1]));
     return Math.min(180, (arm(0) + arm(2)) * 180 / Math.PI);
+  }
+  if (kind === "path" && bends) {  // (a bent line gets longer by more than its ends move)
+    return bends.reduce((sum, bend, i) => sum + (offs[i] + offs[i + 1]) * (bend ? lengthOf(pts[i], pts[i + 1], bend) / Math.max(1e-9, distance(pts[i], pts[i + 1])) : 1), 0);
   }
   if (kind === "path") return offs.reduce((sum, o, i) => sum + o * (i && i < offs.length - 1 ? 2 : 1), 0);  // a point between two lines counts in both
   return offs[0] + offs[1];
@@ -364,6 +377,15 @@ export function polygonArea(points) {
     s += x1 * y2 - x2 * y1;
   }
   return Math.abs(s) / 2;
+}
+/** Area of a polygon whose sides bend (see bends.js). */
+export function bentArea(points, bends) {
+  let s = 0;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i], b = points[(i + 1) % points.length];
+    s += (a[0] * b[1] - b[0] * a[1]) / 2 + swell(a, b, bends?.[i]);
+  }
+  return Math.abs(s);
 }
 /** Length of an open polyline (a run of walls), in PDF points. */
 export function pathLength(points) {

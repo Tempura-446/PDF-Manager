@@ -8,6 +8,7 @@
 
 import { el, isTyping, MAX_ZOOM, MIN_ZOOM, pdfjs, store, svg, viewer } from "./readerkit.js";
 import * as measure from "./measure.js";
+import * as bends from "./bends.js";
 let snap = null;  // snapping to a drawing's lines (snap.js); the reader works without it
 const snapReady = import("./snap.js").then((m) => { snap = m; }, () => {});
 let written = null;  // reading the written dimensions (dimensions.js), to check scales with
@@ -62,6 +63,9 @@ export const Measuring = (Base) => class extends Base {
     this.straightOnly = !!store.get("pdfm-measure-straight", false);
     this.straightBtn = el("button", { class: "rd-btn rd-tool", type: "button", "aria-pressed": String(this.straightOnly),
       title: "Straight only: lines go across or up and down, never at a slant (Shift: steps of 45°)", html: svg("straight") + "<span>Straight</span>" });
+    this.curvesOn = store.get("pdfm-measure-curves", true) !== false;
+    this.curvesBtn = el("button", { class: "rd-btn rd-tool", type: "button", "aria-pressed": String(this.curvesOn),
+      title: "Along curves: a path or an area goes round the drawing's own circles and arcs from one point on them to the next (C)", html: svg("curve") + "<span>Curves</span>" });
     this.snapEnabled = store.get("pdfm-snap-enabled", true) !== false;
     this.snapFilters = { end: true, cross: true, center: true, mid: true, perp: true, on: true, ...(store.get("pdfm-snap-filters", null) || {}) };
     this.alwaysLoupe = !!store.get("pdfm-measure-loupe", false);
@@ -88,7 +92,7 @@ export const Measuring = (Base) => class extends Base {
       el("label", {}, "Sheet scale", this.sheetScaleSelect), this.scaleCheck, this.scaleCheckUse, this.fromDimensionBtn, el("span", { class: "rd-sep" }),
       el("label", {}, "Zoom to scale", this.viewAtSelect), el("span", { class: "rd-sep" }),
       this.distanceBtn, this.pathBtn, this.areaBtn, this.rectBtn, this.circleBtn, this.cutoutBtn, this.countBtn, this.angleBtn,
-      this.straightBtn, this.snapBtn,
+      this.straightBtn, this.curvesBtn, this.snapBtn,
       el("span", { class: "rd-sep" }), this.listBtn, this.clearMeasuresBtn,
       el("span", { style: "flex:1" }), this.compareBtn, this.calibrateBtn, close);
     this.sheetScaleSelect.addEventListener("change", () => this.#pickSheetScale(this.sheetScaleSelect.value));
@@ -115,6 +119,12 @@ export const Measuring = (Base) => class extends Base {
       this.straightOnly = !this.straightOnly;
       store.set("pdfm-measure-straight", this.straightOnly);
       this.straightBtn.setAttribute("aria-pressed", String(this.straightOnly));
+    });
+    this.curvesBtn.addEventListener("click", () => {
+      this.curvesOn = !this.curvesOn;
+      store.set("pdfm-measure-curves", this.curvesOn);
+      this.curvesBtn.setAttribute("aria-pressed", String(this.curvesOn));
+      if (this.draft) this._drawMeasures(this.draft.page);
     });
     this.snapBtn.addEventListener("click", (e) => { e.stopPropagation(); this.#toggleSnapMenu(); });
     document.addEventListener("pointerdown", (e) => {
@@ -682,9 +692,9 @@ export const Measuring = (Base) => class extends Base {
     const uu = this.pdfViewer.getPageView(n - 1)?.pdfPage?.userUnit || 1, grid = this.#round(scale) ? 0 : this.#fileGrid(n);
     return {
       length: (points) => measure.fit(points * uu, scale, grid),
-      path: (pts) => measure.fitPath(pts, scale, grid, uu),
-      around: (pts) => measure.fitPath(pts, scale, grid, uu, true),
-      area: (pts, holes = []) => measure.fitArea(pts, holes, scale, grid, uu),
+      path: (pts, bent = null) => measure.fitPath(pts, scale, grid, uu, false, bent),
+      around: (pts, bent = null) => measure.fitPath(pts, scale, grid, uu, true, bent),
+      area: (pts, holes = [], bent = null, holesBent = []) => measure.fitArea(pts, holes, scale, grid, uu, bent, holesBent),
       circle: (pts) => { const d = measure.fit(measure.distance(pts[0], pts[1]) * 2 * uu, scale, grid); return { radius: d / 2, diameter: d, area: Math.PI * d * d / 4 }; },
     };
   }
@@ -811,6 +821,12 @@ export const Measuring = (Base) => class extends Base {
     return { page: n, view, x, y, raw, pdf, snapped, segs, cands, index, doubt, acc };
   }
 
+  /** Where an area's label goes: well inside it. */
+  #labelAt(pts, holes = [], bent = null) {
+    const flat = (ring, line) => (line ? bends.flatten(ring, line, true, Math.PI / 12).map(([x, y]) => [x, y]) : ring);
+    return measure.labelPoint(flat(pts, bent?.line), holes.map((h, i) => flat(h, bent?.holes[i])));
+  }
+
   /** Keep with a measurement (or one being made) how exact a point of it is
    *  (``acc``, see #pageAt). By the point's own place, so points can come, go
    *  and move without keeping count of which is which. */
@@ -819,6 +835,41 @@ export const Measuring = (Base) => class extends Base {
     if (m.acc?.length > 8) {  // let go of points that moved on
       const all = [m.pts, ...(m.holes || [])].flat();
       m.acc = m.acc.filter(([x, y], i) => i === m.acc.length - 1 || all.some((q) => q[0] === x && q[1] === y));
+    }
+  }
+
+  /** How the lines of measurement ``m`` bend: { line, holes }, for its points
+   *  and for each of its cut-outs (see bends.js; null: all straight). */
+  #bendsOf(m) {
+    if (!m.arcs?.length || (m.kind !== "path" && m.kind !== "area")) return { line: null, holes: [] };
+    return { line: bends.bendsOf(m.arcs, m.pts, m.kind === "area"), holes: (m.holes || []).map((h) => bends.bendsOf(m.arcs, h, true)) };
+  }
+
+  /** Work out how some lines of measurement ``m`` go, after a point of it came,
+   *  went or moved: along the drawing's circles and arcs, or straight.
+   *  ``lines``: the numbers of the points of ``ring`` they start from. */
+  #followCurves(m, ring, lines, closed = m.kind !== "path") {
+    if (!["area", "path", "cutout"].includes(m.kind)) return;
+    if (ring.length < 3) closed = false;
+    const n = ring.length, count = closed ? n : n - 1;
+    const which = [...new Set(lines.map((k) => (closed ? (k + n) % n : k)))].filter((k) => k >= 0 && k < count);
+    const next = (k) => [ring[k], ring[(k + 1) % n]];
+    // What is kept: the lines there still are, but for these.
+    const all = [m.pts, ...(m.holes || [])].flatMap((r) => r.map((p, k) => [p, r[(k + 1) % r.length], r === ring && which.includes(k)]));
+    m.arcs = (m.arcs || []).filter((arc) => {
+      const there = all.filter(([a, b]) => bends.bendOf([arc], a, b) !== undefined);
+      return there.length && !there.some(([, , anew]) => anew);
+    });
+    let geometry = null;
+    try { geometry = this.curvesOn ? this._geometry(m.page) : null; } catch (err) { /* straight, then */ }
+    if (!geometry) return;
+    for (const k of which) {
+      const beside = [k - 1, k + 1].map((j) => (closed ? (j + n) % n : j)).filter((j) => j >= 0 && j < count && j !== k).flatMap((j) => {
+        const bend = bends.bendOf(m.arcs, ...next(j));
+        return bend ? [{ ...bends.circleOf(...next(j), bend), way: Math.sign(bend) }] : [];
+      });
+      const [a, b] = next(k), bend = bends.follow(geometry, a, b, beside);
+      if (bend) m.arcs.push([a[0], a[1], b[0], b[1], bend]);
     }
   }
 
@@ -831,7 +882,7 @@ export const Measuring = (Base) => class extends Base {
   #accuracy(m, scale = this.#scaleAt(m.page, m.pts?.[0])) {
     const offs = (list) => list.map((p) => this.#accOf(m, p)?.[0] ?? null);
     const uu = this.pdfViewer.getPageView(m.page - 1)?.pdfPage?.userUnit || 1, round = this.#roundOff(scale, m.page);
-    const worst = m.acc && measure.spread(m.kind, m.pts, offs(m.pts), m.holes || [], (m.holes || []).map(offs));
+    const bent = this.#bendsOf(m), worst = m.acc && measure.spread(m.kind, m.pts, offs(m.pts), m.holes || [], (m.holes || []).map(offs), bent.line, bent.holes);
     if (!Number.isFinite(worst)) return null;
     const text = m.kind === "area" ? measure.formatOffArea(worst * uu * uu, scale, this.units, round)
       : m.kind === "angle" ? (worst >= 0.06 ? `±${worst.toFixed(1)}°` : "") : measure.formatOff(worst * uu, scale, this.units, round);
@@ -869,6 +920,10 @@ export const Measuring = (Base) => class extends Base {
       const t = len2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len2)) : 0;
       return Math.hypot(ax + t * dx - x, ay + t * dy - y);
     };
+    const edgesOf = (ring, bent, closed) => {  // [from, to, the number of the line], a bent one in pieces
+      const flat = bends.flatten(ring, bent, closed), on = toScreen(flat.map(([px, py]) => [px, py]));
+      return on.slice(closed ? 0 : 1).map((p, i) => (closed ? [p, on[(i + 1) % on.length], flat[i][2]] : [on[i], p, flat[i][2]]));
+    };
     for (let k = items.length - 1; k >= 0; k--) {
       const m = items[k], pts = toScreen(m.pts);
       if (m.kind === "circle" && pts.length >= 2) {
@@ -876,15 +931,12 @@ export const Measuring = (Base) => class extends Base {
         const d = Math.hypot(x - pts[0][0], y - pts[0][1]);
         if (Math.abs(d - r) <= 6 || toSegment(pts[0], pts[1]) <= 5) return { m, index: null, hole: null, page: n };
       } else {
-        const edges = m.kind === "area" ? pts.map((p, i) => [p, pts[(i + 1) % pts.length], i])
-          : m.kind === "count" ? [] : pts.slice(1).map((p, i) => [pts[i], p, i]);
+        const bent = this.#bendsOf(m), edges = m.kind === "count" ? [] : edgesOf(m.pts, bent.line, m.kind === "area");
         const edgeHit = edges.find(([a, b]) => toSegment(a, b) <= 5);
         if (edgeHit) return { m, index: null, hole: null, edgeIndex: edgeHit[2], page: n };
         if (m.holes?.length) {
           for (let hi = 0; hi < m.holes.length; hi++) {
-            const hpts = toScreen(m.holes[hi]);
-            const hedges = hpts.map((p, i) => [p, hpts[(i + 1) % hpts.length], i]);
-            const hh = hedges.find(([a, b]) => toSegment(a, b) <= 5);
+            const hh = edgesOf(m.holes[hi], bent.holes[hi], true).find(([a, b]) => toSegment(a, b) <= 5);
             if (hh) return { m, index: null, hole: hi, edgeIndex: hh[2], page: n };
           }
         }
@@ -912,6 +964,7 @@ export const Measuring = (Base) => class extends Base {
             const ring = hit.hole !== null && hit.hole !== undefined ? hit.m.holes[hit.hole] : hit.m.pts;
             ring.splice(hit.edgeIndex + 1, 0, at.pdf);
             if (hit.m.acc) this.#noteAcc(hit.m, at.pdf, at.acc);
+            this.#followCurves(hit.m, ring, [hit.edgeIndex, hit.edgeIndex + 1]);
             this.selected = { id: hit.m.id, index: hit.edgeIndex + 1, hole: hit.hole ?? null };
             this._drawMeasures(hit.page);
             this.#renderMeasPanel();
@@ -961,7 +1014,11 @@ export const Measuring = (Base) => class extends Base {
       const nearFirst = closed && d.pts.length >= 3 && Math.hypot(at.x - fx, at.y - fy) < 9 && !other;
       const onLast = Math.hypot(at.x - lx, at.y - ly) < 4;  // the second click of a double-click
       if (nearFirst || (onLast && d.pts.length >= (closed ? 3 : 2))) { this.#finishMeasure(); return; }
-      if (!onLast) { d.pts.push(at.pdf); this.#noteAcc(d, at.pdf, at.acc); }
+      if (!onLast) {
+        d.pts.push(at.pdf);
+        this.#noteAcc(d, at.pdf, at.acc);
+        this.#followCurves(d, d.pts, [d.pts.length - 2, d.pts.length - 1]);
+      }
       this._drawMeasures(at.page);
       return;
     }
@@ -978,7 +1035,7 @@ export const Measuring = (Base) => class extends Base {
       const { hit, start } = this.pendingDrag;
       this.pendingDrag = null;
       this.#rememberMeasures();
-      this.dragging = { ...hit, start, orig: hit.m.pts.map((p) => [...p]), origHoles: hit.m.holes?.map((h) => h.map((p) => [...p])), origAcc: hit.m.acc?.map((a) => [...a]) };
+      this.dragging = { ...hit, start, orig: hit.m.pts.map((p) => [...p]), origHoles: hit.m.holes?.map((h) => h.map((p) => [...p])), origAcc: hit.m.acc?.map((a) => [...a]), origArcs: hit.m.arcs?.map((a) => [...a]) };
       this.container.classList.add("rd-dragging");
     }
     if (this.pendingDrag) return;
@@ -1010,6 +1067,7 @@ export const Measuring = (Base) => class extends Base {
       m.pts = g.orig.map(([x, y]) => [x + dx, y + dy]);
       if (g.origHoles) m.holes = g.origHoles.map((h) => h.map(([x, y]) => [x + dx, y + dy]));
       if (g.origAcc) m.acc = g.origAcc.map(([x, y, ...acc]) => [x + dx, y + dy, ...acc]);
+      if (g.origArcs) m.arcs = g.origArcs.map(([x1, y1, x2, y2, bend]) => [x1 + dx, y1 + dy, x2 + dx, y2 + dy, bend]);
       this.aim = null;
     } else if (g.hole !== null && g.hole !== undefined && m.holes?.[g.hole]) {
       const ring = m.holes[g.hole];
@@ -1018,6 +1076,7 @@ export const Measuring = (Base) => class extends Base {
       if (!at) return;
       ring[g.index] = at.pdf;
       if (m.acc) this.#noteAcc(m, at.pdf, at.acc);
+      this.#followCurves(m, ring, [g.index - 1, g.index]);
       this.aim = { page: at.page, x: at.x, y: at.y, raw: at.raw, pdf: at.pdf, snapped: at.snapped, segs: at.segs, cands: at.cands, index: at.index, doubt: at.doubt };
     } else {  // one point: it snaps, kept straight from its neighbour with Shift or Straight only
       const other = m.kind === "area" ? m.pts[(g.index + m.pts.length - 1) % m.pts.length]
@@ -1028,6 +1087,7 @@ export const Measuring = (Base) => class extends Base {
       if (!at) return;
       m.pts[g.index] = at.pdf;
       if (m.acc) this.#noteAcc(m, at.pdf, at.acc);
+      this.#followCurves(m, m.pts, [g.index - 1, g.index]);
       this.aim = { page: at.page, x: at.x, y: at.y, raw: at.raw, pdf: at.pdf, snapped: at.snapped, segs: at.segs, cands: at.cands, index: at.index, doubt: at.doubt };
     }
     if (this.moveFrame) return;
@@ -1072,6 +1132,7 @@ export const Measuring = (Base) => class extends Base {
       const [a, b] = d.pts.map((p) => this.#accOf(d, p));
       m.acc = m.pts.map((p) => [...p, Math.max(a[0], b[0]), Math.min(a[1], b[1]) && Math.max(a[1], b[1])]);
     }
+    if (d.arcs?.length && !rect) m.arcs = d.arcs;
     const grid = tab.geometry?.get(d.page)?.step;
     if (grid) m.grid = grid;
     if (tab.measureGroup) m.group = tab.measureGroup;
@@ -1105,8 +1166,8 @@ export const Measuring = (Base) => class extends Base {
 
   /** A cut-out (``d``, just drawn) comes off the area it's drawn in. */
   #addCutout(d) {
-    const tab = this.activeTab, middle = measure.centre(d.pts);
-    const area = [...tab.measures].reverse().find((m) => m.page === d.page && m.kind === "area" && measure.inside(middle, m.pts));
+    const tab = this.activeTab, middle = measure.centre(bends.flatten(d.pts, bends.bendsOf(d.arcs, d.pts, true), true));
+    const area = [...tab.measures].reverse().find((m) => m.page === d.page && m.kind === "area" && measure.inside(middle, bends.flatten(m.pts, this.#bendsOf(m).line, true)));
     if (!area) {
       this._drawMeasures(d.page);
       this.toast("Draw the cut-out inside an area you've measured: it's taken off that area.", 5000);
@@ -1115,6 +1176,7 @@ export const Measuring = (Base) => class extends Base {
     this.#rememberMeasures();
     (area.holes ||= []).push(d.pts);
     if (area.acc) area.acc.push(...(d.acc || []));
+    if (d.arcs?.length) (area.arcs ||= []).push(...d.arcs);
     this.selected = { id: area.id, index: null };
     this._drawMeasures(d.page);
     this.#renderMeasPanel();
@@ -1213,6 +1275,11 @@ export const Measuring = (Base) => class extends Base {
       return true;
     }
     if (e.key === "Enter" && ["area", "path", "cutout"].includes(this.draft?.kind)) { this.#finishMeasure(); return true; }
+    if (e.key.toLowerCase() === "c" && ["area", "path", "cutout"].includes(this.measureMode)) {
+      this.curvesBtn.click();
+      this.toast(this.curvesOn ? "Along the drawing's curves" : "Straight from point to point", 1500);
+      return true;
+    }
     if (e.key === "Enter" && this.measureMode === "count") {
       if (this.countTarget) this.toast("Next clicks start a new count", 1500);
       this.countTarget = null;
@@ -1225,7 +1292,11 @@ export const Measuring = (Base) => class extends Base {
       return true;
     }
     if (e.key === "Backspace" || e.key === "Delete") {
-      if (this.draft && this.draft.pts.length > 1) { this.draft.pts.pop(); this._drawMeasures(this.draft.page); }
+      if (this.draft && this.draft.pts.length > 1) {
+        this.draft.pts.pop();
+        this.#followCurves(this.draft, this.draft.pts, [this.draft.pts.length - 1]);
+        this._drawMeasures(this.draft.page);
+      }
       else if (this.draft) { const n = this.draft.page; this.draft = null; this._drawMeasures(n); }
       else if (this.#selectedMeasure()) {
         const m = this.#selectedMeasure();
@@ -1234,6 +1305,7 @@ export const Measuring = (Base) => class extends Base {
           this.#rememberMeasures();
           if (m.holes[hi].length > 3) {
             m.holes[hi].splice(idx, 1);
+            this.#followCurves(m, m.holes[hi], [idx - 1]);
             this.selected = { id: m.id, index: Math.min(idx, m.holes[hi].length - 1), hole: hi };
           } else {
             m.holes.splice(hi, 1);
@@ -1250,6 +1322,7 @@ export const Measuring = (Base) => class extends Base {
         } else if (Number.isInteger(idx) && ((m.kind === "area" && m.pts.length > 3) || (m.kind === "path" && m.pts.length > 2))) {
           this.#rememberMeasures();
           m.pts.splice(idx, 1);
+          this.#followCurves(m, m.pts, [idx - 1]);
           this.selected = { id: m.id, index: Math.min(idx, m.pts.length - 1) };
           this._drawMeasures(m.page);
           this.#renderMeasPanel();
@@ -1285,9 +1358,15 @@ export const Measuring = (Base) => class extends Base {
       m.pts = m.pts.map(move);
       if (m.holes) m.holes = m.holes.map((h) => h.map(move));
       if (m.acc) m.acc = m.acc.map(move);
+      if (m.arcs) m.arcs = m.arcs.map(([x1, y1, x2, y2, bend]) => [...move([x1, y1]), ...move([x2, y2]), bend]);
     } else if (Number.isInteger(this.selected.hole) && m.holes?.[this.selected.hole]) {
-      m.holes[this.selected.hole][this.selected.index] = one(m.holes[this.selected.hole][this.selected.index]);
-    } else m.pts[this.selected.index] = one(m.pts[this.selected.index]);
+      const ring = m.holes[this.selected.hole];
+      ring[this.selected.index] = one(ring[this.selected.index]);
+      this.#followCurves(m, ring, [this.selected.index - 1, this.selected.index]);
+    } else {
+      m.pts[this.selected.index] = one(m.pts[this.selected.index]);
+      this.#followCurves(m, m.pts, [this.selected.index - 1, this.selected.index]);
+    }
     this._drawMeasures(m.page);
     this.#renderMeasPanel();
   }
@@ -1345,7 +1424,7 @@ export const Measuring = (Base) => class extends Base {
   }
 
   #valueOf(m, scale) {
-    const round = this.#round(scale), size = this.#sizes(m.page, scale);
+    const round = this.#round(scale), size = this.#sizes(m.page, scale), bent = this.#bendsOf(m);
     if (m.kind === "count") {
       const n = m.pts.length;
       return { text: `${n} ${n === 1 ? "item" : "items"}`, sub: "", real: null, count: n, units: scale?.units };
@@ -1365,15 +1444,15 @@ export const Measuring = (Base) => class extends Base {
       };
     }
     if (m.kind === "area") {
-      const a = size.area(m.pts, m.holes), around = size.around(m.pts), holes = m.holes?.length || 0;
+      const a = size.area(m.pts, m.holes, bent.line, bent.holes), around = size.around(m.pts, bent.line), holes = m.holes?.length || 0;
       return { text: measure.formatArea(a, scale, this.units, round),
         sub: "perimeter " + measure.formatLength(around, scale, this.units, round)
           + (holes ? ` · less ${holes} cut-out${holes === 1 ? "" : "s"}` : ""),
         real: scale ? a / 5184 * scale.ratio * scale.ratio : null, units: scale?.units,
         perimeter: scale ? measure.realInches(around, scale) : null };
     }
-    const len = size.path(m.pts);
-    return { text: measure.formatLength(len, scale, this.units, round), sub: m.kind === "path" ? `${m.pts.length - 1} segments` : "",
+    const len = size.path(m.pts, bent.line), along = bent.line?.filter(Boolean).length || 0;
+    return { text: measure.formatLength(len, scale, this.units, round), sub: m.kind === "path" ? `${m.pts.length - 1} segments` + (along ? `, ${along} along ${along === 1 ? "a curve" : "curves"}` : "") : "",
       real: scale ? measure.realInches(len, scale) : null, units: scale?.units };
   }
 
@@ -1469,25 +1548,29 @@ export const Measuring = (Base) => class extends Base {
       const cm = size().circle(pts);
       label(cx, cy - Math.min(r + 16, r * 0.45 + 16), ["R " + length(cm.radius), "Ø " + length(cm.diameter) + " · " + area(cm.area)], " area" + hot, id);
     };
-    const drawArea = (pts, { draft = false, hot = "", id = null, holes = [], cutout = false } = {}) => {
-      const screen = pts.map(xy);
+    const mirrored = vp.transform[0] * vp.transform[3] - vp.transform[1] * vp.transform[2] < 0;  // (the screen's y runs down)
+    const drawArea = (pts, { draft = false, hot = "", id = null, holes = [], cutout = false, bent = null } = {}) => {
+      const screen = pts.map(xy), line = bent?.line || null, cuts = bent?.holes || [];
       if (holes.length) {  // the area with its openings left out
-        const ring = (ps) => "M" + ps.map((p) => xy(p).join(" ")).join("L") + "Z";
-        into.append(make("path", { d: ring(pts) + holes.map(ring).join(""), "fill-rule": "evenodd", class: "rd-measure-area" + hot }));
+        into.append(make("path", { d: bends.svgPath(screen, line, true, mirrored) + holes.map((h, hi) => bends.svgPath(h.map(xy), cuts[hi], true, mirrored)).join(""),
+          "fill-rule": "evenodd", class: "rd-measure-area" + hot }));
         holes.forEach((h, hi) => {
           const hs = h.map(xy);
-          into.append(make("polygon", { points: hs.map((p) => p.join(",")).join(" "), class: "rd-measure-hole" }));
+          into.append(make("path", { d: bends.svgPath(hs, cuts[hi], true, mirrored), class: "rd-measure-hole" }));
           hs.forEach(([hx, hy], vi) => dot(hx, hy, isPicked(id, vi, hi)));
         });
+      } else if (line) {
+        into.append(make("path", { d: bends.svgPath(screen, line, !draft, mirrored),
+          class: "rd-measure-area" + (draft ? " draft" : "") + (cutout ? " cutout" : "") + hot }));
       } else {
         into.append(make(draft ? "polyline" : "polygon", { points: screen.map((p) => p.join(",")).join(" "),
           class: "rd-measure-area" + (draft ? " draft" : "") + (cutout ? " cutout" : "") + hot }));
       }
       screen.forEach(([x, y], i) => dot(x, y, isPicked(id, i)));
       if (pts.length < 3) return;
-      const [cx, cy] = xy(measure.labelPoint(pts, holes));
-      if (cutout) { label(cx, cy, ["cut-out " + area(size().area(pts))], " area"); return; }
-      label(cx, cy, [area(size().area(pts, holes)), "perimeter " + length(size().around(pts))], " area" + hot, id);
+      const [cx, cy] = xy(this.#labelAt(pts, holes, bent));
+      if (cutout) { label(cx, cy, ["cut-out " + area(size().area(pts, [], line))], " area"); return; }
+      label(cx, cy, [area(size().area(pts, holes, line, cuts)), "perimeter " + length(size().around(pts, line))], " area" + hot, id);
     };
     // Counted things: a numbered mark on each, the count by the first.
     const drawCount = (pts, { hot = "", id = null } = {}) => {
@@ -1524,31 +1607,34 @@ export const Measuring = (Base) => class extends Base {
       label(vx + 50 * Math.cos(mid), vy + 50 * Math.sin(mid), [`${measure.angle(pts[0], pts[1], pts[2]).toFixed(1)}°`], hot, id);
     };
     // A run of lines: each segment's length beside it, the total at its end.
-    const drawPath = (pts, { draft = false, hot = "", id = null } = {}) => {
-      const screen = pts.map(xy);
-      into.append(make("polyline", { points: screen.map((p) => p.join(",")).join(" "), class: "rd-measure-line rd-measure-path" + (draft ? " draft" : "") + hot }));
+    const drawPath = (pts, { draft = false, hot = "", id = null, bent = null } = {}) => {
+      const screen = pts.map(xy), line = bent?.line || null;
+      const look = { class: "rd-measure-line rd-measure-path" + (draft ? " draft" : "") + hot };
+      into.append(line ? make("path", { d: bends.svgPath(screen, line, false, mirrored), ...look }) : make("polyline", { points: screen.map((p) => p.join(",")).join(" "), ...look }));
       screen.forEach(([x, y], i) => dot(x, y, isPicked(id, i)));
       if (pts.length < 2) return;
       if (pts.length > 2) {
         for (let i = 1; i < pts.length; i++) {
-          const [ax, ay] = screen[i - 1], [bx, by] = screen[i];
-          if (Math.hypot(bx - ax, by - ay) < 60) continue;  // too short for its own label
+          const [ax, ay] = screen[i - 1], [bx, by] = screen[i], bend = line?.[i - 1] || 0;
+          if (bends.lengthOf(screen[i - 1], screen[i], bend) < 60) continue;  // too short for its own label
           let nx = -(by - ay), ny = bx - ax;
           const len = Math.hypot(nx, ny);
           nx /= len; ny /= len;
-          if (ny > 0) { nx = -nx; ny = -ny; }
-          label((ax + bx) / 2 + nx * 13, (ay + by) / 2 + ny * 13, [length(size().path([pts[i - 1], pts[i]]))], " seg" + hot);
+          const [mx, my] = xy(bends.middle(pts[i - 1], pts[i], bend));
+          if (bend ? (mx - (ax + bx) / 2) * nx + (my - (ay + by) / 2) * ny < 0 : ny > 0) { nx = -nx; ny = -ny; }  // (a curve's: outside it)
+          label(mx + nx * 13, my + ny * 13, [length(size().path([pts[i - 1], pts[i]], bend ? [bend] : null))], " seg" + hot);
         }
       }
       const [ex, ey] = screen.at(-1), [px, py] = screen.at(-2);
       const ux = ex - px, uy = ey - py, ul = Math.hypot(ux, uy) || 1;
-      const lines = [(pts.length > 2 ? "total " : "") + length(size().path(pts))];
-      if (draft) { const sl = slopeLine(pts.at(-2), pts.at(-1)); if (sl) lines.push(sl); }
+      const lines = [(pts.length > 2 ? "total " : "") + length(size().path(pts, line))];
+      if (draft && line?.at(-1)) lines.push("R " + length(size().length(bends.circleOf(pts.at(-2), pts.at(-1), line.at(-1)).r)));
+      else if (draft) { const sl = slopeLine(pts.at(-2), pts.at(-1)); if (sl) lines.push(sl); }
       label(ex + (ux / ul) * 34, ey + (uy / ul) * 18 - 4, lines, (draft ? " area" : "") + " total" + hot, id);
     };
     for (const m of items) {
       scale = this.#scaleAt(n, m.pts?.[0]);
-      const opts = { hot: m.id === this.hot || m === this.dragging?.m || (sel && sel.id === m.id) ? " hot" : "", id: m.id };
+      const opts = { bent: this.#bendsOf(m), hot: m.id === this.hot || m === this.dragging?.m || (sel && sel.id === m.id) ? " hot" : "", id: m.id };
       const color = this.#groupColor(m.group);
       into = make("g", color ? { style: `--mc:${color}` } : {});
       layer.append(into);
@@ -1566,14 +1652,20 @@ export const Measuring = (Base) => class extends Base {
     off = "";
     if (d) {
       const pts = d.hover ? [...d.pts, d.hover] : d.pts;
+      let bent = null;
+      if (["area", "path", "cutout"].includes(d.kind)) {  // (as it would be with a click here)
+        const sofar = { page: n, kind: d.kind, pts, arcs: d.arcs };
+        if (d.hover) this.#followCurves(sofar, pts, [pts.length - 2, pts.length - 1]);
+        bent = { line: bends.bendsOf(sofar.arcs, pts, d.kind !== "path"), holes: [] };
+      }
       scale = this.#scaleAt(n, pts[0]);
       const color = this.#groupColor(this.activeTab?.measureGroup);
       if (color) { into = make("g", { style: `--mc:${color}` }); layer.append(into); }
-      if (d.kind === "area") drawArea(pts, { draft: true });
+      if (d.kind === "area") drawArea(pts, { draft: true, bent });
       else if (d.kind === "circle") drawCircle(pts, { draft: true });
-      else if (d.kind === "cutout") drawArea(pts, { draft: true, cutout: true });
+      else if (d.kind === "cutout") drawArea(pts, { draft: true, cutout: true, bent });
       else if (d.kind === "rect") { if (pts.length > 1) drawArea(measure.rectangle(pts[0], pts[1]), { draft: true }); else { const [x, y] = xy(pts[0]); dot(x, y); } }
-      else if (d.kind === "path") drawPath(pts, { draft: true });
+      else if (d.kind === "path") drawPath(pts, { draft: true, bent });
       else if (d.kind === "angle") drawAngle(pts, { draft: true });
       else if (pts.length > 1) drawLine(pts[0], pts[1], { draft: true, calibrate: d.kind === "calibrate" });
       else { const [x, y] = xy(pts[0]); dot(x, y); }
@@ -1756,7 +1848,7 @@ export const Measuring = (Base) => class extends Base {
         "Click two points with Distance, along a run of walls with Path, the corners of a room with Area (or two corners with Rectangle), "
         + "a centre and rim with Circle, openings inside an area with Cut-out, each fixture with Count, or three points with Angle. Drag a measurement to move it, or a point of it "
         + "to change it; Shift+click or double-click an edge to insert a vertex; arrow keys nudge. Ctrl+Z undoes."),
-        el("p", { class: "rd-mempty" }, "Points land exactly on the drawing's lines. Where two are too close together to tell which one you meant, the length says how far off it may be (±): press Tab for the next point, or zoom in."),
+        el("p", { class: "rd-mempty" }, "Points land exactly on the drawing's lines. Where two are too close together to tell which one you meant, the length says how far off it may be (±): press Tab for the next point, or zoom in. Paths and areas go round the drawing's own curves (C: straight across)."),
         // (Dimensions and measurements already in the document can still be totalled up.)
         el("p", { class: "rd-mempty" }, "A quantity schedule of the dimensions and measurements already in the document:"),
         el("div", { class: "rd-mfoot" }, ...[["CSV", "csv"], ["Excel", "xlsx"]].map(([label, format]) => {
@@ -1967,6 +2059,7 @@ export const Measuring = (Base) => class extends Base {
     const kept = Array.isArray(data?.measures) ? data.measures.filter(ok) : [];
     for (const m of kept) {  // what goes with it may be from another version: only what is as it should be
       m.acc = Array.isArray(m.acc) ? m.acc.filter((a) => Array.isArray(a) && a.length === 4 && a.every(Number.isFinite)) : undefined;
+      m.arcs = Array.isArray(m.arcs) ? m.arcs.filter((a) => Array.isArray(a) && a.length === 5 && a.every(Number.isFinite)) : undefined;
       if (!(m.grid > 0 && m.grid < 5)) delete m.grid;
     }
     if (tab.measures?.length || (!kept.length && !data?.groups?.length)) return;
@@ -2013,8 +2106,11 @@ export const Measuring = (Base) => class extends Base {
       [["cancel", "Cancel"], ["ok", "Put them in the PDF", true]]);
     if (answer !== "ok") return;
     const changes = items.map((m) => {
-      const v = this.#measureValue(m), scale = this.#scaleAt(m.page, m.pts?.[0]);
-      return { op: "add", page: m.page, kind: "measure", shape: m.kind, points: m.pts, holes: m.holes || [],
+      const v = this.#measureValue(m), scale = this.#scaleAt(m.page, m.pts?.[0]), bent = this.#bendsOf(m);
+      // (An annotation has straight lines only: a curve goes in as one for each degree.)
+      const flat = (ring, line) => (line ? bends.flatten(ring, line, m.kind === "area", Math.PI / 180).map(([x, y]) => [x, y]) : ring);
+      return { op: "add", page: m.page, kind: "measure", shape: m.kind, points: flat(m.pts, bent.line), holes: (m.holes || []).map((h, i) => flat(h, bent.holes[i])),
+        ...(m.kind === "area" ? { at: this.#labelAt(m.pts, m.holes, bent) } : {}),
         label: m.label || "", group: m.group || "", value: v.text + (v.off ? " " + v.off : ""), sub: (m.kind === "area" || m.kind === "circle") ? v.sub : "",
         color: this.#groupColor(m.group) || "#1f4fd8",
         scale: scale ? { ratio: scale.ratio, units: scale.units, label: scale.label } : null };

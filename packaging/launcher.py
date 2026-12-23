@@ -177,7 +177,7 @@ def self_test(result_file, *, require_frozen_extras=True):
                 for asset in (
                     "static/reader.js", "static/pdfjs.js", "static/pages.js", "static/regions.js",
                     "static/bookmarks.js", "static/recipes.js", "static/files.js", "static/measure.js", "static/snap.js",
-                    "static/linework.js", "static/dimensions.js",
+                    "static/linework.js", "static/dimensions.js", "static/bends.js",
                     "static/overlay.js", "static/tabstate.js", "static/readerkit.js", "static/measuring.js",
                     "static/textedit-ui.js", "static/annotate.js", "static/sign.js", "static/find.js",
                     "static/tabs.js", "static/layers.js", "static/markedit.js",

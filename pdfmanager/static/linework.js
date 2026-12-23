@@ -333,8 +333,8 @@ const isWhite = (hex) => typeof hex === "string" && /^#f[a-f]f[a-f]f[a-f]$/i.tes
  *  ``flags[i]``: see NO_START ... above. ``curves`` and ``shapeOf[i]``: the
  *  circle ({ cx, cy, r, ... }) or cubic curve ([x0, y0, ... y3]) segment i is
  *  a piece of (-1: a straight line). ``circles``: those circles, each with
- *  ``full``, ``err`` (how far off its centre may be) and ``sag`` (how far its
- *  pieces run inside it). ``centers``: [{ x, y, err, layer }], which a curve
+ *  ``full``, ``err`` (how far off its centre may be), ``off`` (how far off it
+ *  the drawing's own points are) and ``sag`` (how far its pieces run inside it). ``centers``: [{ x, y, err, layer }], which a curve
  *  names as ``center``. ``step``: the grid the file's points are on (0: too
  *  fine to matter).
  *
@@ -627,7 +627,7 @@ class Reader {
     const err = closed ? off / 2 : off / bend;  // how far a point off by ``off`` puts the centre off
     if (r < (closed ? 0.4 : 2) || r * bend < 8 * Math.max(off, sides ? 0.01 : 0) || err > Math.max(0.5, r / 100) || (sides && !closed && sweep < 0.7)) return false;
     const center = out.centers.push({ x: cx, y: cy, err, layer: run.layer }) - 1;
-    const circle = { cx, cy, r, full: closed, err, sag, layer: run.layer, center };
+    const circle = { cx, cy, r, full: closed, err, off: Math.max(off, fit.off || 0), sag, layer: run.layer, center };
     out.circles.push(circle);
     const id = out.curves.push(circle) - 1;
     for (let k = i; k < end; k++) {

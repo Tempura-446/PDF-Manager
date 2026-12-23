@@ -28,6 +28,13 @@ Measuring on drawings that lands on the right point, or says it isn't sure:
 - **Sheets printed smaller are put right**: when the title block says 1/4" = 1'-0" but the dimensions come out at 97% of that, lengths are worked out from the dimensions, and ZPDF says so. A scale you set yourself is never changed; you're told when the dimensions say otherwise and can take their scale with one click.
 - **Sheets with several scales**: a plan at 1:100 with details at 1:20 is measured with the right one in each part, from the title under it or its own dimensions, and the list shows which was used.
 - **A sheet without a scale gets it from its dimensions**, and more ways to write a scale are read: 1:1, 2:1, 1:2.5, 1" = 20'-0", 1/4":1'-0", Maßstab 1:50, Échelle 1:100.
+- **Path, Area and Cut-out go round curves (`bends.js`)**: two points on the same circle or arc of the drawing are joined along it, so a curved wall or a round column needs only its ends, and its length and area are exact. **Curves** in the scale bar (or the C key) turns it off for a straight line across.
+
+DXF drawings that keep their curves:
+
+- **Circles, arcs, ellipses and splines stay what they are, both ways (`dxf.py`, `curves.py`, `cadread.py`)**: DXF to PDF drew them as many-sided shapes (a circle's area came out 0.28% short, an ellipse's 1.12%), and PDF to DXF gave them back as loose lines. Now they are within 0.002%, and a slot or a rounded room comes back as one polyline with its arcs.
+- **PDF to DXF also keeps dashed lines**, brings turned pages out upright, keeps the unit the PDF names, and puts text that the page doesn't show on a layer that is off.
+- **DXF to PDF draws more of the drawing**: blocks inside blocks, mirrored blocks, hatch patterns (they were solid colour), holes in hatches, dashed lines, and text at its right size and place. A drawing in feet and inches that doesn't name its unit is taken as inches.
 
 ## 3.4.3
 

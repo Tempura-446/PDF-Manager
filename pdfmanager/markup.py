@@ -845,7 +845,7 @@ def _measure(writer, page_ref, change, author):
         content = f"{_rgb(color)} {f(width)} w 1 J 1 j {path([a, vertex, b])} S 0.8 w {path(arc)} S {text}"
         return [build("/PolyLine", content, [bounds(pts), box], {NameObject("/Vertices"): vertices([a, vertex, b])})]
     if shape == "area":
-        cx, cy = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+        cx, cy = _point(change["at"]) if change.get("at") else (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
         text, box = _label(cx, cy, lines + ([extra] if extra else []), color)
         rings = " ".join(path(ring, close=True) for ring in [pts] + holes)
         dashed = " ".join(path(h, close=True) for h in holes)
