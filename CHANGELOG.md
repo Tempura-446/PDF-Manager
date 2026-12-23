@@ -4,6 +4,17 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## Unreleased
+
+PDF to Word that keeps the page, and tools that check they did no damage:
+
+- **PDF to Word keeps the page as it looks (`wordpage.py`, `docxwrite.py`, `drawn.py`, `grids.py`)**: page size, margins, columns, tables with their borders and shading, lines to write on, boxes, logos, watermarks, headers and footers stay where they are, as text and tables you can edit. On 60 ordinary documents the Word file has as many pages as the PDF for 59 (was 13); on 114 forms, for 113 (was 31). It is also quicker: 100 pages take 16 s (was 24 s). The pages were compared as LibreOffice shows them.
+- **Choose text that flows to rework the text itself**: the converter of earlier versions is still there under that name (`--engine basic`). Scans with recognised text use it by themselves, and ZPDF says so. Where Microsoft Word is installed, ZPDF still uses it first.
+- **Compress could turn some pictures black (`imaging.py`)**: logos and drawings with a colour table that is a little too long or too short. **If you compressed a file in an earlier version, look its pictures over.**
+- **Tools that shouldn't change how pages look now check it (`looks.py`)**: Compress, Repair, Flatten, PDF/A, Remove hidden data, Make safe and Tag compare every page with the original. Compress puts the original pictures of a changed page back; otherwise ZPDF names the pages and saves nothing. It adds about 14 ms a page.
+- **Arabic and Hebrew come out in the right order (`layout.py`)** in Word, HTML, Markdown and EPUB; their letters were in reverse order before. Side-by-side columns in these languages are still read left one first.
+- **Bold, italic and spaces are recognised better** in the same exports: text a PDF draws twice, outlines or tilts to make it look bold or italic, fonts whose name says nothing, and words that ran together.
+
 ## 3.4.3
 
 An important fix for redacting by search, and fixes for forms, OCR packs and Android:
