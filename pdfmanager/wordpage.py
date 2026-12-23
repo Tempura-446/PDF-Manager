@@ -18,8 +18,9 @@ import math
 import re
 import statistics
 from pathlib import Path
+from typing import NamedTuple
 
-from pdfmanager import docxwrite, drawn, fonts, grids, layout, progress, webpage
+from pdfmanager import docxwrite, drawn, fonts, grids, layout, webpage, workers
 from pdfmanager.docxwrite import Cell, Label, Look, Para, Picture, Run, Shape, Sheet, Table
 
 TW = 20               # twips in a point
@@ -1304,71 +1305,183 @@ def read(doc, page, type_, writer, running, numbers, margins):
 
 # -- the file ------------------------------------------------------------------------------------------
 
+class Pages:
+    """Pages read and then set for Word, a few at a time (see workers.over)."""
+
+    def __init__(self, path, password, indices, kinds):
+        self.doc = layout.Document(path, password, indices, checked=True).__enter__()
+        self.pages, self.type, self.whole = workers.Shelf(len(indices)), _Type(kinds), None
+
+    def close(self):
+        self.doc.__exit__()
+
+    def read(self, indices):
+        self.doc.near(indices)
+        return [self._read(index) for index in indices]
+
+    def _read(self, index):
+        page = self.doc.page(index)
+        _signs(page.chars)
+        _shown(page)
+        self.pages.put(index, page)
+        return _facts(page, self.type)
+
+    def settle(self, whole):
+        self.whole, self.type.scales = whole, whole.scales
+
+    def write(self, indices):
+        return [self._write(self.pages.take(index)) for index in indices]
+
+    def _write(self, page):
+        """(the docxwrite.Sheet of a page, where its text starts)"""
+        whole = self.whole
+        heads, kept = ({id(page.lines[k]) for k in which.get(page.number, ())} for which in (whole.heads, whole.kept))
+        writer = webpage._Writer(whole.body, whole.bold, whole.numbers, page, kept)
+        return read(self.doc, page, self.type, writer, heads, whole.numbers, (*whole.margins[_size(page)], 0))
+
+
+class _Facts(NamedTuple):
+    """What the whole document needs to know of a page."""
+
+    number: int
+    size: tuple    # of the page, in whole points
+    width: float
+    type: dict     # how wide its letters are, see _Type.learn
+    looks: dict    # {(font in Word, half points): letters}
+    sizes: dict    # {points: letters}, by the main size of lines
+    hidden: int    # letters that don't show, that do, that are bold
+    shown: int
+    bold: int
+    edges: list    # see webpage.edge_lines
+    outer: list    # level lines in the outer 16%: [(place in page.lines, key, height / 4, x0, x1, top)]
+    inner: tuple   # (left, right, top) of its other level lines, or None
+
+
+class _Whole(NamedTuple):
+    """What only the whole document tells."""
+
+    scales: dict   # see _Type.scale
+    body: int      # the size of most text, its look, whether it is bold
+    plain: Look
+    bold: bool
+    heads: dict    # {page number: places in page.lines of its header and footer}
+    kept: dict     # ... of running lines that stay in the text, see webpage.running_lines
+    margins: dict  # {size of page: (left, top, right)}
+    numbers: dict  # {page number: its number in the result}
+
+
 def _size(page):
     return round(page.width), round(page.height)
 
 
-def _margins(pages, running):
-    """(left, top, right) for ``pages`` (of one size), in points: where most
-    of the text starts and ends."""
+def _facts(page, type_):
+    type_.totals = {}
+    type_.learn(page.chars)
+    looks, sizes, outer, inner = {}, {}, [], []
+    for c in page.chars:
+        key = (type_.name(c)[0], round(c.size * 2))
+        looks[key] = looks.get(key, 0) + 1
+    edge = 0.16 * page.height
+    for k, line in enumerate(page.lines):
+        sizes[round(line.main_size)] = sizes.get(round(line.main_size), 0) + len(line.chars)
+        if line.angle:
+            continue
+        if edge < line.base < page.height - edge:
+            inner.append((line.x0, line.x1, line.base - line.size))
+        else:
+            outer.append((k, webpage._running_key(line), round(line.base / 4), line.x0, line.x1, line.base - line.size))
+    hidden = sum(1 for c in page.chars if c.hidden)
+    return _Facts(page.number, _size(page), page.width, type_.totals, looks, sizes, hidden, len(page.chars) - hidden,
+                  sum(c.bold for c in page.chars), webpage.edge_lines(page), outer,
+                  (min(i[0] for i in inner), max(i[1] for i in inner), min(i[2] for i in inner)) if inner else None)
+
+
+def _add(counts):
+    """{key: number} of all of ``counts``, keys in the order they come up."""
+    out = {}
+    for some in counts:
+        for key, n in some.items():
+            out[key] = out.get(key, 0) + n
+    return out
+
+
+def _whole(facts, kinds):
+    if sum(f.hidden for f in facts) > sum(f.shown for f in facts):
+        raise Scanned
+    type_ = _Type(kinds)
+    for f in facts:
+        for key, some in f.type.items():
+            total = type_.totals.setdefault(key, [0.0, 0.0, 0])
+            for n, value in enumerate(some):
+                total[n] += value
+    type_.learned()
+    looks, sizes = _add(f.looks for f in facts), _add(f.sizes for f in facts)
+    body = max(sizes, key=sizes.get) if sizes else 12
+    running, kept = webpage.running_lines({f.number: f.edges for f in facts}, body)
+    heads = _heads(facts, running, kept)
+    return _Whole(type_.scales, body, Look(*max(looks, key=looks.get)) if looks else Look(),
+                  sum(f.bold for f in facts) > 0.6 * sum(f.hidden + f.shown for f in facts), heads, kept,
+                  {size: _margins([f for f in facts if f.size == size], heads) for size in {f.size for f in facts}},
+                  {f.number: n + 1 for n, f in enumerate(facts)})
+
+
+def _margins(facts, heads):
+    """(left, top, right) for pages of one size, in points: where most of
+    their text starts and ends."""
     lefts, rights, tops = [], [], []
-    for page in pages:
-        lines = [ln for ln in page.lines if ln.angle == 0 and id(ln) not in running]
+    for f in facts:
+        lines = [line[3:] for line in f.outer if line[0] not in heads.get(f.number, ())]
+        lines += [(f.inner[0], f.inner[1], f.inner[2])] if f.inner else []
         if lines:
-            lefts.append(min(ln.x0 for ln in lines))
-            rights.append(page.width - max(ln.x1 for ln in lines))
-            tops.append(min(ln.base - ln.size for ln in lines))
+            lefts.append(min(x0 for x0, _, _ in lines))
+            rights.append(f.width - max(x1 for _, x1, _ in lines))
+            tops.append(min(top for _, _, top in lines))
     if not lefts:
         return 36.0, 36.0, 36.0
-    side = lambda values: max(0.0, min(statistics.median(values), 144.0, pages[0].width / 4))  # noqa: E731
+    side = lambda values: max(0.0, min(statistics.median(values), 144.0, facts[0].width / 4))  # noqa: E731
     return side(lefts), max(0.0, min(min(tops) - 4, 144.0)), side(rights)
+
+
+def _heads(facts, running, kept):
+    """{page number: places of the lines of its header and footer}: the
+    running lines, and what else is at the same place in the outer 16% of
+    most of three or more pages."""
+    counts = {}
+    for f in facts:
+        for _, key, at, *_ in f.outer:
+            for near in (at - 1, at, at + 1):
+                counts.setdefault((key, near), set()).add(f.number)
+    found = {}
+    for f in facts:
+        some = {*running.get(f.number, ()), *kept.get(f.number, ())}
+        if len(facts) >= 3:
+            some.update(k for k, key, at, *_ in f.outer if len(counts[key, at]) >= 0.6 * len(facts))
+        if some:
+            found[f.number] = some
+    return found
 
 
 def convert(path, output, password=None, pages=None):
     """Convert ``path`` to a Word document that keeps its pages. Raises
     Scanned when most of the file is a scan with recognised text."""
-    with layout.Document(path, password, pages) as doc:
-        read_, sizes, looks, type_ = [], {}, {}, _Type(_kinds(path, password, doc.indices))
-        hidden = shown = 0
-        for n, index in enumerate(doc.indices):
-            progress.report(n, 2 * len(doc.indices), "page")
-            page = doc.page(index)
-            read_.append(page)
-            _signs(page.chars)
-            _shown(page)
-            type_.learn(page.chars)
-            for c in page.chars:
-                key = (type_.name(c)[0], round(c.size * 2))
-                looks[key] = looks.get(key, 0) + 1
-                hidden, shown = hidden + c.hidden, shown + (not c.hidden)
-            for line in page.lines:
-                sizes[round(line.main_size)] = sizes.get(round(line.main_size), 0) + len(line.chars)
-        if hidden > shown:
-            raise Scanned
-        type_.learned()
-        body = max(sizes, key=sizes.get) if sizes else 12
-        running, kept = webpage._running([(p, None) for p in read_], body)
-        plain = Look(*max(looks, key=looks.get)) if looks else Look()
-        bold = _mostly_bold(read_)
-        heads = _heads(read_, running | kept)
-        margins = {}
-        for page in read_:
-            margins.setdefault(_size(page), []).append(page)
-        margins = {size: _margins(group, heads) for size, group in margins.items()}
-        numbers = {page.number: n + 1 for n, page in enumerate(read_)}
-        sheets, tops, title = [], [], doc.title
-        for n, page in enumerate(read_):
-            progress.report(len(read_) + n, 2 * len(read_), "page")
-            writer = webpage._Writer(body, bold, numbers, page, kept)
-            sheet, start = read(doc, page, type_, writer, heads, numbers, (*margins[_size(page)], 0))
-            sheets.append(sheet)
-            tops.append(start)
-        lang, highest = doc.lang, {}
-    for page, start in zip(read_, tops):
-        highest[_size(page)] = min(start, highest.get(_size(page), start))
-    for page, sheet, start in zip(read_, sheets, tops):
+    indices, title, lang = layout.about(path, password, pages)
+    kinds = _kinds(path, password, indices)
+
+    def job(crew):
+        runs = workers.runs(indices, crew.size)
+        facts = [f for some in crew.map("read", runs, part=(0, 0.6)) for f in some]
+        whole = _whole(facts, kinds)
+        crew.tell("settle", whole)
+        return facts, whole, [w for some in crew.map("write", runs, same=True, part=(0.6, 1)) for w in some]
+
+    facts, whole, written = workers.over(workers.how_many(len(indices), 0.15), "pdfmanager.wordpage:Pages",
+                                         (str(path), password, indices, kinds), job)
+    highest = {}
+    for f, (_, start) in zip(facts, written):
+        highest[f.size] = min(start, highest.get(f.size, start))
+    for f, (sheet, start) in zip(facts, written):
         # Pages of a size share a margin: the rest is an empty line.
-        (left, _, right), top = margins[_size(page)], highest[_size(page)]
+        (left, _, right), top = whole.margins[f.size], highest[f.size]
         sheet.margins = (_tw(left), _tw(top), _tw(right), 0)
         room = _tw(start) - _tw(top)
         if room and sheet.body:
@@ -1377,30 +1490,14 @@ def convert(path, output, password=None, pages=None):
                 room = max(0, room - TW)
             sheet.body[1].before += room
         docxwrite.fit(sheet)
-    return docxwrite.write(sheets, output, plain, title or Path(path).stem, lang)
-
-
-def _heads(pages, running):
-    """ids of the lines of page headers and footers: ``running``, and what
-    else is at the same place in the outer 16% of most of three or more pages."""
-    found, counts = [], {}
-    for page in pages:
-        edge = 0.16 * page.height
-        here = [(ln, (webpage._running_key(ln), round(ln.base / 4))) for ln in page.lines
-                if ln.angle == 0 and not edge < ln.base < page.height - edge]
-        found.append(here)
-        for _, (key, at) in here:
-            for near in (at - 1, at, at + 1):
-                counts.setdefault((key, near), set()).add(page.number)
-    return set(running) | {id(ln) for here in found for ln, key in here
-                           if len(pages) >= 3 and len(counts[key]) >= 0.6 * len(pages)}
+    return docxwrite.write([sheet for sheet, _ in written], output, whole.plain, title or Path(path).stem, lang)
 
 
 def _shown(page):
     """Take text that doesn't show (invisible, covered, white on white) out of
     a page whose text does; whole lines of it are kept for Word's hidden text."""
     page.covered = []
-    gone = {id(c) for c in page.chars if c.hidden or id(c) in page.unseen}
+    gone = {id(c) for c in page.chars if c.hidden or c.unseen}
     if not gone or len(gone) > 0.5 * len(page.chars):
         return
     for line in page.lines:  # a word is covered as a whole: thin letters drawn twice can seem to be
@@ -1427,11 +1524,3 @@ def _words(chars):
         else:
             words.append([c])
     return words
-
-
-def _mostly_bold(pages):
-    bold = total = 0
-    for page in pages:
-        bold += sum(c.bold for c in page.chars)
-        total += len(page.chars)
-    return bold > 0.6 * total

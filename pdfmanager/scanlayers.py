@@ -65,6 +65,44 @@ def _neighbours(flags):
     return total
 
 
+def _block_sums(values, size):
+    """Sums (whole numbers) over blocks of ``size`` pixels of a 2-D bool or
+    uint8 array whose sides are multiples of it: down the columns first,
+    several times faster than both ways at once."""
+    h, w = values.shape
+    down = values.reshape(h // size, size, w).sum(1, dtype=np.uint16 if size <= 256 else np.uint32)
+    return down.reshape(h // size, w // size, size).sum(2, dtype=np.uint32)
+
+
+def _filled(values, have):
+    """``values`` (rows x columns x bands, 0 where not ``have``) with each
+    missing cell the mean of those around it, from the known ones outward:
+    a ring of cells at a time."""
+    rows, cols, bands = values.shape
+    wide = cols + 2  # with an empty cell all around
+    cells = np.zeros(((rows + 2) * wide, bands), np.float32)
+    known, inside = np.zeros((rows + 2, wide), bool), np.zeros((rows + 2, wide), bool)
+    cells.reshape(rows + 2, wide, bands)[1:-1, 1:-1] = values
+    known[1:-1, 1:-1], inside[1:-1, 1:-1] = have, True
+    near = np.zeros_like(known)
+    near[1:-1, 1:-1] = _grown(known)[1:-1, 1:-1] & ~have
+    known, inside = known.ravel(), inside.ravel()
+    around = [dy * wide + dx for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
+    ring = np.flatnonzero(near)
+    while ring.size:
+        total, count = np.zeros((ring.size, bands), np.float32), np.zeros(ring.size, np.float32)
+        for step in around:
+            total += cells[ring + step]
+            count += known[ring + step]
+        cells[ring] = total / count[:, None]
+        known[ring] = True
+        near = np.zeros(known.size, bool)
+        for step in around:
+            near[ring + step] = True
+        ring = np.flatnonzero(near & inside & ~known)
+    return cells.reshape(rows + 2, wide, bands)[1:-1, 1:-1]
+
+
 def _block_mean(pixels, keep, size):
     """The picture (uint8, rows x columns x bands) reduced ``size`` times,
     each block the mean of its pixels where ``keep`` is set; blocks with
@@ -75,28 +113,18 @@ def _block_mean(pixels, keep, size):
     bands = pixels.shape[2]
     edge = ((0, rows * size - h), (0, cols * size - w))
     kept = np.pad(keep, edge)
-    count = kept.reshape(rows, size, cols, size).sum((1, 3), dtype=np.uint32)
+    count = _block_sums(kept, size)
     have = count > 0
     out = np.zeros((rows, cols, bands), np.float32)
     for band in range(bands):
         values = np.where(kept, np.pad(pixels[..., band], edge), 0)
-        total = values.reshape(rows, size, cols, size).sum((1, 3), dtype=np.uint32)
+        total = _block_sums(values, size)
         out[..., band] = np.where(have, total / np.maximum(count, 1), 0)
     if not have.any():
         out[:] = pixels.reshape(-1, bands).mean(0)
         have = np.ones_like(have)
-    while not have.all():
-        padded = np.pad(out * have[..., None], ((1, 1), (1, 1), (0, 0)))
-        known = np.pad(have, 1).astype(np.float32)
-        total = np.zeros_like(out)
-        near = np.zeros(have.shape, np.float32)
-        for dy in range(3):
-            for dx in range(3):
-                total += padded[dy:dy + rows, dx:dx + cols]
-                near += known[dy:dy + rows, dx:dx + cols]
-        new = ~have & (near > 0)
-        out[new] = total[new] / near[new][..., None]
-        have |= new
+    if not have.all():
+        out = _filled(out, have)
     out = out.clip(0, 255).astype(np.uint8)
     return Image.fromarray(out[..., 0], "L") if bands == 1 else Image.fromarray(out, "RGB")
 
@@ -107,8 +135,8 @@ def _cell_means(values, size):
     h, w = values.shape
     rows, cols = -(-h // size), -(-w // size)
     edge = ((0, rows * size - h), (0, cols * size - w))
-    total = np.pad(values, edge).reshape(rows, size, cols, size).sum((1, 3), dtype=np.uint32)
-    count = np.pad(np.ones((h, w), bool), edge).reshape(rows, size, cols, size).sum((1, 3), dtype=np.uint32)
+    total = _block_sums(np.pad(values, edge), size)
+    count = _block_sums(np.pad(np.ones((h, w), bool), edge), size)
     return total / np.maximum(count, 1)
 
 

@@ -44,7 +44,7 @@ import tempfile
 from decimal import Decimal
 from pathlib import Path
 
-from pdfmanager import core, progress
+from pdfmanager import core, layout, progress, workers
 from pdfmanager.pageranges import parse_page_ranges
 
 LAYOUTS = ("sheet-per-table", "one-sheet")
@@ -480,9 +480,46 @@ def _words(page):
     return words
 
 
+class Read:
+    """A page layout.py has read (with its ``edges``), as _page_tables looks
+    at one: no need to read it again with pdfplumber. Its coordinates are
+    the page's as shown."""
+
+    def __init__(self, page):
+        self.width, self.height = page.width, page.height
+        self.bbox = (0, 0, page.width, page.height)
+        self.edges = [{"object_type": "line", "x0": x0, "top": top, "x1": x1, "bottom": bottom,
+                       "width": x1 - x0, "height": bottom - top,
+                       "orientation": "h" if bottom - top <= 0.001 else "v"} for x0, top, x1, bottom in page.edges]
+        self.chars = chars = []
+        fonts, last = {}, None
+        for c in page.chars:
+            font = fonts.get(c.font)
+            if font is None:
+                font = fonts[c.font] = c.font.decode("latin-1") if isinstance(c.font, bytes) else str(c.font)
+            top, bottom = c.base + c.low - c.tall, c.base + c.low
+            if c.angle:
+                x0, top, x1, bottom = layout.box_on_page(c.angle, c.x0, top, c.x0 + c.advance, bottom)
+            else:
+                x0, x1 = c.x0, c.x0 + c.advance
+            # (pdfium guesses spaces in letters set apart or drawn at a tiny size and enlarged)
+            if last is not None and c.space and (c.space is True or c.angle or last["angle"]
+                                                 or x0 - last["x1"] > 0.05 * c.size):
+                chars.append({**last, "text": " ", "x0": last["x1"]})
+            last = {"text": c.text, "x0": x0, "top": top, "x1": x1, "bottom": bottom, "doctop": top,
+                    "size": round(c.tall, 3), "fontname": font, "upright": c.angle not in (90, 270),
+                    "angle": c.angle}
+            chars.append(last)
+
+    def find_tables(self, settings):
+        from pdfplumber.table import TableFinder
+
+        return TableFinder(self, settings).tables
+
+
 def _page_tables(page):
-    """Tables on a pdfplumber page, top to bottom (bbox in pdfplumber's
-    coordinates)."""
+    """Tables on a pdfplumber page (or a Read one), top to bottom (bbox in
+    its coordinates)."""
     found = []
     settings = dict(RULED, explicit_vertical_lines=_closing_edges(page))
     for table in page.find_tables(settings):
@@ -513,28 +550,44 @@ def _continues(prev, table, prev_size, size):
     return all(abs(a - b) <= tolerance for a, b in zip(prev["columns"], table["columns"]))
 
 
+class Searching:
+    """Finds the tables of single pages, for workers.py."""
+
+    def __init__(self, path, password):
+        self.doc = layout.Document(path, password, edges=True, checked=True).__enter__()
+
+    def close(self):
+        self.doc.__exit__(None, None, None)
+
+    def search(self, indices):
+        """[(page size, its tables or None: no text, their places in the PDF)]"""
+        self.doc.near(indices)
+        found = []
+        for index in indices:
+            progress.check()
+            page = self.doc.page(index)
+            tables = _page_tables(Read(page)) if page.chars else None
+            places = [tuple(round(v, 2) for v in page.geometry.back(table["bbox"])) for table in tables or ()]
+            found.append(((page.width, page.height), tables, places))
+        return found
+
+
 def _scan(path, password, pages):
     """(tables as find_tables returns them, numbers of the pages searched
     that have no text, number of pages searched)."""
-    results, textless = [], []
-    pdf = _open(path, password)
-    try:
-        total = len(pdf.pages)
-        indices = list(dict.fromkeys(parse_page_ranges(pages, total) if pages else range(total)))
+    total = len(core.open_pdf(path, password).pages)
+    indices = list(dict.fromkeys(parse_page_ranges(pages, total) if pages else range(total)))
+
+    def job(crew):
+        results, textless = [], []
         last = None  # (table, page size, page index, result) of the last table on the page before
-        for n, index in enumerate(indices):
-            progress.report(n, len(indices), "page")
-            page = pdf.pages[index]
-            size = (float(page.width), float(page.height))
-            if not page.chars:
+        searched = (page for run in crew.map("search", workers.runs(indices, crew.size)) for page in run)
+        for index, (size, found, places) in zip(indices, searched):
+            if found is None:
                 textless.append(index + 1)
                 last = None
-                page.close()
                 continue
-            found = _page_tables(page)
-            bboxes = [_pdf_bbox(page, table["bbox"]) for table in found]
-            page.close()  # pdfplumber's cached layout of the page
-            for i, (table, pdf_box) in enumerate(zip(found, bboxes)):
+            for i, (table, place) in enumerate(zip(found, places)):
                 prev = last if i == 0 and last and last[2] == index - 1 else None
                 if prev and _continues(prev[0], table, prev[1], size):
                     rows = table["rows"]
@@ -545,17 +598,14 @@ def _scan(path, password, pages):
                     target["pages"].append(index + 1)
                     continue
                 results.append({"page": index + 1, "pages": [index + 1],
-                                "bbox": pdf_box, "rows": table["rows"],
+                                "bbox": place, "rows": table["rows"],
                                 "kind": table["kind"]})
-            if found:
-                # the last table on this page, for joining with the next page
-                table = found[-1]
-                last = (table, size, index, results[-1])
-            else:
-                last = None
-    finally:
-        close(pdf)
-    return results, textless, len(indices)
+            # the last table on this page, for joining with the next page
+            last = (found[-1], size, index, results[-1]) if found else None
+        return results, textless, len(indices)
+
+    return workers.over(workers.how_many(len(indices), 0.08), "pdfmanager.tables:Searching",
+                        (str(path), password), job)
 
 
 def find_tables(path, password=None, pages=None):

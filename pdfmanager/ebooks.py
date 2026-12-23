@@ -2119,10 +2119,9 @@ def pdf_to_book_document(path, *, password=None, pages=None, max_pages: int = 12
                 cur["html"].append("".join(t_html))
                 cur["words"] += sum(len(str(c).split()) for r in rows for c in r)
             elif kind == "image" and len(assets) < MAX_ASSET_COUNT:
-                img_obj = item.get("image")
-                if img_obj is not None:
+                if item.get("data"):
                     try:
-                        img_bytes, img_kind = layout.encode(img_obj)
+                        img_bytes, img_kind = item["data"], item["type"]
                         img_counter += 1
                         key = f"images/fig_{img_counter:04d}.{img_kind}"
                         mime = "image/jpeg" if img_kind in ("jpg", "jpeg") else f"image/{img_kind}"

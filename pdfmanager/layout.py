@@ -26,10 +26,12 @@ import bisect
 import ctypes
 import io
 import math
+import operator
 import re
 import statistics
 import struct
 import unicodedata
+import warnings
 from pathlib import Path
 
 from pdfmanager import core
@@ -155,17 +157,33 @@ def metrics(family):
 class Char:
     __slots__ = ("text", "x0", "x1", "base", "size", "angle", "family", "bold", "italic",
                  "color", "hidden", "link", "space", "box", "raised", "origin", "font",
-                 "advance")
+                 "advance", "unseen", "tall", "low")
+    unseen: bool  # covered, white on white, cut away: it doesn't show
+    tall: float   # the height of its type, and how much of that is below the baseline
+    low: float
+
+    def __reduce__(self):  # (packed and unpacked by the thousand)
+        return _char, _all(self)
 
     def style(self):
         return (self.family, round(self.size * 2) / 2, self.bold, self.italic, self.color,
                 self.hidden, self.link, self.raised)
 
 
+_all = operator.attrgetter(*Char.__slots__)
+
+
+def _char(*values):
+    c = Char()
+    (c.text, c.x0, c.x1, c.base, c.size, c.angle, c.family, c.bold, c.italic, c.color, c.hidden, c.link, c.space,
+     c.box, c.raised, c.origin, c.font, c.advance, c.unseen, c.tall, c.low) = values
+    return c
+
+
 def right_to_left(text):
     """Whether a letter is of a script read from the right (Hebrew, Arabic)."""
     ch = text[:1]
-    return ("\u0590" <= ch <= "\u08ff" or "\ufb1d" <= ch <= "\ufefc" or "\U00010800" <= ch <= "\U00010fff") \
+    return ch >= "\u0590" and ("\u0590" <= ch <= "\u08ff" or "\ufb1d" <= ch <= "\ufefc" or "\U00010800" <= ch <= "\U00010fff") \
         and unicodedata.bidirectional(ch) in ("R", "AL")
 
 
@@ -762,9 +780,19 @@ class Geometry:
                 (-du, -dv) if r == 180 else (dv, -du))
 
     def box(self, x0, y0, x1, y1):
-        points = [self.point(x, y) for x in (x0, x1) for y in (y0, y1)]
-        xs, ys = [p[0] for p in points], [p[1] for p in points]
-        return min(xs), min(ys), max(xs), max(ys)
+        ax, ay = self.point(x0, y0)
+        bx, by = self.point(x1, y1)  # (turned by quarters: two opposite corners tell)
+        return (ax if ax <= bx else bx), (ay if ay <= by else by), (bx if ax <= bx else ax), (by if ay <= by else ay)
+
+    def back(self, box):
+        """A box on the page as shown in PDF user space: (x0, y0, x1, y1)."""
+        w, h, r = self.x1 - self.x0, self.y1 - self.y0, self.rotation
+        points = []
+        for a, b in ((box[0], box[1]), (box[2], box[3])):
+            u, v = ((a, b) if r == 0 else (b, h - a) if r == 90 else (w - a, h - b) if r == 180 else (w - b, a))
+            points.append((u + self.x0, self.y1 - v))
+        (ax, ay), (bx, by) = points
+        return min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)
 
 
 # --------------------------------------------------------------------------
@@ -777,14 +805,15 @@ TEXT_SHOWING = {"Tj", "TJ", "'", '"'}
 class Page:
     """One page, read: ``number`` (1-based), ``width``/``height`` as shown,
     ``chars``, ``lines``, ``blocks``, ``links`` ([{"box", "uri" or "page"}]),
-    ``images`` (boxes of the pictures on it), ``geometry``."""
+    ``images`` (boxes of the pictures on it), ``geometry``, ``edges`` (see
+    _drawn; empty unless asked for)."""
 
-    def __init__(self, number, geometry, chars, links, images, rules=(), shapes=(), dropped=()):
+    def __init__(self, number, geometry, chars, links, images, rules=(), shapes=(), dropped=(), edges=()):
         self.number, self.geometry = number, geometry
         # (text, origin in the PDF's coordinates, size) of what was left out: a
         # second copy of text, or text that is not on the page as shown.
         self.dropped = list(dropped)
-        self.unseen = set()  # ids of characters that don't show (covered, white on white)
+        self.edges = edges
         self.width, self.height = geometry.width, geometry.height
         self.images = images
         self.shapes = list(shapes)  # boxes of what is drawn with lines and fills
@@ -844,13 +873,49 @@ def _strip_text(pdf, page):
     strip(page, True)
 
 
+CHUNK = 16  # pages whose text is taken out at a time
+
+
+def about(path, password=None, pages=None):
+    """(the 0-based pages chosen, title, language) of a PDF."""
+    with Document(path, password, pages) as doc:
+        return doc.indices, doc.title, doc.lang
+
+
+def _settings(source, pdf):
+    """Give ``pdf`` what ``source`` says about how its pages are drawn: which
+    layers show, and how fields without a picture of their own look."""
+    import pikepdf
+
+    def copy(value):
+        return pdf.copy_foreign(value if value.is_indirect else source.make_indirect(value))
+
+    try:
+        layers = source.Root.get("/OCProperties")
+        if isinstance(layers, pikepdf.Dictionary):
+            pdf.Root.OCProperties = copy(layers)
+        form = source.Root.get("/AcroForm")
+        if isinstance(form, pikepdf.Dictionary):
+            pdf.Root.AcroForm = pikepdf.Dictionary(Fields=pikepdf.Array())
+            for key in ("/NeedAppearances", "/DA"):
+                if key in form:
+                    pdf.Root.AcroForm[key] = pikepdf.String(bytes(form[key])) if key == "/DA" else bool(form[key])
+            if isinstance(form.get("/DR"), pikepdf.Dictionary):
+                pdf.Root.AcroForm.DR = copy(form.DR)
+    except Exception as _exc:  # a damaged part of the file: the pages are drawn without it
+        logging.getLogger("zpdf").debug("layout._settings: %s", _exc)
+
+
 class Document:
     """A PDF opened for reading its pages; use as a context manager (it holds
-    pypdfium2's lock). ``indices``: the 0-based pages chosen."""
+    pypdfium2's lock). ``indices``: the 0-based pages chosen. ``edges``: also
+    read the lines tables are ruled with."""
 
-    def __init__(self, path, password=None, pages=None, without_text=True):
+    def __init__(self, path, password=None, pages=None, without_text=True, edges=False, checked=False):
         self.path, self.password, self.without_text = Path(path), password, without_text
-        core.open_pdf(path, password)  # the usual messages for damaged files and passwords
+        self.edges = edges
+        if not checked:
+            core.open_pdf(path, password)  # the usual messages for damaged files and passwords
         self.pages = pages
 
     def __enter__(self):
@@ -858,47 +923,86 @@ class Document:
         import pypdfium2 as pdfium
 
         core.PDFIUM_LOCK.acquire()
-        self.doc = self.bare = None
+        self.doc = self.bare = self.source = None
         try:
             try:
                 self.doc = pdfium.PdfDocument(str(self.path), password=self.password)
             except pdfium.PdfiumError as exc:
                 raise core.PdfManagerError(f"{self.path} can't be read ({exc})") from None
             total = len(self.doc)
-            self.indices = list(dict.fromkeys(parse_page_ranges(self.pages, total)
-                                              if self.pages else range(total)))
+            self.indices = (self.pages if isinstance(self.pages, list) else
+                            list(dict.fromkeys(parse_page_ranges(self.pages, total) if self.pages else range(total))))
+            self.at = {index: k for k, index in enumerate(self.indices)}
             meta = self.doc.get_metadata_dict(skip_empty=True)
             self.title = " ".join((meta.get("Title") or "").split())
-            self.lang, self.stripped = "", set()
+            self.lang = ""
+            self.chunk, self.stripped, self.damaged = set(), {}, set()  # {index: where it is in ``bare``}, those that can't be
             try:
-                with pikepdf.open(self.path, password=self.password or "") as pdf:
-                    lang = pdf.Root.get("/Lang")
-                    self.lang = str(lang).strip() if lang is not None else ""
-                    if self.without_text:
-                        for index in self.indices:
-                            try:
-                                _strip_text(pdf, pdf.pages[index])
-                                self.stripped.add(index)
-                            except Exception as _exc:  # a damaged page: drawn as it is
-                                logging.getLogger("zpdf").debug("layout.Document.__enter__: %s", _exc)
-                        buf = io.BytesIO()
-                        pdf.save(buf)
-                        self.bare = pdfium.PdfDocument(buf.getvalue())
+                self.source = pikepdf.open(self.path, password=self.password or "")
+                lang = self.source.Root.get("/Lang")
+                self.lang = str(lang).strip() if lang is not None else ""
             except pikepdf.PdfError:
-                self.bare = None
+                self._drop_source()
             return self
         except BaseException:
             self._close()
             raise
 
+    def near(self, indices):
+        """These pages come next: their text is taken out together."""
+        self.chunk = set(indices)
+
+    def _drop_source(self):
+        if self.source is not None:
+            self.source.close()
+        self.source = None
+
     def _close(self):
-        for doc in (self.bare, self.doc):
-            if doc is not None:
-                doc.close()
-        core.PDFIUM_LOCK.release()
+        try:
+            for doc in (self.bare, self.doc):
+                if doc is not None:
+                    doc.close()
+            self._drop_source()
+        finally:
+            core.PDFIUM_LOCK.release()
 
     def __exit__(self, *exc):
         self._close()
+
+    def without(self, indices):
+        """Take the text out of a copy of the pages ``indices``, to draw them
+        without it (see render): it replaces the copy there was."""
+        import pikepdf
+        import pypdfium2 as pdfium
+
+        if self.bare is not None:
+            self.bare.close()
+        self.bare, self.stripped = None, {}
+        try:
+            with pikepdf.new() as pdf:
+                kept = {}
+                for index in indices:
+                    try:
+                        pdf.pages.append(self.source.pages[index])
+                    except Exception as _exc:  # a damaged page: drawn as it is
+                        logging.getLogger("zpdf").debug("layout.Document.without: %s", _exc)
+                        continue
+                    kept[index] = len(pdf.pages) - 1
+                    try:
+                        _strip_text(pdf, pdf.pages[-1])
+                    except Exception as _exc:
+                        logging.getLogger("zpdf").debug("layout.Document.without: %s", _exc)
+                        del kept[index]
+                _settings(self.source, pdf)
+                buf = io.BytesIO()
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")  # (of form fields without a form: only drawn)
+                    pdf.save(buf)
+            self.bare = pdfium.PdfDocument(buf.getvalue())
+            self.stripped = kept
+        except (pikepdf.PdfError, pdfium.PdfiumError) as _exc:
+            logging.getLogger("zpdf").debug("layout.Document.without: %s", _exc)
+            self._drop_source()  # drawn as they are, all of them
 
     def page(self, index):
         """Read page ``index`` (0-based)."""
@@ -911,24 +1015,24 @@ class Document:
                 links = _links(self.doc, page, geometry, len(self.doc))
             finally:
                 textpage.close()
-            images = _images(page, geometry)
-            rules, shapes = _rules(page, geometry)
+            images, rules, shapes, edges, spaces = _drawn(page, geometry, self.edges)
         finally:
             page.close()
-        chars, dropped, unseen = self._seen(index, geometry, chars)
-        for link_index, link in enumerate(links):
-            x0, y0, x1, y1 = link["box"]
-            for c in chars:
-                cx, cy = (c.box[0] + c.box[2]) / 2, (c.box[1] + c.box[3]) / 2
-                if x0 - 1 <= cx <= x1 + 1 and y0 - 1 <= cy <= y1 + 1:
-                    c.link = link_index
-        page = Page(index + 1, geometry, chars, links, images, rules, shapes, dropped)
-        page.unseen = unseen
-        return page
+        _put_spaces(chars, spaces)
+        chars, dropped = self._seen(index, geometry, chars)
+        if links:
+            middles = [((c.box[0] + c.box[2]) / 2, (c.box[1] + c.box[3]) / 2, c) for c in chars]
+            for link_index, link in enumerate(links):
+                x0, y0, x1, y1 = link["box"]
+                x0, y0, x1, y1 = x0 - 1, y0 - 1, x1 + 1, y1 + 1
+                for cx, cy, c in middles:
+                    if y0 <= cy <= y1 and x0 <= cx <= x1:
+                        c.link = link_index
+        return Page(index + 1, geometry, chars, links, images, rules, shapes, dropped, edges)
 
     def _seen(self, index, geometry, chars):
-        """(the characters a reader sees once each, [(text, origin, size)] of the
-        others, ids of the characters kept that don't show): a character drawn twice at (nearly) the same place once;
+        """(the characters a reader sees once each, marked when they don't show,
+        [(text, origin, size)] of the others): a character drawn twice at (nearly) the same place once;
         text wholly off the page left out; and text that doesn't show
         (invisible, white on white, under a picture, cut off by a clipping
         path or in a hidden layer) left out when it is a second copy of
@@ -937,7 +1041,7 @@ class Document:
         drawn = chars
         chars, dropped = _dedupe(chars)
         if not chars:
-            return chars, dropped, set()
+            return chars, dropped
         shown = None
         if self.has_background(index):
             try:
@@ -954,7 +1058,9 @@ class Document:
         if rest:
             dropped += [(c.text, c.origin, c.size) for c in drawn if id(c) in rest]
             kept = [c for c in kept if id(c) not in rest]
-        return kept, dropped, {id(c) for k, c in enumerate(chars) if not shown[k]}
+        for c, shows in zip(chars, shown):
+            c.unseen = not shows
+        return kept, dropped
 
     def size(self, index):
         """(width, height) of page ``index`` as shown."""
@@ -967,7 +1073,14 @@ class Document:
 
     def has_background(self, index):
         """Whether the page can be drawn without its text."""
-        return self.bare is not None and index in self.stripped
+        if index not in self.stripped and self.without_text and self.source is not None:
+            k = self.at.get(index)
+            if k is not None and index not in self.damaged:
+                near = [i for i in self.indices[k:k + CHUNK]
+                        if i not in self.damaged and (index not in self.chunk or i in self.chunk)]
+                self.without(near)
+                self.damaged.update(i for i in near if i not in self.stripped)
+        return index in self.stripped
 
     def scale(self, index, dpi):
         """Pixels per point a page is drawn with at ``dpi``: fewer for a page
@@ -982,8 +1095,7 @@ class Document:
         """The page as a PIL image (RGB), with or without its text, drawn at
         ``dpi`` (or as self.scale says, for a very large page)."""
         scale = self.scale(index, dpi)
-        doc = self.bare if without_text and self.has_background(index) else self.doc
-        page = doc[index]
+        page = self.bare[self.stripped[index]] if without_text and self.has_background(index) else self.doc[index]
         try:
             core.show_whole_page(page)
             return page.render(scale=scale, may_draw_forms=True).to_pil().convert("RGB")
@@ -991,65 +1103,102 @@ class Document:
             page.close()
 
 
-def _chars(textpage, geometry):
-    import pypdfium2.raw as raw
+class _Type:
+    """What is the same for all characters of one text object of the page
+    (its font, size, direction and colour): asked for once."""
 
-    text = core.text_by_char(textpage)
-    count = len(text)
-    chars, space = [], False
-    name = ctypes.create_string_buffer(256)
-    flags = ctypes.c_int()
-    rgba, stroke = ([ctypes.c_uint() for _ in range(4)] for _ in range(2))
-    matrix = raw.FS_MATRIX()
-    loose = raw.FS_RECTF()
-    ox, oy, width = ctypes.c_double(), ctypes.c_double(), ctypes.c_float()
-    fonts, widths = {}, {}
-    for i in range(count):
-        ch = text[i]
-        if ch.isspace() or ch in "\x00\x03":  # (3: glyph number 3, the space of most fonts)
-            space = True if ch not in "\r\n" else space or BREAK
-            continue
-        obj = raw.FPDFText_GetTextObject(textpage, i)
-        if not obj:
-            continue
-        mode = raw.FPDFTextObj_GetTextRenderMode(obj)
-        if mode >= 4:
-            continue  # clipping text: part of the drawing
-        # pdfium marks a hyphen at the end of a line (\x02, or \ufffe)
-        ch = "-" if ch in ("\x02", "\ufffe") else LIGATURES.get(ch, ch)
-        ch = _CONTROL.sub("", ch)
-        if not ch:
-            continue
-        x0, x1, y0, y1 = (ctypes.c_double() for _ in range(4))
-        raw.FPDFText_GetCharBox(textpage, i, *(ctypes.byref(v) for v in (x0, x1, y0, y1)))
+    def __init__(self, textpage, i, obj, geometry, fonts):
+        import pypdfium2.raw as raw
+
+        self.mode = raw.FPDFTextObj_GetTextRenderMode(obj)
+        self.skip = True
+        if self.mode >= 4:
+            return  # clipping text: part of the drawing
+        matrix, number = raw.FS_MATRIX(), ctypes.c_float()
         raw.FPDFText_GetMatrix(textpage, i, ctypes.byref(matrix))
-        raw.FPDFText_GetCharOrigin(textpage, i, ctypes.byref(ox), ctypes.byref(oy))
-        scale = math.sqrt(abs(matrix.a * matrix.d - matrix.b * matrix.c)) or 1.0
+        a, b, c, d = matrix.a, matrix.b, matrix.c, matrix.d
+        scale = math.sqrt(abs(a * d - b * c)) or 1.0
         size_set = raw.FPDFText_GetFontSize(textpage, i)
-        size = size_set * scale
-        if size <= 0.5:
-            continue
-        dx, dy = geometry.vector(matrix.a, matrix.b)
+        self.size = size_set * scale
+        if self.size <= 0.5:
+            return
+        self.skip = False
+        dx, dy = geometry.vector(a, b)
         angle = round(math.degrees(math.atan2(dy, dx))) % 360
         for snap in (0, 90, 180, 270, 360):
             if abs(angle - snap) <= 2:
                 angle = snap % 360
+        self.angle, self.along = angle, direction(angle)
+        name, flags = ctypes.create_string_buffer(256), ctypes.c_int()
         raw.FPDFText_GetFontInfo(textpage, i, name, 256, ctypes.byref(flags))
         weight = raw.FPDFText_GetFontWeight(textpage, i)
+        self.held = raw.FPDFTextObj_GetFont(obj)
+        self.at = ctypes.addressof(self.held.contents) if self.held else None
+        self.lent = bool(self.held) and raw.FPDFFont_GetIsEmbedded(self.held) == 0  # another font drawn instead
         key = (name.value, flags.value, weight)
         if key not in fonts:
             called = name.value.decode("latin-1", "replace")
-            real = _real_name(raw.FPDFTextObj_GetFont(obj)) if _MEANINGLESS.match(_SUBSET.sub("", called)) else b""
+            real = _real_name(self.held) if _MEANINGLESS.match(_SUBSET.sub("", called)) else b""
             # (such a font's flags and weight tell as little as its name)
             fonts[key] = (*(font_look(real.decode()) if real else font_look(called, flags.value, weight)),
                           real or key[0])
-        if mode == 1:
-            raw.FPDFText_GetStrokeColor(textpage, i, *(ctypes.byref(v) for v in rgba))
-        else:
-            raw.FPDFText_GetFillColor(textpage, i, *(ctypes.byref(v) for v in rgba))
+        self.family, self.bold, self.italic, self.font = fonts[key]  # font: its own name
+        if (a * c + b * d) > 0.12 * scale * scale:
+            self.italic = True  # upright letters set at a slant
+        rgba, stroke = ([ctypes.c_uint() for _ in range(4)] for _ in range(2))
+        color = raw.FPDFText_GetStrokeColor if self.mode == 1 else raw.FPDFText_GetFillColor
+        color(textpage, i, *(ctypes.byref(v) for v in rgba))
+        self.outlined = False
+        if self.mode == 2 and not self.bold \
+                and raw.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(number)) and number.value > 0.015 * self.size:
+            raw.FPDFText_GetStrokeColor(textpage, i, *(ctypes.byref(v) for v in stroke))
+            self.outlined = all(abs(p.value - q.value) < 24 for p, q in zip(stroke[:3], rgba[:3]))
+        alpha = min(255, rgba[3].value) / 255  # pale (a watermark): its colour on white paper
+        self.color = tuple(round(255 - (255 - min(255, v.value)) * (alpha or 1)) for v in rgba[:3])
+        self.hidden = self.mode in (3, 7) or rgba[3].value == 0
+        self.wide = size_set * math.hypot(a, b)  # a font size, along and across the line
+        self.tall = size_set * math.hypot(c, d)
+        self.low = -number.value * self.tall if self.held and raw.FPDFFont_GetDescent(
+            self.held, 1.0, ctypes.byref(number)) else 0.21 * self.tall
+
+
+def _chars(textpage, geometry):
+    import pypdfium2.raw as raw
+
+    text = core.text_by_char(textpage)
+    chars, space = [], False
+    x0, x1, y0, y1, ox, oy = (ctypes.c_double() for _ in range(6))
+    corners = [ctypes.byref(v) for v in (x0, x1, y0, y1)]
+    origin = ctypes.byref(ox), ctypes.byref(oy)
+    loose, width = raw.FS_RECTF(), ctypes.c_float()
+    around = ctypes.byref(loose)
+    fonts, widths = {}, {}
+    last = kind = None
+    for i, ch in enumerate(text):
+        if ch.isspace() or ch in "\x00\x03":  # (3: glyph number 3, the space of most fonts)
+            if ch in "\r\n":
+                space = space or BREAK
+            elif space is not True:
+                space = GUESS if raw.FPDFText_IsGenerated(textpage, i) == 1 else True
+            continue
+        obj = raw.FPDFText_GetTextObject(textpage, i)
+        if not obj:
+            continue
+        at = ctypes.addressof(obj.contents)
+        if at != last:
+            last, kind = at, _Type(textpage, i, obj, geometry, fonts)
+        if kind.skip:
+            continue
+        # pdfium marks a hyphen at the end of a line (\x02, or \ufffe)
+        ch = "-" if ch in "\x02\ufffe" else LIGATURES.get(ch, ch)
+        if ch < " " or ch > "~":
+            ch = _CONTROL.sub("", ch)
+            if not ch:
+                continue
+        raw.FPDFText_GetCharBox(textpage, i, *corners)
+        raw.FPDFText_GetCharOrigin(textpage, i, *origin)
+        size, angle = kind.size, kind.angle
         box = geometry.box(x0.value, y0.value, x1.value, y1.value)
-        u, n = direction(angle)
-        along = [px * u[0] + py * u[1] for px in (box[0], box[2]) for py in (box[1], box[3])]
         px, py = geometry.point(ox.value, oy.value)
         c = Char()
         c.text, c.box, c.size, c.angle = ch, box, size, angle
@@ -1057,44 +1206,49 @@ def _chars(textpage, geometry):
         # From where the glyph starts (its origin) to where the next one
         # would (its advance), not its ink: text set at the same place starts
         # at the same origin, and a line is as wide as when it was set.
-        start = px * u[0] + py * u[1]
-        c.x0, c.x1 = min(along), max(along)
-        advance = 0.0
-        if raw.FPDFText_GetLooseCharBox(textpage, i, ctypes.byref(loose)):
-            lbox = geometry.box(loose.left, loose.bottom, loose.right, loose.top)
-            span = [qx * u[0] + qy * u[1] for qx in (lbox[0], lbox[2]) for qy in (lbox[1], lbox[3])]
-            if max(span) - min(span) > 0.05 and abs(min(span) - start) < 0.5 * size:
-                c.x0, c.x1 = start, max(span)
-                advance = max(span) - min(span)
-        if c.x1 - c.x0 < 0.05:  # an empty box (a glyph without outline)
-            c.x0, c.x1 = start, start + size * 0.3
-        elif abs(start - c.x0) < 0.5 * size:
-            c.x0 = min(start, c.x1 - 0.05)
-        c.base = px * n[0] + py * n[1]
-        c.family, c.bold, c.italic, c.font = fonts[key]  # font: its own name
-        if (matrix.a * matrix.c + matrix.b * matrix.d) > 0.12 * scale * scale:
-            c.italic = True  # upright letters set at a slant
-        if mode == 2 and not c.bold and not "\ue000" <= ch <= "\uf8ff" \
-                and raw.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(width)) and width.value > 0.015 * size:
-            raw.FPDFText_GetStrokeColor(textpage, i, *(ctypes.byref(v) for v in stroke))
-            c.bold = all(abs(a.value - b.value) < 24 for a, b in zip(stroke[:3], rgba[:3]))  # outlined to look it
-        c.advance = advance or c.x1 - c.x0
-        if chars and not space and abs(chars[-1].x0 - c.x0) < 0.01 and chars[-1].font == c.font:
-            chars[-1].advance = c.advance  # letters of one glyph ("ffi")
+        if angle:
+            u, n = kind.along
+            along = [qx * u[0] + qy * u[1] for qx in (box[0], box[2]) for qy in (box[1], box[3])]
+            start, left, right, c.base = px * u[0] + py * u[1], min(along), max(along), px * n[0] + py * n[1]
         else:
+            start, left, right, c.base = px, box[0], box[2], py
+        advance = 0.0
+        if raw.FPDFText_GetLooseCharBox(textpage, i, around):
+            first, top, end, bottom = geometry.box(loose.left, loose.bottom, loose.right, loose.top)
+            if angle:
+                span = [qx * u[0] + qy * u[1] for qx in (first, end) for qy in (top, bottom)]
+                first, end = min(span), max(span)
+            if end - first > 0.05 and abs(first - start) < 0.5 * size:
+                left, right = start, end
+                advance = end - first
+        if right - left < 0.05:  # an empty box (a glyph without outline)
+            left, right = start, start + size * 0.3
+        elif abs(start - left) < 0.5 * size:
+            left = min(start, right - 0.05)
+        c.x0, c.x1 = left, right
+        c.family, c.bold, c.italic, c.font = kind.family, kind.bold, kind.italic, kind.font
+        if kind.outlined and not "\ue000" <= ch <= "\uf8ff":
+            c.bold = True  # outlined to look it
+        c.advance = advance or right - left
+        if chars and not space and abs(chars[-1].x0 - left) < 0.01 and chars[-1].font == c.font:
+            chars[-1].advance = c.advance  # letters of one glyph ("ffi")
+        elif kind.held:
             # The width its font gives it: the box holds what leans out too.
-            font = raw.FPDFTextObj_GetFont(obj)
-            at = (ctypes.addressof(font.contents), ch) if font and not right_to_left(ch) else None
-            if at and at not in widths:
-                raw.FPDFFont_GetGlyphWidth(font, ord(ch[0]), 1.0, ctypes.byref(width))
-                widths[at] = width.value if len(ch) == 1 else 0.0
-            own = widths[at] * size_set * math.hypot(matrix.a, matrix.b) if at else 0.0
-            if 0.05 < own < c.advance:
-                c.advance = own
-        alpha = min(255, rgba[3].value) / 255  # pale (a watermark): its colour on white paper
-        c.color = tuple(round(255 - (255 - min(255, v.value)) * (alpha or 1)) for v in rgba[:3])
-        c.hidden = mode in (3, 7) or rgba[3].value == 0
-        c.link, c.space, c.raised = None, space, 0  # raised: 1 a raised mark, -1 a lowered one
+            own = widths.get((kind.at, ch))
+            if own is None:
+                own = 0.0
+                if len(ch) == 1 and not right_to_left(ch):
+                    raw.FPDFFont_GetGlyphWidth(kind.held, ord(ch), 1.0, ctypes.byref(width))
+                    own = width.value
+                widths[(kind.at, ch)] = own
+            if own * kind.wide > 0.05:
+                c.advance = min(c.advance, own * kind.wide)
+                if kind.lent and loose.right - x1.value < 0.02 and abs(left - start) < 0.01:
+                    # The ink of a letter lent by another font sticks out: how
+                    # far depends on what pdfium drew before.
+                    c.x1 = left + own * kind.wide
+        c.color, c.hidden, c.tall, c.low = kind.color, kind.hidden, kind.tall, kind.low
+        c.link, c.space, c.raised, c.unseen = None, space, 0, False  # raised: 1 a raised mark, -1 a lowered one
         space = False
         chars.append(c)
     return as_set(chars)
@@ -1103,7 +1257,9 @@ def _chars(textpage, geometry):
 SEEN_DPI = 72  # the page drawn to tell which text shows
 
 
-BREAK = 2  # a Char's space where pdfium only started a new line
+# A Char's space (True: the file has one)
+BREAK = 2  # where pdfium only started a new line
+GUESS = 3  # where it saw a gap
 LIGATURE = 3  # letters one glyph can stand for ("ffl"): neighbours that close are never a copy
 
 
@@ -1192,23 +1348,26 @@ def _runs(chars):
 def _shown(chars, full, bare, scale):
     """[whether each character shows]: whether the page drawn with its text
     (``full``) differs from it drawn without (``bare``) where it is."""
-    from PIL import ImageChops
+    import numpy as np
 
-    diff = ImageChops.difference(full, bare)
-    red, green, blue = diff.split()
-    diff = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    w, h = diff.size
-    out = []
-    for c in chars:
-        x0, y0, x1, y1 = c.box
-        if x1 - x0 < 0.2 or y1 - y0 < 0.2:
-            out.append(True)  # a glyph without an outline: nothing to tell by
-            continue
-        thin = (y1 - y0) * scale < 2  # a dash, drawn on the next row of pixels as easily
-        box = (max(0, int(x0 * scale)), max(0, int(y0 * scale) - thin),
-               min(w, math.ceil(x1 * scale)), min(h, math.ceil(y1 * scale) + thin))
-        out.append(box[2] > box[0] and box[3] > box[1] and diff.crop(box).getextrema()[1] >= 24)
-    return out
+    full, bare = np.asarray(full, dtype=np.int16), np.asarray(bare, dtype=np.int16)
+    if full.shape != bare.shape:
+        raise ValueError("drawn in two sizes")
+    marked = np.zeros((full.shape[0] + 1, full.shape[1] + 1), dtype=np.int32)
+    marked[1:, 1:] = (np.abs(full - bare) >= 24).any(axis=2).cumsum(axis=0, dtype=np.int32).cumsum(axis=1)
+    h, w = full.shape[:2]
+    box = np.array([c.box for c in chars], dtype=float)
+    wide, high = box[:, 2] - box[:, 0], box[:, 3] - box[:, 1]
+    thin = high * scale < 2  # a dash, drawn on the next row of pixels as easily
+    x0 = np.maximum(0, np.trunc(box[:, 0] * scale)).astype(int)
+    y0 = np.maximum(0, np.trunc(box[:, 1] * scale) - thin).astype(int)
+    x1 = np.minimum(w, np.ceil(box[:, 2] * scale)).astype(int)
+    y1 = np.minimum(h, np.ceil(box[:, 3] * scale) + thin).astype(int)
+    on = (x1 > x0) & (y1 > y0)
+    x0, y0, x1, y1 = (np.where(on, v, 0) for v in (x0, y0, x1, y1))
+    count = marked[y1, x1] - marked[y0, x1] - marked[y1, x0] + marked[y0, x0]
+    # A glyph without an outline: nothing to tell by.
+    return ((wide < 0.2) | (high < 0.2) | (on & (count > 0))).tolist()
 
 
 def _squeeze(text):
@@ -1257,45 +1416,139 @@ def _unseen(chars, shown, width, height):
     return gone
 
 
-def _images(page, geometry, smallest=24):
-    """Boxes of the pictures on a page, at least ``smallest`` points wide and
-    high, cut to the page."""
-    import pypdfium2 as pdfium
+def _drawn(page, geometry, edges=False, smallest=24):
+    """What is drawn on a page besides its letters:
+
+      * boxes of the pictures at least ``smallest`` points wide and high, cut to the page;
+      * the upright lines (table borders, the sides of boxes): [(x, top, bottom)];
+      * the boxes of everything drawn with lines and fills;
+      * with ``edges``, the level and upright sides of all of it, that tables can be
+        ruled with: [(x0, top, x1, bottom)], as long as 1 point or more;
+      * the places of spaces drawn by themselves, which pdfium doesn't count as text."""
     import pypdfium2.raw as raw
 
-    boxes = []
-    for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], max_depth=3):
-        try:
-            x0, y0, x1, y1 = geometry.box(*obj.get_bounds())
-        except pdfium.PdfiumError:
+    images, rules, shapes, sides, spaces = [], [], [], [], []
+    f = [ctypes.c_float() for _ in range(4)]
+    bounds, matrix = [ctypes.byref(v) for v in f], raw.FS_MATRIX()
+
+    def placed(obj, parent):
+        """The matrix of an object of a form placed with ``parent``."""
+        if not raw.FPDFPageObj_GetMatrix(obj, ctypes.byref(matrix)):
+            return parent
+        a, b, c, d, e, g = matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f
+        if parent is None:
+            return a, b, c, d, e, g
+        pa, pb, pc, pd, pe, pf = parent
+        return (pa * a + pc * b, pb * a + pd * b, pa * c + pc * d, pb * c + pd * d,
+                pa * e + pc * g + pe, pb * e + pd * g + pf)
+
+    def box_of(obj, parent):
+        if not raw.FPDFPageObj_GetBounds(obj, *bounds):
+            return None
+        x0, y0, x1, y1 = (v.value for v in f)
+        if parent is not None:
+            a, b, c, d, e, g = parent
+            xs = [a * x + c * y + e for x in (x0, x1) for y in (y0, y1)]
+            ys = [b * x + d * y + g for x in (x0, x1) for y in (y0, y1)]
+            x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+        return geometry.box(x0, y0, x1, y1)
+
+    def walk(holder, count, get, parent, depth):
+        for k in range(count):
+            obj = get(holder, k)
+            kind = raw.FPDFPageObj_GetType(obj) if obj else None
+            if kind == raw.FPDF_PAGEOBJ_FORM:
+                if depth < 8:
+                    walk(obj, raw.FPDFFormObj_CountObjects(obj), raw.FPDFFormObj_GetObject,
+                         placed(obj, parent), depth + 1)
+                continue
+            if kind == raw.FPDF_PAGEOBJ_TEXT:
+                if raw.FPDFPageObj_GetBounds(obj, *bounds) and f[2].value - f[0].value < 0.0001:
+                    a, b, c, d, x, y = placed(obj, parent) or (1, 0, 0, 1, 0, 0)
+                    spaces.append(geometry.point(x, y))
+                continue
+            if kind not in (raw.FPDF_PAGEOBJ_IMAGE, raw.FPDF_PAGEOBJ_PATH):
+                continue
+            box = box_of(obj, parent)
+            if box is None:
+                continue
+            x0, y0, x1, y1 = box
+            if kind == raw.FPDF_PAGEOBJ_IMAGE:
+                x0, y0 = max(x0, 0), max(y0, 0)
+                x1, y1 = min(x1, geometry.width), min(y1, geometry.height)
+                if x1 - x0 >= smallest and y1 - y0 >= smallest:
+                    images.append((x0, y0, x1, y1))
+                continue
+            shapes.append(box)
+            if y1 - y0 >= 4:
+                if x1 - x0 <= 3:
+                    rules.append(((x0 + x1) / 2, y0, y1))
+                elif raw.FPDFPath_CountSegments(obj) in (4, 5):  # a rectangle: its two sides
+                    rules.extend([(x0, y0, y1), (x1, y0, y1)])
+            if edges and (x1 - x0 >= 1 or y1 - y0 >= 1):
+                _sides(obj, placed(obj, parent), geometry, sides)
+
+    walk(page, raw.FPDFPage_CountObjects(page), raw.FPDFPage_GetObject, None, 0)
+    return images, rules, shapes, sides, spaces
+
+
+def _put_spaces(chars, spaces):
+    """Mark the characters that one of ``spaces`` (its place on the page) goes before."""
+    rows = {}
+    for x, y in spaces:
+        rows.setdefault(round(y / 4), []).append((x, y))
+    for last, c in zip(chars, chars[1:]):
+        if c.space is True or c.angle or last.angle or not rows or c.x0 - last.x1 < 0.03 * c.size:
             continue
-        x0, y0 = max(x0, 0), max(y0, 0)
-        x1, y1 = min(x1, geometry.width), min(y1, geometry.height)
-        if x1 - x0 >= smallest and y1 - y0 >= smallest:
-            boxes.append((x0, y0, x1, y1))
-    return boxes
+        near = round(c.base / 4)
+        if abs(c.base - last.base) < 0.5 * c.size and any(
+                last.x0 < x < c.x0 and abs(y - c.base) < 0.3 * c.size
+                for row in (near - 1, near, near + 1) for x, y in rows.get(row, ())):
+            c.space = True
 
 
-def _rules(page, geometry):
-    """(upright lines drawn on a page (table borders, the sides of boxes):
-    [(x, top, bottom)], the boxes of everything drawn with lines and fills)."""
-    import pypdfium2 as pdfium
+def _sides(obj, matrix, geometry, sides):
+    """Add the level and upright sides of a path to ``sides``. (A slanted line
+    by itself counts as upright, as far as it is high: a table's border drawn
+    a little askew.)"""
     import pypdfium2.raw as raw
 
-    rules, shapes = [], []
-    for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH], max_depth=3):
-        try:
-            x0, y0, x1, y1 = geometry.box(*obj.get_bounds())
-        except pdfium.PdfiumError:
+    a, b, c, d, e, g = matrix or (1, 0, 0, 1, 0, 0)
+    fx, fy = ctypes.c_float(), ctypes.c_float()
+    rx, ry = ctypes.byref(fx), ctypes.byref(fy)
+
+    def add(p, q, alone=False):
+        wide, high = abs(p[0] - q[0]), abs(p[1] - q[1])
+        if (high <= 0.001 and wide >= 1) or (high >= 1 and (alone or wide <= 0.001)):
+            sides.append((min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1])))
+
+    def end(points):
+        if len(points) == 2 or (len(points) == 3 and points[0] == points[2]):
+            add(points[0], points[1], True)
+        else:
+            for p, q in zip(points, points[1:]):
+                add(p, q)
+
+    points, bend = [], 0
+    for k in range(raw.FPDFPath_CountSegments(obj)):
+        segment = raw.FPDFPath_GetPathSegment(obj, k)
+        if not segment or not raw.FPDFPathSegment_GetPoint(segment, rx, ry):
             continue
-        shapes.append((x0, y0, x1, y1))
-        if y1 - y0 < 4:
-            continue
-        if x1 - x0 <= 3:
-            rules.append(((x0 + x1) / 2, y0, y1))
-        elif raw.FPDFPath_CountSegments(obj) in (4, 5):  # a rectangle: its two sides
-            rules += [(x0, y0, y1), (x1, y0, y1)]
-    return rules, shapes
+        x, y = fx.value, fy.value
+        point = geometry.point(a * x + c * y + e, b * x + d * y + g)
+        kind = raw.FPDFPathSegment_GetType(segment)
+        if kind == raw.FPDF_SEGMENT_MOVETO:
+            end(points)
+            points, bend = [point], 0
+        elif kind == raw.FPDF_SEGMENT_BEZIERTO:
+            bend = (bend + 1) % 3  # (two points that pull at the curve, and its end)
+            if not bend:
+                points.append(point)
+        else:
+            points.append(point)
+        if raw.FPDFPathSegment_GetClose(segment) and points and points[-1] != points[0]:
+            points.append(points[0])
+    end(points)
 
 
 _SAFE_URI = re.compile(r"^(https?|mailto|ftp|tel):", re.I)
@@ -1339,15 +1592,20 @@ def _links(doc, page, geometry, total):
 # Pictures
 # --------------------------------------------------------------------------
 
+def saved(image, kind, **options):
+    """A picture as the bytes of a file."""
+    buf = io.BytesIO()
+    image.save(buf, kind, **options)
+    return buf.getvalue()
+
+
 def encode(image, quality=85):
     """(bytes, "png" or "jpeg"): whichever is smaller."""
-    png = io.BytesIO()
-    image.save(png, "PNG", optimize=True)
-    jpeg = io.BytesIO()
-    image.convert("RGB").save(jpeg, "JPEG", quality=quality, optimize=True)
-    if jpeg.tell() < png.tell():
-        return jpeg.getvalue(), "jpeg"
-    return png.getvalue(), "png"
+    jpeg = saved(image.convert("RGB"), "JPEG", quality=quality, optimize=True)
+    if len(saved(image, "PNG", compress_level=1)) > 4 * len(jpeg):
+        return jpeg, "jpeg"  # a photo: no need to pack it as well as can be
+    png = saved(image, "PNG", optimize=True)
+    return (jpeg, "jpeg") if len(jpeg) < len(png) else (png, "png")
 
 
 def hex_color(rgb):

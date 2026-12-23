@@ -17,7 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 from pypdf.generic import DictionaryObject, NameObject
 
-from pdfmanager import core, fonts, progress
+from pdfmanager import core, fonts, progress, workers
 
 CELL = 6            # pixels per cell when grouping changed pixels into areas
 THRESHOLD = 48      # 0-255 difference for a pixel to count as changed
@@ -68,44 +68,43 @@ def _hash_similarity(h1, h2, bits=HASH_SIZE * HASH_SIZE):
     return 1.0 - ((h1 ^ h2).bit_count() / float(bits))
 
 
-def _analyze(path, password):
-    """Stage 1 (C-002): Extract lightweight per-page fingerprints (text, physical
-    size in points, 256-bit perceptual hash, blank flag) without retaining full
-    rendered page images in memory."""
-    import pypdfium2 as pdfium
+class Comparing:
+    """The work of single pages, for workers.py. Two steps: a small
+    fingerprint of every page (text, size in points, 256-bit perceptual hash,
+    blank or not), then the changes between the pages that belong together."""
 
-    pages = []
-    fields = _field_values(path, password)  # pdfium's text leaves out form fields
-    with core.PDFIUM_LOCK:
-        doc = pdfium.PdfDocument(str(path), password=password)
+    def __init__(self, old, old_password, new, new_password, dpi, mode):
+        self.mode = mode
+        self.old = _PageRenderer(old, old_password, dpi).__enter__()
         try:
-            doc.init_forms()
-            total = len(doc)
-            for number in range(total):
-                progress.check()
-                progress.report(number, max(1, total), "analyzing pages")
-                page = doc[number]
-                try:
-                    pw, ph = page.get_size()
-                    textpage = page.get_textpage()
-                    try:
-                        text = textpage.get_text_range() + " " + fields.get(number, "")
-                    finally:
-                        textpage.close()
-                    thumb = page.render(scale=core.render_scale(page, HASH_DPI / 72)).to_pil().convert("RGB")
-                    dhash, is_blank = _dhash(thumb)
-                    norm_text = " ".join(text.split())
-                    pages.append({
-                        "text": norm_text,
-                        "size": (round(float(pw), 2), round(float(ph), 2)),
-                        "dhash": dhash,
-                        "blank": is_blank and not norm_text,
-                    })
-                finally:
-                    page.close()
-        finally:
-            doc.close()
-    return pages
+            self.new = _PageRenderer(new, new_password, dpi).__enter__()
+        except BaseException:
+            self.old.__exit__(None, None, None)
+            raise
+
+    def close(self):
+        self.old.__exit__(None, None, None)
+        self.new.__exit__(None, None, None)
+
+    def analyze_old(self, indices):
+        return [self.old.fingerprint(index) for index in indices]
+
+    def analyze_new(self, indices):
+        return [self.new.fingerprint(index) for index in indices]
+
+    def changes(self, pairs):
+        """[(text removed, text added, areas that look different)] for
+        [(page of the old, of the new, their texts)]; no texts: pages by themselves."""
+        found = []
+        for i, j, texts in pairs:
+            progress.check()
+            if texts is None:
+                found.append(([], [], []))
+                continue
+            removed, added = ([], []) if self.mode == "visual" else _word_changes(*texts)
+            areas = [] if self.mode == "text" else _changed_areas(self.old.get(i), self.new.get(j))
+            found.append((removed, added, areas))
+        return found
 
 
 class _PageRenderer:
@@ -140,6 +139,28 @@ class _PageRenderer:
                 self._doc.close()
             self._doc = None
         return False
+
+    def __len__(self):
+        with core.PDFIUM_LOCK:
+            return len(self._doc)
+
+    def fingerprint(self, index):
+        progress.check()
+        with core.PDFIUM_LOCK:
+            page = self._doc[index]
+            try:
+                width, height = page.get_size()
+                textpage = page.get_textpage()
+                try:
+                    text = textpage.get_text_range()
+                finally:
+                    textpage.close()
+                thumb = page.render(scale=core.render_scale(page, HASH_DPI / 72)).to_pil().convert("RGB")
+            finally:
+                page.close()
+        dhash, is_blank = _dhash(thumb)
+        return {"text": " ".join(text.split()), "size": (round(float(width), 2), round(float(height), 2)),
+                "dhash": dhash, "blank": is_blank}
 
     def get(self, index):
         if index in self._cache:
@@ -489,23 +510,36 @@ def format_summary(summary):
 def _compute_rows(old, new, old_password, new_password, dpi, mode, render_a, render_b):
     if mode not in MODES:
         raise core.PdfManagerError(f"unknown compare mode {mode!r}; use {', '.join(MODES)}")
-    with progress.section(0, 3, "original"):
-        a = _analyze(old, old_password)
-    with progress.section(1, 3, "changed version"):
-        b = _analyze(new, new_password)
+    # pdfium's text leaves out form fields
+    fields_a, fields_b = _field_values(old, old_password), _field_values(new, new_password)
+    count_a, count_b = len(render_a), len(render_b)
+
+    def with_fields(runs_of_pages, fields):
+        pages = [page for run in runs_of_pages for page in run]
+        for number, page in enumerate(pages):
+            page["text"] = " ".join((page["text"] + " " + fields.get(number, "")).split())
+            page["blank"] = page["blank"] and not page["text"]
+        return pages
+
+    def job(crew):
+        a = with_fields(crew.map("analyze_old", workers.runs(range(count_a), crew.size), part=(0, 0.33)), fields_a)
+        b = with_fields(crew.map("analyze_new", workers.runs(range(count_b), crew.size), part=(0.33, 0.67)), fields_b)
+        scored = _align_scored(a, b)
+        asked = [(i, j, None if i is None or j is None else (a[i]["text"], b[j]["text"])) for i, j, *_ in scored]
+        found = [one for run in crew.map("changes", workers.runs(asked, crew.size), part=(0.67, 1)) for one in run]
+        return a, b, scored, found
+
+    a, b, scored_pairs, found = workers.over(
+        workers.how_many(count_a + count_b, 0.04 if mode == "text" else 0.05), "pdfmanager.compare:Comparing",
+        (str(old), old_password, str(new), new_password, dpi, mode), job)
     rows = []
-    scored_pairs = _align_scored(a, b)
-    for n, (i, j, conf, reordered) in enumerate(scored_pairs):
-        progress.check()
-        progress.report(2 * len(scored_pairs) + n, max(1, 3 * len(scored_pairs)), message="comparing pages")
+    for (i, j, conf, reordered), (removed, added, areas) in zip(scored_pairs, found):
         if i is None or j is None:
-            kind, removed, added, areas = ("added" if i is None else "removed"), [], [], []
+            kind = "added" if i is None else "removed"
             geom = {"size_changed": False, "orientation_changed": False}
             low_conf = False
         else:
-            removed, added = ([], []) if mode == "visual" else _word_changes(a[i]["text"], b[j]["text"])
             geom = _geometry_diff(a[i]["size"], b[j]["size"])
-            areas = [] if mode == "text" else _changed_areas(render_a.get(i), render_b.get(j))
             if mode == "text":
                 kind = "changed" if (removed or added) else "same"
             elif mode == "visual":

@@ -17,7 +17,7 @@ from collections import Counter
 from pypdf import PdfWriter
 from pypdf.generic import NameObject
 
-from pdfmanager import core
+from pdfmanager import core, workers
 
 LINE = re.compile(r"^(?P<indent>[ \t]*)(?:[-*•]\s*)?(?P<title>.*?)\s*\(p(?:age|\.)?\s*(?P<page>\d+)\)\s*$",
                   re.IGNORECASE)
@@ -130,12 +130,27 @@ def _lines(page):
     return [(s, " ".join(t.split()), y, b) for s, t, y, b in lines if t.strip()]
 
 
+class Reading:
+    """The lines of single pages, for workers.py."""
+
+    def __init__(self, path, password):
+        self.pages = core.open_pdf(path, password).pages
+
+    def close(self):
+        pass
+
+    def lines(self, indices):
+        return [_lines(self.pages[index]) for index in indices]
+
+
 def detect_headings(path, password=None, max_levels=3, limit=300):
     """Suggest bookmarks from the document's headings: lines set in a
     larger font than the body text. Text repeated on many pages (running
     headers and footers) is ignored. Returns bookmark items."""
-    reader = core.open_pdf(path, password)
-    pages = [_lines(page) for page in reader.pages]
+    count = len(core.open_pdf(path, password).pages)
+    pages = workers.over(
+        workers.how_many(count, 0.06), "pdfmanager.outline:Reading", (str(path), password),
+        lambda crew: [page for run in crew.map("lines", workers.runs(range(count), crew.size)) for page in run])
     chars = Counter()
     for lines in pages:
         for size, text, _, _ in lines:
