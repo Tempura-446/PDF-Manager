@@ -186,3 +186,27 @@ def test_cli_to_dxf_and_from_dxf_and_open_endpoint(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def _coded_pdf(path, codes, ranges):
+    """A page with ``codes`` in a font whose letters only its /ToUnicode tells."""
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(200, 200))
+        cmap = f"1 begincodespacerange <00> <FF> endcodespacerange\n1 beginbfrange\n{ranges}\nendbfrange".encode()
+        font = Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica, ToUnicode=pdf.make_stream(cmap))
+        page.Resources = Dictionary(Font=Dictionary(F1=pdf.make_indirect(font)))
+        page.Contents = pdf.make_stream(b"BT /F1 12 Tf 20 100 Td <" + codes.encode() + b"> Tj ET")
+        pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("codes, ranges, text", [
+    ("414243", "<41> <43> <0058>", "XYZ"),
+    ("414243", "<41> <43> [<0050> <0051> <00660069>]", "PQfi"),  # a list: one text per code
+    ("4142", "<41> <42> <D835DC00>", "\U0001d400\U0001d401"),    # beyond U+FFFF: two halves
+    ("4142", "<41> <41> <D800>\n<42> <42> <0052>", "AR"),        # half a character: as if not listed
+])
+def test_to_dxf_reads_letter_tables(tmp_path, codes, ranges, text):
+    out = tmp_path / "out.dxf"
+    dxf.pdf_to_dxf(_coded_pdf(tmp_path / "in.pdf", codes, ranges), out)
+    assert [t.dxf.text for t in ezdxf.readfile(out).modelspace().query("TEXT")] == [text]

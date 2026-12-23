@@ -183,6 +183,12 @@ def _pt_mul(m, x, y):
 
 # ---- Simple /ToUnicode CMap reader for PDF text extraction -----------------
 
+def _utf16(digits):
+    """The text ``digits`` (UTF-16, in hexadecimal) stand for; half a character is none."""
+    digits = "".join(digits.split())
+    return bytes.fromhex(digits.zfill(-(-len(digits) // 4) * 4)).decode("utf-16-be", errors="ignore")
+
+
 def _parse_tounicode(font_obj) -> dict[int, str]:
     cmap: dict[int, str] = {}
     if not isinstance(font_obj, Dictionary):
@@ -195,19 +201,21 @@ def _parse_tounicode(font_obj) -> dict[int, str]:
     except Exception:
         return cmap
     for block in re.findall(r"beginbfchar(.*?)endbfchar", text, re.S):
-        for src_h, dst_h in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block):
-            try:
-                cmap[int(src_h, 16)] = bytes.fromhex(dst_h).decode("utf-16-be", errors="ignore")
-            except Exception as _exc:
-                logging.getLogger("zpdf").debug("dxf._parse_tounicode: %s", _exc)
+        for src_h, dst_h in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f\s]+)>", block):
+            cmap[int(src_h, 16)] = _utf16(dst_h)
     for block in re.findall(r"beginbfrange(.*?)endbfrange", text, re.S):
-        for lo_h, hi_h, dst_h in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block):
-            try:
-                lo, hi, base = int(lo_h, 16), int(hi_h, 16), int(dst_h, 16)
-                for code in range(lo, min(hi + 1, lo + 256)):
-                    cmap[code] = chr(base + (code - lo))
-            except Exception as _exc:
-                logging.getLogger("zpdf").debug("dxf._parse_tounicode: %s", _exc)
+        # The text of the first code, or a list with a text for each.
+        for lo_h, hi_h, dst_h, each in re.findall(
+                r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f\s]+)>|\[(.*?)\])", block, re.S):
+            lo, hi = int(lo_h, 16), int(hi_h, 16)
+            if each:
+                for code, one in zip(range(lo, hi + 1), re.findall(r"<([0-9A-Fa-f\s]+)>", each)):
+                    cmap[code] = _utf16(one)
+                continue
+            first = _utf16(dst_h)
+            for n in range(min(hi - lo + 1, 256) if first else 0):
+                last = ord(first[-1]) + n
+                cmap[lo + n] = first[:-1] + ("" if 0xD800 <= last < 0xE000 or last > 0x10FFFF else chr(last))
     return cmap
 
 
