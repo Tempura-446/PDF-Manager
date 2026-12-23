@@ -460,3 +460,23 @@ def test_boxes_for_a_date_over_two_rows_are_not_ticks(tmp_path):
         for k, mark in enumerate("DDMMYYYY"):
             c.drawString(124.5 + 14 * k, 613, mark)
     assert [(f["type"], f["name"]) for f in _found(_page(tmp_path / "a.pdf", draw))] == [("text", "From"), ("text", "To")]
+
+
+def test_a_line_too_thin_to_show_in_a_small_picture_is_kept():
+    """(A border drawn through a clip thinner than a pixel, by a word processor.)"""
+    import numpy as np
+
+    line = (100.0, 20.0, 180.0, 1.0, 99.5, 100.5)
+    small, big = np.full((200, 200), 255, np.uint8), np.full((400, 400), 255, np.uint8)
+
+    def look(arr, closer):
+        return formdetect._visible_lines([line], [], arr, 1.0, closer)[0]
+    assert look(small, lambda: big) == []          # it's nowhere
+    assert look(small, lambda: None) == [line]     # too large a page to look closer: not given up
+    big[200, 40:360] = 0
+    assert look(small, lambda: big) == [line]
+    small[100, 20:180] = 0
+    assert look(small, lambda: pytest.fail("no need to look closer")) == [line]
+    small[100, 60:180] = 255                       # what shows of it, painted over from there
+    big[200, 120:360] = 255
+    assert look(small, lambda: big) == [(100.0, 20.0, 60.0, 1.0, 99.5, 100.5)]

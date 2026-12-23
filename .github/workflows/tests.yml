@@ -45,6 +45,7 @@ jobs:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     if: vars.PC_RUNNER != 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -81,6 +82,7 @@ jobs:
     name: OCR, PDF/A and Office (Tesseract, Ghostscript, LibreOffice)
     if: vars.PC_RUNNER != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -100,6 +102,7 @@ jobs:
     name: Android Unit Tests (JVM)
     if: vars.PC_RUNNER != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -117,6 +120,7 @@ jobs:
     name: Browser E2E & Screen Reader AXTree (Playwright Chromium)
     if: vars.PC_RUNNER != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

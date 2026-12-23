@@ -973,7 +973,6 @@ export const ReaderRender = (Base) => class extends Base {
   /** Resolves once the shown document's first page is on screen and the page is idle. */
   shown() { return new Promise((resolve) => { if (this.doc) this._whenShown(resolve); else resolve(); }); }
 
-  /** A signed document says so (and whether the signatures hold) in a bar. */
   /** Form fields' names for screen readers: pdf.js leaves its inputs
    *  unnamed (it puts the tooltip on the box around them). */
   async _nameFields(layer) {

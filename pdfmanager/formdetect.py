@@ -1184,30 +1184,48 @@ def _without_pictures(arr, pictures, printed, lines_known=False):
     return out
 
 
-def _visible(lines, arr, scale, pt):
-    """The lines (as drawn in the file) that show on the page: not those
-    clipped away or painted over since. One that shows in part is cut to it."""
+def _visible(line, arr, scale):
+    """What shows of a line (as drawn in the file) in a picture of the page,
+    ``scale`` times the line's coordinates; None when nothing does."""
     import numpy as np
 
     height, width = arr.shape
-    out = []
-    for line in lines:
-        _at, a, b, _t, lo, hi = line
-        x0, x1 = max(int(a * scale), 0), min(int(b * scale + 0.5), width)
-        y0, y1 = max(int(lo * scale) - 1, 0), min(int(hi * scale + 0.5) + 1, height)
-        if x1 - x0 < 2 or y1 <= y0:
-            continue
-        here = arr[y0:y1, x0:x1].min(axis=0)
-        # (Darker than one side of it is enough: it can be the edge of a shaded box.)
-        near = np.maximum(arr[max(y0 - 2, 0), x0:x1], arr[min(y1 + 1, height - 1), x0:x1])
-        shown = np.flatnonzero((here < 200) | (here.astype(np.int16) < near.astype(np.int16) - 6))
-        if len(shown) < 0.15 * (x1 - x0):
-            continue
-        first, last = (x0 + shown[0]) / scale, (x0 + shown[-1] + 1) / scale
-        if first - a > 3 * pt or b - last > 3 * pt:
-            line = (line[0], max(a, first), min(b, last), *line[3:])
-        out.append(line)
-    return out
+    _at, a, b, _t, lo, hi = line
+    x0, x1 = max(int(a * scale), 0), min(int(b * scale + 0.5), width)
+    y0, y1 = max(int(lo * scale) - 1, 0), min(int(hi * scale + 0.5) + 1, height)
+    if x1 - x0 < 2 or y1 <= y0:
+        return None
+    here = arr[y0:y1, x0:x1].min(axis=0)
+    # (Darker than one side of it is enough: it can be the edge of a shaded box.)
+    near = np.maximum(arr[max(y0 - 2, 0), x0:x1], arr[min(y1 + 1, height - 1), x0:x1])
+    shown = np.flatnonzero((here < 200) | (here.astype(np.int16) < near.astype(np.int16) - 6))
+    if len(shown) < 0.15 * (x1 - x0):
+        return None
+    first, last = (x0 + int(shown[0])) / scale, (x0 + int(shown[-1]) + 1) / scale
+    if first - a <= 3 * SCALE and b - last <= 3 * SCALE:
+        return line
+    return (line[0], max(a, first), min(b, last), *line[3:])
+
+
+def _visible_lines(flat, upright, arr, scale, closer):
+    """The lines that show on the page: not those clipped away or painted
+    over since. A thin one can be missing just because the page is drawn
+    small, so ``closer()`` (the page at twice the size, or None) is asked too."""
+    big = []
+
+    def look(line, turned):
+        seen = _visible(line, arr.T if turned else arr, scale)
+        if seen == line:
+            return line
+        if not big:
+            big.append(closer())
+        if big[0] is None:
+            return line
+        again = _visible(line, big[0].T if turned else big[0], 2 * scale)
+        return max((x for x in (seen, again) if x), key=lambda x: x[2] - x[1], default=None)
+
+    return [[x for x in (look(line, turned) for line in lines) if x]
+            for lines, turned in ((flat, False), (upright, True))]
 
 
 class _BlankCells:
@@ -1436,6 +1454,19 @@ def _line_field_span(words, fx0, fx1, ltop, lbottom, clear, page_h, pt):
     return y0, y1
 
 
+def _drawn(page, scale, turn):
+    """The page as a grayscale numpy array; None when that would be too large."""
+    width, height = page.get_size()
+    if abs(width * height) * scale * scale > core.MAX_RENDER_PIXELS:
+        return None
+    bitmap = page.render(scale=scale, grayscale=True, rotation=turn)
+    try:
+        arr = bitmap.to_numpy()
+        return (arr[:, :, 0] if arr.ndim == 3 else arr).copy()
+    finally:
+        bitmap.close()
+
+
 def _extract_page(page, textpage, quick=False):
     """Extract PDFium page data (text, vector paths, and grayscale numpy array)
     under PDFIUM_LOCK so pure-CPU analysis can run concurrently off-lock."""
@@ -1470,26 +1501,14 @@ def _extract_page(page, textpage, quick=False):
         arr = shapes = None
         if flat or upright or dotted or shaded or not quick:
             # (A tick box is 8 points wide: at 72 dpi its shape is gone.)
-            bitmap = page.render(scale=1 if quick else SCALE, grayscale=True, rotation=extra)
-            try:
-                raw_arr = bitmap.to_numpy()
-                if raw_arr.ndim == 3:
-                    raw_arr = raw_arr[:, :, 0]
-                arr = raw_arr.copy()
-            finally:
-                bitmap.close()
+            scale = 1 if quick else SCALE
+            arr = _drawn(page, scale, extra)
+            flat, upright = _visible_lines(flat, upright, arr, scale / SCALE, lambda: _drawn(page, 2 * scale, extra))
             # (A cell with a logo in it isn't empty: only shapes are looked for without.)
             shapes = arr if quick else _without_pictures(arr, seen["pictures"], seen["printed"], lines_known=True)
         return ("vector", page_w, page_h, words, chars, flat, upright, dotted, shaded, arr, shapes, to_pdf, quick)
 
-    bitmap = page.render(scale=SCALE, grayscale=True, rotation=extra)
-    try:
-        raw_arr = bitmap.to_numpy()
-        if raw_arr.ndim == 3:
-            raw_arr = raw_arr[:, :, 0]
-        arr = raw_arr.copy()
-    finally:
-        bitmap.close()
+    arr = _drawn(page, SCALE, extra)
     chars = [(box, ch) for w in words for ch, box in zip(w[4], w[5])]
     if seen["lines"] is None:
         if quick:
@@ -1514,9 +1533,6 @@ def _analyze_page(payload):
     if mode == "vector":
         ink = _Ink(arr, coord_scale=1.0 / SCALE if quick else 1.0) if arr is not None else None
         slant = 0
-        if arr is not None:
-            scale = 1.0 / SCALE if quick else 1.0
-            flat, upright = _visible(flat, arr, scale, pt), _visible(upright, arr.T, scale, pt)
     else:
         ink = _Ink(arr)
         flat, upright = _lines(arr, 6 * pt)
