@@ -39,6 +39,10 @@ DXF drawings that keep their curves:
 - **PDF to DXF also keeps dashed lines**, brings turned pages out upright, keeps the unit the PDF names, and puts text that the page doesn't show on a layer that is off.
 - **DXF to PDF draws more of the drawing**: blocks inside blocks, mirrored blocks, hatch patterns (they were solid colour), holes in hatches, dashed lines, and text at its right size and place. A drawing in feet and inches that doesn't name its unit is taken as inches.
 
+Closing the window:
+
+- **ZPDF ends when its window is closed right after opening (`gui.py`)**: with the Edge or Chrome window, for example just after an update, it could go on in the background for a minute and a half.
+
 ## 3.4.3
 
 An important fix for redacting by search, and fixes for forms, OCR packs and Android:

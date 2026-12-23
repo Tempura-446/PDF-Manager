@@ -166,9 +166,14 @@ def exercise(page, pdf):
 
 def app_log():
     try:
-        return (DATA / "app.log").read_text(encoding="utf-8")
+        return (DATA / "logs" / "zpdf.log").read_text(encoding="utf-8")
     except OSError:
-        return "(no app.log)"
+        return "(no zpdf.log)"
+
+
+def why_it_ended():
+    """What the app's log says about each time it closed."""
+    return [line for line in app_log().splitlines() if "closing: " in line]
 
 
 def stacks(token):
@@ -318,8 +323,34 @@ def run(mode):
     assert not (DATA / "instance.json").exists(), "instance.json should be removed when the app ends"
 
 
+def close_at_once(times=5):
+    """The Edge app window, closed as soon as it shows the app: its goodbye
+    can get lost then, and the app must end all the same."""
+    assert not ours(), f"something of the app is already running: {ours()}"
+    for n in range(1, times + 1):
+        before = len(why_it_ended())
+        proc = start("app-window")
+        wait_for(debugging_ready, 90, "the window's debugging port")
+        with sync_playwright() as p:
+            _browser, page = connect_app(p)
+            page.wait_for_selector('.tools button[data-op="rotate"]', state="attached", timeout=30000)
+            page.close()
+        closed = time.monotonic()
+        try:
+            proc.wait(60)
+        except subprocess.TimeoutExpired:
+            pass
+        log(f"round {n}: ended after {time.monotonic() - closed:.1f}s:", why_it_ended()[before:])
+        no_leftovers(f"closing the window at once (round {n})")
+
+
 if __name__ == "__main__":
     if sys.platform != "win32":
         sys.exit("Windows only")
-    run(sys.argv[1] if len(sys.argv) > 1 else "desktop")
+    how = sys.argv[1] if len(sys.argv) > 1 else "desktop"
+    if how == "close-at-once":
+        close_at_once()
+    else:
+        run(how)
+        log("why it ended:", why_it_ended())
     log("passed")

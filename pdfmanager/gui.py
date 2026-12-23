@@ -635,7 +635,7 @@ def serve(port=0, open_browser=True, open_paths=(), exit_when_closed=False, acti
 
 
 def wait_until_closed(handler, proc=None, idle=300, idle_handed_off=90, poll=0.5, grace=2.0,
-                      handoff=5.0):
+                      handoff=5.0, browsers=None, silent=20.0):
     """Block until the app's pages are gone.
 
     Each page says when its window closes (/api/bye) and otherwise pings the
@@ -651,12 +651,20 @@ def wait_until_closed(handler, proc=None, idle=300, idle_handed_off=90, poll=0.5
     the pages' signals count. A browser that keeps running in the background
     after its window is closed (Edge does) doesn't keep the app alive.
 
+    A window closed in those first seconds looks the same as one handed
+    over, and its goodbye can get lost as the browser ends. So when no page
+    has been heard from for ``silent`` seconds (longer than between two
+    pings), ``browsers`` is asked for the processes of any browser that has
+    the window: none, and the app is closed; None, and it can't be told. It
+    can take seconds, so it's asked again only once those have ended.
+
     Time the computer spent asleep doesn't count: on Windows the clock
     keeps running through sleep, but the pages can't have pinged, so a
     poll that comes back much later than asked moves their timestamps on
     by the gap, and they get the usual ``idle`` seconds to be heard from."""
     started = last_poll = time.monotonic()
     exited_at = None
+    having = []  # the browser processes that were found to have the window
     pages = getattr(handler, "pages", None)
     if pages is None:
         pages = {}
@@ -704,6 +712,15 @@ def wait_until_closed(handler, proc=None, idle=300, idle_handed_off=90, poll=0.5
             if exited_at - started > handoff + poll or quiet > idle_handed_off:
                 _log(f"closing: the browser exited (after {exited_at - started:.1f}s; quiet {quiet:.0f}s)")
                 return
+            if browsers is not None and quiet > silent and not any(privacy._alive(pid) for pid in having):
+                heard = handler.last_seen
+                having = browsers()
+                last_poll = time.monotonic()  # (that was no sleep)
+                if having is None:
+                    browsers, having = None, []
+                elif not having and handler.last_seen == heard:
+                    _log(f"closing: no browser has the window any more (quiet {quiet:.0f}s)")
+                    return
         elif quiet > idle:
             _log(f"closing: no page heard from for {quiet:.0f}s")
             return
@@ -1342,7 +1359,7 @@ def run_app_window(port=0, open_paths=(), action=None, lan=False):
     _register_instance(server, "app-window", browser=browser, profile=profile)
     _log(f"app window: {browser} on port {server.server_address[1]}, profile {profile}")
     try:
-        wait_until_closed(server.RequestHandlerClass, proc)
+        wait_until_closed(server.RequestHandlerClass, proc, browsers=lambda: _profile_processes(profile, Path(browser).name))
     except KeyboardInterrupt:
         pass
     _unregister_instance(server)
@@ -1357,15 +1374,23 @@ def run_app_window(port=0, open_paths=(), action=None, lan=False):
     return True
 
 
+def _profile_pattern(profile):
+    """What the command line of a browser with this profile has in it on
+    Windows. (The whole argument: a prefix would also match
+    "...window-9000". A browser that starts itself again, or its helpers,
+    puts the quotes around the folder only.)"""
+    folder = re.sub(r"([\\.^$|?*+()\[\]{}])", r"\\\1", str(profile))
+    return f'--user-data-dir="?{folder}("|\\s|$)'
+
+
 def _profile_processes(profile, exe=None):
     """Ids of browser processes running with this profile (Edge and Chrome
-    may keep running in the background after their last window closes).
+    may keep running in the background after their last window closes), or
+    None if that can't be told.
     ``exe`` (e.g. "msedge.exe") narrows the search, which is much quicker
     on Windows."""
     marker = f"--user-data-dir={profile}"
     if sys.platform == "win32":
-        # The whole argument (a prefix would also match "...window-9000").
-        pattern = re.sub(r"([\\.^$|?*+()\[\]{}])", r"\\\1", marker) + '("|\\s|$)'
         where = f"-Filter \"Name = '{exe}'\" " if exe and re.fullmatch(r"[\w.-]+", exe) else ""
         script = (f"Get-CimInstance Win32_Process {where}| Where-Object {{ $_.CommandLine -and "
                   "($_.CommandLine -match $env:PDFM_PROFILE_RE) } | "
@@ -1374,22 +1399,24 @@ def _profile_processes(profile, exe=None):
         try:
             out = subprocess.run([office.powershell_exe(), "-NoProfile", "-NonInteractive", "-Command", script],
                                  capture_output=True, text=True, timeout=20,
-                                 env={**os.environ, "PDFM_PROFILE_RE": pattern},
+                                 env={**os.environ, "PDFM_PROFILE_RE": _profile_pattern(profile)},
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.TimeoutExpired) as exc:
             _log(f"profile processes: {exc}")
-            return []
+            return None
         pids = [int(p) for p in out.stdout.split() if p.isdigit()]
         _log(f"profile processes ({exe or 'any'}): {pids} in {time.monotonic() - started:.1f}s"
              + (f"; stderr: {out.stderr.strip()[:200]}" if out.stderr.strip() else ""))
-        return pids
+        return pids if pids or not (out.returncode or out.stderr.strip()) else None
     if sys.platform == "darwin" or not Path("/proc").is_dir():
         pattern = re.compile(re.escape(marker) + r"(?:\s|$)")
         try:
             out = subprocess.run(["ps", "-axo", "pid=,command="],
                                  capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
-            return []
+            return None
+        if out.returncode:
+            return None
         pids = []
         for line in out.stdout.splitlines():
             parts = line.strip().split(None, 1)
@@ -1419,7 +1446,7 @@ def _close_browser(proc, profile, exe=None):
             proc.kill()
     # A browser started earlier with this profile (e.g. kept running in the
     # background by Edge) may still be there.
-    for pid in _profile_processes(profile, exe):
+    for pid in _profile_processes(profile, exe) or []:
         if pid == os.getpid():
             continue
         try:

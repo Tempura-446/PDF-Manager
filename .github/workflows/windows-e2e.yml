@@ -82,6 +82,9 @@ jobs:
       - name: Use the app in the Edge app window (and restart it)
         run: python tests/e2e/windows_e2e.py app-window
 
+      - name: Close the Edge app window as soon as it opens
+        run: python tests/e2e/windows_e2e.py close-at-once
+
       - name: Uninstall like Settings > Apps, with scripts limited
         shell: cmd
         run: |
@@ -113,7 +116,7 @@ jobs:
         shell: pwsh
         run: |
           Get-ChildItem "$env:LOCALAPPDATA\PDF Manager" -Recurse -Depth 1 -ErrorAction SilentlyContinue | Select-Object FullName, Length
-          foreach ($f in @("window-error.txt", "instance.json")) {
+          foreach ($f in @("window-error.txt", "instance.json", "logs\zpdf.log")) {
             $p = "$env:LOCALAPPDATA\PDF Manager\$f"
             if (Test-Path $p) { "--- $f"; Get-Content $p }
           }
