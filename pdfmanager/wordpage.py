@@ -11,7 +11,9 @@ page's own baselines. Pictures and other drawn things stay at their place
 behind the text; page headers and footers and turned text have a place of
 their own too. docxwrite.py writes what this module works out."""
 
+import bisect
 import io
+import math
 import re
 import statistics
 from pathlib import Path
@@ -31,16 +33,44 @@ PICTURE_DPI = 200
 KNOWN = {"Arial": 0.278, "Times New Roman": 0.25, "Courier New": 0.6, "Calibri": 0.226, "Cambria": 0.22,
          "Verdana": 0.352, "Georgia": 0.241, "Tahoma": 0.313, "Trebuchet MS": 0.301, "Segoe UI": 0.274,
          "Consolas": 0.55, "Candara": 0.212, "Constantia": 0.25, "Corbel": 0.2, "Century Gothic": 0.277,
-         "Comic Sans MS": 0.299, "Garamond": 0.25, "Palatino Linotype": 0.25, "Book Antiqua": 0.25}
+         "Comic Sans MS": 0.299, "Garamond": 0.25, "Palatino Linotype": 0.25, "Book Antiqua": 0.25,
+         "Segoe UI Symbol": 0.274}
 _KNOWN = {name.replace(" ", "").lower(): name for name in KNOWN}
 _AFM = {"Arial": ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"),
         "Times New Roman": ("Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"),
         "Courier New": ("Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique")}
+# Letters of symbol fonts, which PDFs give as private codes, as the signs
+# they show, in a font that has them.
+SIGNS = "Segoe UI Symbol"
+_SIGNS = {
+    "Wingdings": {0x6C: "●", 0x6E: "■", 0x6F: "☐", 0x70: "❐", 0x71: "❑", 0x72: "❒", 0x73: "⬧", 0x74: "⧫", 0x75: "◆",
+                  0x76: "❖", 0x77: "⬥", 0x78: "⌧", 0x9F: "•", 0xA1: "○", 0xA4: "◉", 0xA6: "❍", 0xA7: "▪", 0xA8: "☐",
+                  0xAB: "★", 0xD8: "➢", 0xDC: "➲", 0xDF: "←", 0xE0: "→", 0xE1: "↑", 0xE2: "↓", 0xE8: "➔", 0xF0: "⇨",
+                  0xFB: "✗", 0xFC: "✓", 0xFD: "☒", 0xFE: "☑", 0x28: "☎", 0x2A: "✉", 0x21: "✏", 0x22: "✂", 0x46: "☞"},
+    "Webdings": {0x61: "✓", 0x63: "☐", 0x67: "■", 0x6E: "●", 0x72: "✗", 0x3D: "◀", 0x34: "▶", 0x35: "▲", 0x36: "▼"},
+    "Symbol": {0xB7: "•", 0xE7: "—", 0xBE: "—", 0xA8: "♦", 0xD0: "∠", 0xA3: "≤", 0xB3: "≥", 0xB1: "±", 0xB4: "×",
+               0xB0: "°", 0xAE: "→", 0xAC: "←", 0xAD: "↑", 0xAF: "↓", 0xD7: "⋅", 0xB9: "≠", 0xA5: "∞", 0xD2: "®",
+               0xD3: "©", 0xD4: "™", 0xE2: "®", 0xE3: "©", 0xE4: "™"},
+}
+_BOXES = re.compile("[☐☑☒□❏❐❑❒◻◽]")
 _LEADER = re.compile(r"([._…])(?: ?\1){4,}")
 
 
 class Scanned(Exception):
     """The file is a scan with recognised text: its text is better flowed."""
+
+
+def _signs(chars):
+    """Letters of symbol fonts as the signs they show."""
+    for c in chars:
+        code = ord(c.text[0])
+        if c.family in ("Wingdings", "Webdings", "Symbol") or 0xF000 <= code <= 0xF8FF:
+            table = _SIGNS.get(c.family, _SIGNS["Symbol"])
+            sign = table.get(code & 0xFF if code >= 0xF000 or c.family != "Symbol" else -1)
+            if sign:
+                c.text = sign
+        if _BOXES.match(c.text) or (len(c.text) == 1 and "\u2300" <= c.text <= "\u2bff"):
+            c.family, c.bold, c.italic = SIGNS, False, False
 
 
 # -- the width of text --------------------------------------------------------------
@@ -49,42 +79,54 @@ class _Type:
     """How each font of the file is written in Word, and how wide its text is."""
 
     def __init__(self):
-        self.seen = {}    # (family, bold, italic): [width in the PDF, width in the stand-in]
-        self.names = {}
+        self.names, self.steps, self.scales = {}, {}, {}
 
     def name(self, family):
         """(the font to name in Word, whether it's a stand-in)"""
         if family not in self.names:
-            known = _KNOWN.get(family.replace(" ", "").lower())
+            known = _KNOWN.get(family.strip("*").replace(" ", "").lower())
             kind = fonts.kind_of(family)
             self.names[family] = (known, False) if known else (
                 "Times New Roman" if kind == "serif" else "Courier New" if kind == "mono" else "Arial", True)
         return self.names[family]
 
+    def learn(self, lines):
+        """Note how far the letters of ``lines`` are from the next ones: their
+        width (the box pdfium has for a slanted letter is wider)."""
+        for line in lines:
+            for a, b in zip(line.chars, line.chars[1:]):
+                if not b.space and a.size == b.size and not _same_box(a, b) and b.x0 > a.x0:
+                    self.steps.setdefault((a.family, a.bold, a.italic, a.text), []).append((b.x0 - a.x0) / a.size)
+
+    def learned(self):
+        """All pages are seen: settle the width of each letter, and of each
+        font compared with its stand-in's."""
+        widths = {key: statistics.median(steps) for key, steps in self.steps.items()}
+        totals = {}
+        for (family, bold, italic, text), width in widths.items():
+            name, stand_in = self.name(family)
+            plain = self._plain(name, bold, italic, text) if stand_in and text.isalnum() else None
+            if plain:
+                total = totals.setdefault((family, bold, italic), [0.0, 0.0, 0])
+                count = len(self.steps[family, bold, italic, text])
+                total[0], total[1], total[2] = total[0] + width * count, total[1] + plain * count, total[2] + count
+        for key, (pdf, plain, count) in totals.items():
+            percent = round(100 * pdf / plain)
+            self.scales[key] = 100 if count < 5 or abs(percent - 100) <= 1 else max(50, min(180, percent))
+        self.steps = widths
+
     @staticmethod
-    def _plain(name, c):
+    def _plain(name, bold, italic, text):
+        """The width of ``text`` in one of the three plain fonts, or None."""
         from reportlab.pdfbase import pdfmetrics
 
-        try:
-            return pdfmetrics.stringWidth(c.text, _AFM[name][c.bold + 2 * c.italic], 1.0)
-        except Exception:  # a letter the metrics don't have
-            return (c.x1 - c.x0) / c.size
-
-    def learn(self, chars):
-        for before, c in zip([None, *chars], chars):
-            name, stand_in = self.name(c.family)
-            if stand_in and c.text.isascii() and c.text.isalnum() and not _same_box(before, c):
-                total = self.seen.setdefault((c.family, c.bold, c.italic), [0.0, 0.0])
-                total[0] += (c.x1 - c.x0) / c.size
-                total[1] += self._plain(name, c)
+        if name not in _AFM or not text.isascii() and not text.encode("cp1252", "ignore"):
+            return None
+        return pdfmetrics.stringWidth(text, _AFM[name][bold + 2 * italic], 1.0)
 
     def scale(self, c):
         """The width of letters like ``c``, in percent of the stand-in's."""
-        pdf, plain = self.seen.get((c.family, c.bold, c.italic), (0, 0))
-        if plain < 5:
-            return 100
-        percent = round(100 * pdf / plain)
-        return 100 if abs(percent - 100) <= 1 else max(50, min(180, percent))
+        return self.scales.get((c.family, c.bold, c.italic), 100)
 
     def width(self, chars):
         """The width of ``chars`` (spaces between them too) as Word sets them."""
@@ -96,7 +138,9 @@ class _Type:
             if before is not None and c.space:
                 total += KNOWN[name] * size * scale
             if not _same_box(before, c):
-                total += self._plain(name, c) * size * scale if stand_in else (c.x1 - c.x0) * size / c.size
+                plain = self._plain(name, c.bold, c.italic, c.text)
+                total += size * (plain * scale if plain is not None else
+                                 self.steps.get((c.family, c.bold, c.italic, c.text), (c.x1 - c.x0) / c.size))
             before = c
         return total
 
@@ -176,6 +220,7 @@ class _Reader:
         self.used = set()       # things drawn that are part of the text or a table
         self.under = set()      # ids of underlined characters
         self.blanks = {}        # id(line): [_Piece], the lines to write on beside it
+        self.squeeze = {}       # id(line): twips to add to each letter to end it where it did
         self.labels = []        # (Line): text with a place of its own
         self.item = False       # whether the last paragraph was a list item
 
@@ -236,12 +281,18 @@ class _Reader:
         return id(line) in self.blanks or bool(_LEADER.search(line.text))
 
     def thing(self, block):
-        """A layout.Block as a _Thing; a line with a leader ends its paragraph."""
+        """A layout.Block as a _Thing. A line with a leader ends its
+        paragraph, a box to tick starts one; and where most lines are
+        paragraphs of their own (a list, a column of a table), a longer line
+        doesn't go on in the next that starts with a capital or a figure."""
         paragraphs = []
+        single = sum(1 for p in block.paragraphs if len(p) == 1)
+        listed = len(block.lines) >= 4 and single >= 0.6 * len(block.paragraphs) and single >= 2
         for para in block.paragraphs:
             paragraphs.append([])
             for line in para:
-                if paragraphs[-1] and self._has_leader(paragraphs[-1][-1]):
+                if paragraphs[-1] and (self._has_leader(paragraphs[-1][-1]) or _BOXES.match(line.text)
+                                       or (listed and not line.text[0].islower())):
                     paragraphs.append([])
                 paragraphs[-1].append(line)
         return self._boxed(paragraphs, block.align, block.spacing)
@@ -495,6 +546,8 @@ class _Reader:
     def _centred(self, lines, thing, x0, x1, level):
         middle = statistics.fmean((ln.x0 + ln.x1) / 2 for ln in thing.lines)
         rows, room, breaks = self._fit(lines, None, None)
+        if len(lines) == 1:  # nothing to break it for
+            room = max(room, 2 * min(middle - x0, x1 - middle))
         gaps = [b.base - a.base for a, b in zip(lines, lines[1:])]
         return _Text(rows, [ln.base for ln in lines], max(ln.main_size for ln in lines), middle - room / 2 - x0,
                      x1 - middle - room / 2, 0, "center", statistics.fmean(gaps) if gaps else None, level=level,
@@ -523,16 +576,15 @@ class _Reader:
         if room is None:
             room = max(width)
             most = min(longer, default=room * 1.02 + 2)
-            room += max(0.4, min(0.5 * (most - room), 0.6 * lines[0].size)) if most > room else 0.4
+            room += max(0.4, min(0.5 * (most - room), lines[0].size)) if most > room else 0.4
         breaks, slack = set(), 0.003 * room + 0.15
-        self.squeeze = getattr(self, "squeeze", {})
         for k, line in enumerate(lines):
             count = max(1, len(line.chars) - 1 + sum(c.space for c in line.chars[1:]))
             if width[k] > room - slack:
-                self.squeeze[id(line)] = max(-1.0, (room - slack - width[k]) / count)
+                self.squeeze[id(line)] = math.floor((room - slack - width[k]) / count * TW)
             elif k < len(longer) and longer[k] <= room + slack:
-                wider = (room + 2 * slack - longer[k]) / count
-                if longer[k] - width[k] > 3 * slack and wider * count <= 0.04 * room:
+                wider = math.ceil((room + slack - longer[k]) / count * TW)
+                if width[k] + wider * count / TW <= room - slack and wider * count / TW <= 0.04 * room:
                     self.squeeze[id(line)] = wider
                 else:
                     breaks.add(k)
@@ -588,15 +640,15 @@ class _Reader:
                 main = line.main_size
                 if piece.leader:
                     look = self.look(line.chars[0], main)._replace(under=False, raised=0, href=None, spacing=0)
-                    apart = n and piece.x0 - row[n - 1].x1 > 0.4 * node.size
-                    add("\t\t" if apart else "\t", look)
+                    gap = piece.x0 - row[n - 1].x1 if n else 0
+                    add("\t\t" if gap > 0.4 * node.size else " \t" if gap > 0.15 * node.size else "\t", look)
                     continue
                 spacing = self._spacing(piece, node)
                 for i, c in enumerate(piece.chars):
                     look = self.look(c, main, spacing)
                     if i == 0 and n:
                         close = row[n - 1].leader and piece.x0 - row[n - 1].x1 < 0.6 * node.size
-                        add(" " if close else "\t", out[-1].look if out else look)
+                        add(" " if close else "\t", (out[-1].look if out else look)._replace(under=False, href=None))
                     elif c.space and i:
                         before = out[-1].look if out else look
                         add(" ", before if before.raised == 0 else look._replace(raised=0))
@@ -620,18 +672,18 @@ class _Reader:
 
     def _spacing(self, piece, node):
         """Twips to add to each letter so that the text is as wide as it was."""
-        points = getattr(self, "squeeze", {}).get(id(piece.line))
+        twips = self.squeeze.get(id(piece.line))
         count = len(piece.chars) - 1 + sum(c.space for c in piece.chars[1:])
-        if points is None:
+        if twips is None:
             if len(node.rows) > 1 or count < 1:
                 return 0
             wide = self.type.width(piece.chars)
             goal = piece.chars[-1].x1 - piece.chars[0].x0
             if abs(goal - wide) <= max(0.6, 0.012 * goal):
                 return 0
-            points = (goal - wide) / count
-        size = piece.line.size
-        return int(max(-0.12 * size, min(size, points)) * TW // 1)
+            twips = math.floor((goal - wide) / count * TW)
+        size = piece.line.size * TW
+        return max(-round(0.12 * size), min(round(size), twips))
 
 
 def _line_of(piece):
@@ -648,16 +700,24 @@ def _tw(points):
 
 
 def _low(node):
-    return node.top if not isinstance(node, _Text) or node.spacing is None else node.bases[0] - UP * node.spacing
+    """Where a node starts when it has all the room it wants."""
+    if not isinstance(node, _Text):
+        return node.top
+    return node.bases[0] - UP * (node.spacing if node.spacing and len(node.rows) > 1 else NATURAL * node.size)
 
 
-def _settle(reader, nodes, top, x0, x1, bottom=None, fills=None):
+def _settle(reader, nodes, top, x0, x1, bottom=None, fills=None, page=False):
     """[Para | Table] for the nodes of a region that starts at ``top``, and
-    where they end; ``bottom``: where the region does."""
+    where they end; ``bottom``: where the region does. ``page``: the region
+    is a page. Word drops the space above the first paragraph after a page
+    break, so an empty line of that height takes its place."""
     out, y = [], _tw(top)
     for k, node in enumerate(nodes):
         follows = _low(nodes[k + 1]) if k + 1 < len(nodes) else bottom
         if isinstance(node, _Text):
+            if page and not out and _tw(_low(node)) - y >= TW:
+                out.append(Para(line=_tw(_low(node)) - y))
+                y = _tw(_low(node))
             y = _settle_text(reader, out, node, y, follows)
             continue
         gap = _tw(node.top) - y
@@ -701,14 +761,14 @@ def _grid_table(reader, node, y, x0, fills):
         while c < len(xs) - 1:
             cell, content = owner[r, c]
             left, top, right, bottom = grid.cell_box(cell)
-            borders = {side: (width, layout.hex_color(color)) for side, (width, color) in cell.borders.items()
-                       if (side != "top" or r == cell.row) and (side != "bottom" or r == cell.row + cell.rows - 1)}
+            borders = {side: (width, layout.hex_color(color)) for side, (width, color) in cell.borders.items()}
             merge = None if cell.rows == 1 else "restart" if r == cell.row else "continue"
             made = []
-            if r == cell.row:
-                made, _ = _settle(reader, content, top, left, right, bottom - 0.5, fills)
+            above, below = (cell.borders.get(side, (0,))[0] for side in ("top", "bottom"))
+            if r == cell.row:  # what is in it starts under the line above it
+                made, _ = _settle(reader, content, top + above, left, right, bottom - below - 0.3, fills)
             if not made:
-                made = [Para(line=max(TW, min(_tw(12), height - 30)), left=60)]
+                made = [Para(line=max(TW, min(_tw(12), height - _tw(above + below + 0.5))), left=60)]
             cells.append(Cell(made, cell.cols, merge, borders, fills(grid.cell_box(cell)) if fills else None))
             c += cell.cols
         rows.append((height, cells))
@@ -745,7 +805,7 @@ def _pack(image):
 def _placed(doc, index, page, things, used):
     """The drawn things not taken into the text or a table: shapes, and
     pictures of what isn't lines and boxes."""
-    rest = [t for k, t in enumerate(things) if k not in used] if things is not None else None
+    rest = _joined(t for k, t in enumerate(things) if k not in used) if things is not None else None
     if not doc.has_background(index):
         rest = [t for t in rest or [] if not isinstance(t, drawn.Art)]
         return [_shape(t) for t in rest][:MOST_SHAPES]
@@ -780,9 +840,39 @@ def _placed(doc, index, page, things, used):
     return out
 
 
+def _joined(things):
+    """Things with the pieces of one line, drawn end to end or twice, as one."""
+    out, lines = [], {}
+    for t in things:
+        if not isinstance(t, drawn.Stroke) or t.dashed:
+            out.append(t)
+            continue
+        at, a, b = (t.y0, t.x0, t.x1) if t.level else (t.x0, t.y0, t.y1)
+        for near in (round(at * 2) - 1, round(at * 2), round(at * 2) + 1):
+            for k in lines.get((t.level, near, t.color), ()):
+                o = out[k]
+                oa, ob = (o.x0, o.x1) if o.level else (o.y0, o.y1)
+                if abs((o.y0 if o.level else o.x0) - at) <= 0.35 and a <= ob + 0.6 and b >= oa - 0.6:
+                    a, b, wide = min(a, oa), max(b, ob), max(o.width, t.width)
+                    out[k] = (o._replace(x0=a, x1=b, width=wide) if o.level else o._replace(y0=a, y1=b, width=wide))
+                    break
+            else:
+                continue
+            break
+        else:
+            lines.setdefault((t.level, round(at * 2), t.color), []).append(len(out))
+            out.append(t)
+    return out
+
+
 def _shape(t):
     if isinstance(t, drawn.Stroke):
-        return Shape(t.x0, t.y0, t.x1, t.y1, None, layout.hex_color(t.color), t.width, t.dashed)
+        color, half = layout.hex_color(t.color), t.width / 2
+        if t.dashed:
+            return Shape(t.x0, t.y0, t.x1, t.y1, None, color, t.width, True)
+        # A thin bar: LibreOffice turns some lines without a width on their side.
+        return (Shape(t.x0, t.y0 - half, t.x1, t.y0 + half, color) if t.level else
+                Shape(t.x0 - half, t.y0, t.x0 + half, t.y1, color))
     return Shape(t.x0, t.y0, t.x1, t.y1, layout.hex_color(t.fill) if t.fill else None,
                  layout.hex_color(t.stroke) if t.stroke else None, t.width)
 
@@ -873,15 +963,71 @@ def _into_cells(found, lines):
     return outer, loose
 
 
-def _frame(reader, lines, page):
-    """A running header or footer as a paragraph with a place of its own."""
-    lines = sorted(lines, key=lambda ln: ln.x0)
-    x0, x1 = min(reader._reach(ln)[0] for ln in lines), max(reader._reach(ln)[1] for ln in lines)
-    node = reader._row(lines, x0, x1 + 4)
-    node.align, node.left, node.right = "left", 0, 0
-    line = round(NATURAL * _tw(node.size))
-    return Para(reader.runs(node), line, 0, tabs=[(_tw(at), kind, leader) for at, kind, leader in node.tabs],
-                frame=(_tw(x0), _tw(node.bases[0]) - round(UP * line), _tw(x1 - x0 + 6), line))
+def _with_labels(grid, loose, others):
+    """Whether lines right beside a grid name its rows: then it gets a column
+    without borders for them."""
+    x0, y0, x1, y1 = grid.box
+    for side in (0, 1):
+        near = [ln for ln in loose if y0 <= ln.base - 0.3 * ln.size <= y1 and (ln.x1 <= x0 + 1 if side == 0 else
+                                                                               ln.x0 >= x1 - 1)]
+        if not near or len(near) < 0.5 * (len(grid.ys) - 1) or len(grid.ys) < 4:
+            continue
+        a, b = min(ln.x0 for ln in near), max(ln.x1 for ln in near)
+        if b - a > 0.35 * (x1 - x0) or any(g.box[1] < y1 and g.box[3] > y0 and g.box[0] < b and g.box[2] > a
+                                           for g in others):
+            continue
+        rows = [bisect.bisect_right(grid.ys, ln.base - 0.3 * ln.size) - 1 for ln in near]
+        if any(not (grid.ys[max(0, r)] - 1 <= ln.base - 0.8 * ln.size
+                    and ln.base + 0.15 * ln.size <= grid.ys[min(r + 1, len(grid.ys) - 1)] + 1)
+               for ln, r in zip(near, rows)):
+            continue  # not set row by row
+        for cell in grid.cells:
+            cell.col += side == 0
+        extra = 0 if side == 0 else len(grid.xs) - 1
+        grid.xs = [a - 2, *grid.xs] if side == 0 else [*grid.xs, b + 2]
+        grid.cells += [grids.Cell(r, extra, 1, 1, {}) for r in range(len(grid.ys) - 1)]
+        grid.cells.sort(key=lambda cell: (cell.row, cell.col))
+        grid.box = (grid.xs[0], y0, grid.xs[-1], y1)
+        return True
+    return False
+
+
+def _apart(heads, lines, found):
+    """The lines of ``heads`` with nothing of the page's own text or tables at
+    their height (which would have to go around them)."""
+    heads = list(heads)
+    while True:
+        others = [(ln.base - 0.96 * ln.size, ln.base + 0.24 * ln.size) for ln in lines if ln not in heads]
+        others += [(g.box[1], g.box[3]) for g in found]
+        clear = [ln for ln in heads if not any(a < ln.base + 0.24 * ln.size and b > ln.base - 0.96 * ln.size
+                                               for a, b in others)]
+        if len(clear) == len(heads):
+            return heads
+        heads = clear
+
+
+def _near(rows):
+    """Rows of a header or footer in groups of rows close to each other."""
+    groups = []
+    for row in rows:
+        if groups and row[0].base - groups[-1][-1][0].base <= 2.5 * row[0].size:
+            groups[-1].append(row)
+        else:
+            groups.append([row])
+    return groups
+
+
+def _frame(reader, rows):
+    """A running header or footer: paragraphs in one place of their own."""
+    reach = [reader._reach(ln) for row in rows for ln in row]
+    x0, x1 = min(r[0] for r in reach) - 1, max(r[1] for r in reach) + 6
+    nodes = [reader._row(row, x0, x1) for row in rows]
+    top = _low(nodes[0])
+    paras, end = _settle(reader, nodes, top, x0, x1)
+    for para in paras:
+        para.frame = (_tw(x0), _tw(top), _tw(x1 - x0), end - _tw(top))
+        para.right = 0
+    return paras
 
 
 def _label(reader, line):
@@ -917,15 +1063,17 @@ def read(doc, page, type_, writer, running, numbers, margins):
     turned = [ln for ln in page.lines if ln.angle != 0]
     boxes = [(ln.x0, ln.base - 0.7 * ln.size, ln.x1, ln.base) for ln in lines]
     found, reader.used = grids.find(things or [], boxes)
-    heads = [ln for ln in lines if id(ln) in running]
-    lines = [ln for ln in lines if id(ln) not in running]
+    heads = _apart([ln for ln in lines if id(ln) in running], lines, found)
+    lines = [ln for ln in lines if ln not in heads]
     reader.rules(lines + heads)
     outer, loose = _into_cells(found, lines)
+    if any(_with_labels(grid, loose, [g for g in outer if g is not grid]) for grid in outer):
+        outer, loose = _into_cells(found, lines)
     left, top, right, _ = margins
     x0, x1 = left, page.width - right
     nodes = reader.nodes(loose, outer, x0, x1) if loose or outer else []
-    body, _ = _settle(reader, nodes, top, x0, x1, page.height, _tints(doc, index, page) if found else None)
-    frames = [_frame(reader, row, page) for row in reader._rows_of(heads)]
+    body, _ = _settle(reader, nodes, top, x0, x1, page.height, _tints(doc, index, page) if found else None, True)
+    frames = [para for group in _near(reader._rows_of(heads)) for para in _frame(reader, group)]
     placed = _placed(doc, index, page, things, reader.used)
     placed += [_label(reader, ln) for ln in turned + reader.labels]
     return Sheet(page.width, page.height, body, frames, placed)
@@ -959,7 +1107,9 @@ def convert(path, output, password=None, pages=None):
             progress.report(n, 2 * len(doc.indices), "page")
             page = doc.page(index)
             read_.append(page)
-            type_.learn(page.chars)
+            _signs(page.chars)
+            _shown(page)
+            type_.learn(page.lines)
             for c in page.chars:
                 key = (type_.name(c.family)[0], round(c.size * 2))
                 looks[key] = looks.get(key, 0) + 1
@@ -968,20 +1118,49 @@ def convert(path, output, password=None, pages=None):
                 sizes[round(line.main_size)] = sizes.get(round(line.main_size), 0) + len(line.chars)
         if hidden > shown:
             raise Scanned
+        type_.learned()
         body = max(sizes, key=sizes.get) if sizes else 12
         running, kept = webpage._running([(p, None) for p in read_], body)
         plain = Look(*max(looks, key=looks.get)) if looks else Look()
         bold = _mostly_bold(read_)
-        left, top, right = _margins(read_, running | kept)
+        heads = _heads(read_, running | kept)
+        left, top, right = _margins(read_, heads)
         numbers = {page.number: n + 1 for n, page in enumerate(read_)}
         sheets, title = [], doc.title
         for n, page in enumerate(read_):
             progress.report(len(read_) + n, 2 * len(read_), "page")
             writer = webpage._Writer(body, bold, numbers, page, kept)
-            sheets.append(read(doc, page, type_, writer, running | kept, numbers, (left, top, right, 0)))
+            sheets.append(read(doc, page, type_, writer, heads, numbers, (left, top, right, 0)))
         lang = doc.lang
     return docxwrite.write(sheets, output, plain, title or Path(path).stem, lang,
                            (_tw(left), _tw(top), _tw(right), 0))
+
+
+def _heads(pages, running):
+    """ids of the lines of page headers and footers: ``running``, and what
+    else is at the same place in the outer 16% of most of three or more pages."""
+    found, counts = [], {}
+    for page in pages:
+        edge = 0.16 * page.height
+        here = [(ln, (webpage._running_key(ln), round(ln.base / 4))) for ln in page.lines
+                if ln.angle == 0 and not edge < ln.base < page.height - edge]
+        found.append(here)
+        for _, (key, at) in here:
+            for near in (at - 1, at, at + 1):
+                counts.setdefault((key, near), set()).add(page.number)
+    return set(running) | {id(ln) for here in found for ln, key in here
+                           if len(pages) >= 3 and len(counts[key]) >= 0.6 * len(pages)}
+
+
+def _shown(page):
+    """Leave out letters that don't show among text that does (the half of a
+    bracket a number format leaves room for)."""
+    if 0 < sum(c.hidden for c in page.chars) < 0.2 * len(page.chars):
+        for line in page.lines:
+            seen = [c for c in line.chars if not c.hidden]
+            if seen and len(seen) < len(line.chars):
+                line.chars, line.x0, line.x1 = seen, seen[0].x0, max(c.x1 for c in seen)
+        page.lines = [ln for ln in page.lines if not ln.hidden]
 
 
 def _mostly_bold(pages):
