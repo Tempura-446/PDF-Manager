@@ -381,7 +381,7 @@ export const MarkupEditing = (Base) => class extends Base {
         const hit = this._snapPoint(d.page, pt, d.view.viewport.scale, { from, ortho, altKey: e.altKey });
         pt = hit.pdf;
         const [sx, sy] = d.view.viewport.convertToViewportPoint(...pt);
-        this._setShapeAim?.(hit.snapped ? { page: d.page, x: sx, y: sy, raw: pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0 } : null);
+        this._setShapeAim?.(hit.snapped ? { page: d.page, x: sx, y: sy, raw: pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0, doubt: hit.doubt } : null);
       } else this._setShapeAim?.(null);
     }
     d.by = [pt[0] - d.start[0], pt[1] - d.start[1]];

@@ -773,6 +773,10 @@ svg.rd-measures { position: absolute; inset: 0; width: 100%; height: 100%; overf
 .rd-mgroup span { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
 .rd-mgroupdot { width: 10px; height: 10px; border-radius: 50%; background: var(--mc, var(--accent)); flex: none; }
 .rd-mrow .rd-mkind { color: var(--mc, var(--accent)); }
+.rd-mval small.rd-moff.doubt { color: var(--warn); }
+.rd-mcheck { margin-left: 8px; padding: 0 6px; border: 1px solid currentcolor; border-radius: var(--radius-sm); background: none; color: inherit; font: inherit; cursor: pointer; }
+.rd-mcheck:hover, .rd-mcheck:focus-visible { background: var(--accent-soft); }
+.rd-mnote { margin: 0; padding: 6px 14px; color: var(--muted); font-size: var(--fs-xs); line-height: 1.4; }
 .rd-mval em { display: block; font-style: normal; font-weight: 600; font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* "Your stamps": one row a stamp (its words, its colour, name and date, remove). */
 .rd-ownstamps { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 8px; max-height: 50vh; overflow: auto; }
@@ -810,6 +814,7 @@ svg.rd-measures { position: absolute; inset: 0; width: 100%; height: 100%; overf
 .rd-dialog .rd-diag input { width: 7em; }
 .rd-snap { fill: none; stroke: #1f4fd8; stroke-width: 2; }
 .rd-snap-hint { font-weight: 600; font-size: var(--fs-xs); fill: #1f4fd8; text-anchor: start; }
+.rd-snap-hint.doubt { fill: #9a4a00; }
 .rd-ruler { position: relative; height: 44px; margin: 10px 0 18px; border: 2px solid var(--text); border-bottom-width: 4px; border-radius: var(--radius-2xs); background: #fffdf5; box-sizing: content-box; max-width: 100%; }
 .rd-ruler i { position: absolute; bottom: 0; width: 2px; height: 16px; background: var(--text); margin-left: -1px; }
 .rd-ruler i:first-child { margin-left: 0; } .rd-ruler i:last-of-type { margin-left: -2px; }

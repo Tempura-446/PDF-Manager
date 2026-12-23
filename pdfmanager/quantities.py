@@ -320,7 +320,7 @@ def schedule(path=None, password=None, extra=None):
 def _round(value, kind):
     if value is None:
         return None
-    return int(value) if kind == "Count" else round(value, 2 if kind == "Angle" else 4)
+    return int(value) if kind == "Count" else round(value, 2 if kind == "Angle" else 4 if abs(value) >= 1 else 6)
 
 
 def _extra_flags(found):

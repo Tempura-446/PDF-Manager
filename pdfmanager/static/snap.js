@@ -91,6 +91,13 @@ export class Geometry {
   /** Whether segment ``i`` is on a layer that shows. */
   visible(i) { return !this.shown || this.shown[this.layerOf[i]] !== false; }
 
+  /** Whether line ``i`` goes through the point. */
+  within(i, [x, y]) {
+    const [x1, y1, x2, y2] = this.segment(i), l2 = (x2 - x1) ** 2 + (y2 - y1) ** 2;
+    const t = l2 ? Math.max(0, Math.min(1, ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / l2)) : 0;
+    return Math.hypot(x1 + t * (x2 - x1) - x, y1 + t * (y2 - y1) - y) < 0.05;
+  }
+
   /** Whether the point is under a later solid fill, on another layer that shows, on every one of its lines. */
   #veiled(x, y, segs) {
     if (!this.veils.length || !segs.length) return false;
@@ -275,21 +282,22 @@ export class Geometry {
 /** Whether a click that took ``cands[index]`` may have meant another point:
  *  one less than ``slack`` further from the pointer. Points on a line in
  *  between don't count against an end, a crossing or a center (there is
- *  always one). { n, gap }: how many there are with it, and how far the
- *  furthest is from it; or null. */
+ *  always one). { n, gap, least }: how many there are with it, and how far
+ *  the furthest and the nearest are from it; or null. */
 export function doubt(cands, index, slack) {
   const taken = cands[index];
   if (!taken) return null;
   const strong = { on: 0, perp: 1, mid: 1 }, rank = (c) => strong[c.kind] ?? 2;
-  let n = 1, gap = 0;
+  let n = 1, gap = 0, least = Infinity;
   for (const c of cands) {
     if (c === taken || c.dist > taken.dist + slack || rank(c) < rank(taken)) continue;
     const apart = Math.hypot(c.x - taken.x, c.y - taken.y);
     if (apart < SAME) continue;
     n++;
     gap = Math.max(gap, apart);
+    least = Math.min(least, apart);
   }
-  return n > 1 ? { n, gap } : null;
+  return n > 1 ? { n, gap, least } : null;
 }
 
 /** The marked-content sequences of a page's operator list, in order: for

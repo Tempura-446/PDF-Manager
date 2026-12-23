@@ -334,7 +334,7 @@ export const Annotating = (Base) => class extends Base {
         const at = this.#pointOnPage(e);
         if (at) {
           const hit = this._snapPoint(at.n, at.pt, at.view.viewport.scale, { altKey: e.altKey });
-          this._setShapeAim?.(hit.snapped ? { page: at.n, x: at.x, y: at.y, raw: at.pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0 } : null);
+          this._setShapeAim?.(hit.snapped ? { page: at.n, x: at.x, y: at.y, raw: at.pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0, doubt: hit.doubt } : null);
         } else this._setShapeAim?.(null);
       } else if (this.shapeAim) this._setShapeAim?.(null);
       return;
@@ -363,7 +363,7 @@ export const Annotating = (Base) => class extends Base {
       const hit = this._snapPoint(d.start.n, d.end.pt, view.viewport.scale, { from: line ? d.start.pt : null, altKey: e.altKey });
       d.end.pt = hit.pdf;
       [x, y] = [d.end.x, d.end.y] = view.viewport.convertToViewportPoint(...d.end.pt);
-      this._setShapeAim?.(hit.snapped ? { page: d.start.n, x, y, raw: d.end.pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0 } : null);
+      this._setShapeAim?.(hit.snapped ? { page: d.start.n, x, y, raw: d.end.pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0, doubt: hit.doubt } : null);
     } else this._setShapeAim?.(null);
     const color = this.#markupColor(), width = Math.max(1, (this.annotParams?.size?.shape || 2) * view.viewport.scale);
     const dash = this.#shapeDash(), fillOp = this.#shapeFill();
@@ -480,7 +480,7 @@ export const Annotating = (Base) => class extends Base {
       pt = [from[0] + len * Math.cos(ortho), from[1] + len * Math.sin(ortho)];
     }
     const hit = this._snapPoint(at.n, pt, at.view.viewport.scale, { from, ortho, altKey: e.altKey });
-    this._setShapeAim?.(hit.snapped ? { page: at.n, x: at.x, y: at.y, raw: pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0 } : null);
+    this._setShapeAim?.(hit.snapped ? { page: at.n, x: at.x, y: at.y, raw: pt, pdf: hit.pdf, snapped: hit.snapped, segs: hit.segs, cands: hit.cands, index: 0, doubt: hit.doubt } : null);
     return hit.pdf;
   }
 

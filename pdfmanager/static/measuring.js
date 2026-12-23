@@ -15,6 +15,9 @@ let measureSeq = 0;  // numbers the measurements
 const GROUP_COLORS = ["#2b6cb0", "#c0392b", "#1f8a3b", "#c77700", "#7b3fb5", "#0f8a8a", "#b83280", "#5a6b2c"];
 const MEASURE_KINDS = { distance: "Length", path: "Path", area: "Area", circle: "Circle", count: "Count", angle: "Angle" };
 const SNAP_PX = 12;  // how close (on screen) a measuring click snaps to a line of the drawing
+const DOUBT_PX = 6;  // another point no more than this further from the pointer may have been meant
+const FREE_PX = 1.5; // how exactly a hand puts a point on nothing, on screen
+const samePoint = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6;
 const GEOMETRY_PAGES = 8;  // how many pages' lines to keep per document
 const isScale = (s) => !!s && typeof s === "object" && Number.isFinite(s.ratio) && s.ratio > 0 && (s.units === "ft" || s.units === "m") && typeof s.label === "string";
 
@@ -64,6 +67,7 @@ export const Measuring = (Base) => class extends Base {
       title: "Vector snap settings & magnifier loupe (Alt temporarily disables snapping)", html: svg("magnet") + "<span>Snap</span>" });
     this.snapMenu = this.#buildSnapMenu();
     this.units = store.get("pdfm-measure-units", "auto");
+    this.rounds = { ...(store.get("pdfm-measure-round", null) || {}) };  // how finely to round, by kind of units (measure.roundKind)
     this.listBtn = el("button", { class: "rd-btn rd-tool", type: "button", "aria-pressed": "false",
       title: "The list of measurements: values, totals, units, copy", html: svg("list") + "<span>List</span>" });
     this.listCount = el("b", { class: "rd-count", hidden: true });
@@ -537,7 +541,7 @@ export const Measuring = (Base) => class extends Base {
     try {
       const cands = this._geometry(n)?.candidates(pdf, SNAP_PX / viewScale, { from, ortho, enabled: this.snapFilters }) || [];
       const c = cands[0];
-      if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) return { pdf: [c.x, c.y], snapped: c.kind, segs: c.segs, cands };
+      if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) return { pdf: [c.x, c.y], snapped: c.kind, segs: c.segs, cands, doubt: snap.doubt(cands, 0, DOUBT_PX / viewScale) };
     } catch (err) { /* ignore snap errors */ }
     return { pdf, snapped: null, segs: null, cands: [] };
   }
@@ -557,6 +561,9 @@ export const Measuring = (Base) => class extends Base {
     if (next) this._drawMeasures(next);
   }
 
+  /** How finely to round on a sheet with ``scale``, as chosen ("": automatic). */
+  #round(scale) { return this.rounds[measure.roundKind(this.units, scale?.units)] || ""; }
+
   /** The real length between two points of page ``n`` as the Scale bar
    *  says it, and the sheet's scale (null: none set, the length is in
    *  inches on paper). */
@@ -564,7 +571,7 @@ export const Measuring = (Base) => class extends Base {
     const scale = own === undefined ? this.#scaleAt(n, a) : own;   // (``own``: the scale a dimension was drawn with)
     const uu = this.pdfViewer.getPageView(n - 1)?.pdfPage?.userUnit || 1;
     const length = measure.distance(a, b) * uu;
-    return { value: scale ? measure.formatLength(length, scale, this.units) : `${(length / 72).toFixed(2)} in`, scale };
+    return { value: scale ? measure.formatLength(length, scale, this.units, this.#round(scale)) : `${(length / 72).toFixed(2)} in`, scale };
   }
 
   /** The lines of page ``n`` (see snap.js), read from the file the first
@@ -597,12 +604,13 @@ export const Measuring = (Base) => class extends Base {
         if (hint) { tab.noLinesHinted = true; this.toast(hint, 6000); }
       }
       if (this.draft?.page === n || this.aim?.page === n) this._drawMeasures(n);
+      if (geometry?.step && !this.measPanel.hidden) this.#renderMeasPanel();  // (which says how exact the file is)
     };
     snapReady
       .then(() => { if (!snap) throw new Error("snapping unavailable"); return doc.getPage(n); })
       .then((page) => page.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })
+        .then((ops) => snap.buildFromOperatorList(ops, pdfjs.OPS, page.view))
         .finally(() => { try { page.cleanup?.(); } catch (_) {} }))
-      .then((ops) => snap.buildFromOperatorList(ops, pdfjs.OPS))
       .then((geometry) => done(geometry, null), (e) => done(null, e));
     return null;
   }
@@ -614,7 +622,10 @@ export const Measuring = (Base) => class extends Base {
    *  picks the next one. With a point to go on from (``from``, else the last
    *  one placed), Shift keeps the line at a multiple of 45° and Straight
    *  only at a multiple of 90°. ``snapped`` says what it landed on, ``segs``
-   *  the lines of the drawing it's on. */
+   *  the lines of the drawing it's on, ``doubt`` that another point was as
+   *  likely (snap.js; not once it's picked with Tab), and ``acc`` how exact
+   *  the point is: [how far off it may be, how many points there were: 0 for
+   *  one placed freely]. */
   #pageAt(e, only = null, from = undefined) {
     const pageEl = e.target.closest?.(".page");
     const n = Number(pageEl?.dataset.pageNumber);
@@ -637,16 +648,26 @@ export const Measuring = (Base) => class extends Base {
       const len = Math.hypot(pdf[0] - from[0], pdf[1] - from[1]);
       pdf = [from[0] + len * Math.cos(ortho), from[1] + len * Math.sin(ortho)];
     }
-    let snapped = null, segs = null, cands = [], index = 0;
+    let snapped = null, segs = null, cands = [], index = 0, doubt = null, acc = [FREE_PX / view.viewport.scale, 0];
     if (this.measureMode && this.snapEnabled && !e.altKey) {
       try {
         const geometry = this._geometry(n);
         cands = geometry?.candidates(pdf, SNAP_PX / view.viewport.scale, { from, ortho, enabled: this.snapFilters }) || [];
+        // Measuring from a point to itself says nothing: the other points there are meant.
+        if (from && !["area", "path", "cutout"].includes(this.draft?.kind || this.dragging?.m.kind) && cands.some((c) => samePoint([c.x, c.y], from))) {
+          const others = cands.filter((c) => !samePoint([c.x, c.y], from)
+            && !(c.kind === "on" && geometry.within(c.segs[0], from)));
+          if (others.length) cands = others;
+        }
         if (cands.length) {
           const kept = this.pick && this.pick.page === n && Math.hypot(e.clientX - this.pick.x, e.clientY - this.pick.y) < 6;
           index = kept ? ((this.pick.index % cands.length) + cands.length) % cands.length : 0;
           const c = cands[index];
-          if (Number.isFinite(c.x) && Number.isFinite(c.y)) { pdf = [c.x, c.y]; snapped = c.kind; segs = c.segs; }
+          if (Number.isFinite(c.x) && Number.isFinite(c.y)) {
+            pdf = [c.x, c.y]; snapped = c.kind; segs = c.segs;
+            doubt = kept ? null : snap.doubt(cands, index, DOUBT_PX / view.viewport.scale);
+            acc = [Math.max(c.err || 0, doubt?.gap || 0), doubt?.n || 1];
+          }
         }
       } catch (err) {
         // Snapping failing must never stop a measurement: the point stays where it was clicked.
@@ -654,7 +675,36 @@ export const Measuring = (Base) => class extends Base {
         cands = [];
       }
     }
-    return { page: n, view, x, y, raw, pdf, snapped, segs, cands, index };
+    return { page: n, view, x, y, raw, pdf, snapped, segs, cands, index, doubt, acc };
+  }
+
+  /** Keep with a measurement (or one being made) how exact a point of it is
+   *  (``acc``, see #pageAt). By the point's own place, so points can come, go
+   *  and move without keeping count of which is which. */
+  #noteAcc(m, p, acc) {
+    if (acc) (m.acc ||= []).push([p[0], p[1], ...acc]);
+    if (m.acc?.length > 8) {  // let go of points that moved on
+      const all = [m.pts, ...(m.holes || [])].flat();
+      m.acc = m.acc.filter(([x, y], i) => i === m.acc.length - 1 || all.some((q) => q[0] === x && q[1] === y));
+    }
+  }
+
+  #accOf(m, p) { return p && m.acc?.findLast(([x, y]) => x === p[0] && y === p[1])?.slice(2) || null; }
+
+  /** How far off measurement ``m`` may be: { text, doubt, free }: "±12 mm"
+   *  ("" when it's less than what is shown), the point that may have been
+   *  another ({ p, n, gap }) and whether a point was placed freely. Null for a
+   *  measurement from before this was kept. */
+  #accuracy(m, scale = this.#scaleAt(m.page, m.pts?.[0])) {
+    const offs = (list) => list.map((p) => this.#accOf(m, p)?.[0] ?? null);
+    const uu = this.pdfViewer.getPageView(m.page - 1)?.pdfPage?.userUnit || 1, round = this.#round(scale);
+    const worst = m.acc && measure.spread(m.kind, m.pts, offs(m.pts), m.holes || [], (m.holes || []).map(offs));
+    if (!Number.isFinite(worst)) return null;
+    const text = m.kind === "area" ? measure.formatOffArea(worst * uu * uu, scale, this.units, round)
+      : m.kind === "angle" ? (worst >= 0.06 ? `±${worst.toFixed(1)}°` : "") : measure.formatOff(worst * uu, scale, this.units, round);
+    const points = [m.pts, ...(m.holes || [])].flat().map((p) => ({ p, acc: this.#accOf(m, p) }));
+    const other = text ? points.filter(({ acc }) => acc[1] > 1).sort((a, b) => b.acc[0] - a.acc[0])[0] : null;
+    return { text, doubt: other ? { p: other.p, n: other.acc[1], gap: other.acc[0] } : null, free: points.some(({ acc }) => acc[1] === 0) };
   }
 
   /** The measurement under the pointer: a point of it to move (``index``),
@@ -728,6 +778,7 @@ export const Measuring = (Base) => class extends Base {
             this.#rememberMeasures();
             const ring = hit.hole !== null && hit.hole !== undefined ? hit.m.holes[hit.hole] : hit.m.pts;
             ring.splice(hit.edgeIndex + 1, 0, at.pdf);
+            if (hit.m.acc) this.#noteAcc(hit.m, at.pdf, at.acc);
             this.selected = { id: hit.m.id, index: hit.edgeIndex + 1, hole: hit.hole ?? null };
             this._drawMeasures(hit.page);
             this.#renderMeasPanel();
@@ -752,26 +803,37 @@ export const Measuring = (Base) => class extends Base {
     if (!at) return;
     e.preventDefault();
     e.stopPropagation();
+    const last = this.lastDown, now = performance.now();  // (an accidental double-click isn't a second point)
+    this.lastDown = { x: e.clientX, y: e.clientY, at: now };
+    const twice = last && now - last.at < 350 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 4;
     if (this.measureMode === "count") { this.#countAt(at); return; }
     if (!this.draft) {
       this.draft = { page: at.page, kind: this.measureMode, pts: [at.pdf], hover: null };
+      this.#noteAcc(this.draft, at.pdf, at.acc);
       this._drawMeasures(at.page);
       return;
     }
     const d = this.draft;
-    if (d.kind === "angle" && d.pts.length < 2) { d.pts.push(at.pdf); this._drawMeasures(at.page); return; }
+    if (!["area", "path", "cutout"].includes(d.kind)) {
+      if (twice) return;
+      if (samePoint(at.pdf, d.pts.at(-1))) { this.toast("That's the point you started from. If the other one is right beside it, zoom in to tell them apart.", 5000); return; }
+    }
+    if (d.kind === "angle" && d.pts.length < 2) { d.pts.push(at.pdf); this.#noteAcc(d, at.pdf, at.acc); this._drawMeasures(at.page); return; }
     if (d.kind === "area" || d.kind === "path" || d.kind === "cutout") {
       const screen = (p) => at.view.viewport.convertToViewportPoint(...p);
       const [fx, fy] = screen(d.pts[0]), [lx, ly] = screen(d.pts.at(-1));
       const closed = d.kind !== "path";
-      const nearFirst = closed && d.pts.length >= 3 && Math.hypot(at.x - fx, at.y - fy) < 9;
+      // (Another corner of the drawing right beside the first one isn't the first one.)
+      const other = at.snapped && at.snapped !== "on" && this.#accOf(d, d.pts[0])?.[1] && !samePoint(at.pdf, d.pts[0]);
+      const nearFirst = closed && d.pts.length >= 3 && Math.hypot(at.x - fx, at.y - fy) < 9 && !other;
       const onLast = Math.hypot(at.x - lx, at.y - ly) < 4;  // the second click of a double-click
       if (nearFirst || (onLast && d.pts.length >= (closed ? 3 : 2))) { this.#finishMeasure(); return; }
-      if (!onLast) d.pts.push(at.pdf);
+      if (!onLast) { d.pts.push(at.pdf); this.#noteAcc(d, at.pdf, at.acc); }
       this._drawMeasures(at.page);
       return;
     }
     d.pts.push(at.pdf);
+    this.#noteAcc(d, at.pdf, at.acc);
     this.#finishMeasure();
   }
 
@@ -783,14 +845,14 @@ export const Measuring = (Base) => class extends Base {
       const { hit, start } = this.pendingDrag;
       this.pendingDrag = null;
       this.#rememberMeasures();
-      this.dragging = { ...hit, start, orig: hit.m.pts.map((p) => [...p]), origHoles: hit.m.holes?.map((h) => h.map((p) => [...p])) };
+      this.dragging = { ...hit, start, orig: hit.m.pts.map((p) => [...p]), origHoles: hit.m.holes?.map((h) => h.map((p) => [...p])), origAcc: hit.m.acc?.map((a) => [...a]) };
       this.container.classList.add("rd-dragging");
     }
     if (this.pendingDrag) return;
     if (this.dragging) { this.#dragMeasure(e); return; }
     const at = this.#pageAt(e, this.draft?.page);
     const before = this.aim?.page;
-    this.aim = at ? { page: at.page, x: at.x, y: at.y, raw: at.raw, pdf: at.pdf, snapped: at.snapped, segs: at.segs, cands: at.cands, index: at.index } : null;
+    this.aim = at ? { page: at.page, x: at.x, y: at.y, raw: at.raw, pdf: at.pdf, snapped: at.snapped, segs: at.segs, cands: at.cands, index: at.index, doubt: at.doubt } : null;
     if (this.draft && at) this.draft.hover = at.pdf;
     if (!this.draft) {
       const hit = at && this.measureMode !== "calibrate" ? this.#hitMeasure(e) : null;
@@ -814,6 +876,7 @@ export const Measuring = (Base) => class extends Base {
       const dx = at.raw[0] - g.start[0], dy = at.raw[1] - g.start[1];
       m.pts = g.orig.map(([x, y]) => [x + dx, y + dy]);
       if (g.origHoles) m.holes = g.origHoles.map((h) => h.map(([x, y]) => [x + dx, y + dy]));
+      if (g.origAcc) m.acc = g.origAcc.map(([x, y, ...acc]) => [x + dx, y + dy, ...acc]);
       this.aim = null;
     } else if (g.hole !== null && g.hole !== undefined && m.holes?.[g.hole]) {
       const ring = m.holes[g.hole];
@@ -821,7 +884,8 @@ export const Measuring = (Base) => class extends Base {
       const at = this.#pageAt(e, g.page, other);
       if (!at) return;
       ring[g.index] = at.pdf;
-      this.aim = { page: at.page, x: at.x, y: at.y, raw: at.raw, pdf: at.pdf, snapped: at.snapped, segs: at.segs, cands: at.cands, index: at.index };
+      if (m.acc) this.#noteAcc(m, at.pdf, at.acc);
+      this.aim = { page: at.page, x: at.x, y: at.y, raw: at.raw, pdf: at.pdf, snapped: at.snapped, segs: at.segs, cands: at.cands, index: at.index, doubt: at.doubt };
     } else {  // one point: it snaps, kept straight from its neighbour with Shift or Straight only
       const other = m.kind === "area" ? m.pts[(g.index + m.pts.length - 1) % m.pts.length]
         : m.kind === "path" ? m.pts[g.index ? g.index - 1 : 1]
@@ -830,7 +894,8 @@ export const Measuring = (Base) => class extends Base {
       const at = this.#pageAt(e, g.page, other);
       if (!at) return;
       m.pts[g.index] = at.pdf;
-      this.aim = { page: at.page, x: at.x, y: at.y, raw: at.raw, pdf: at.pdf, snapped: at.snapped, segs: at.segs, cands: at.cands, index: at.index };
+      if (m.acc) this.#noteAcc(m, at.pdf, at.acc);
+      this.aim = { page: at.page, x: at.x, y: at.y, raw: at.raw, pdf: at.pdf, snapped: at.snapped, segs: at.segs, cands: at.cands, index: at.index, doubt: at.doubt };
     }
     if (this.moveFrame) return;
     this.moveFrame = requestAnimationFrame(() => { this.moveFrame = null; this._drawMeasures(g.page); this.#renderMeasPanel(); });
@@ -869,7 +934,11 @@ export const Measuring = (Base) => class extends Base {
       if (Math.abs(bx - ax) < 3 || Math.abs(by - ay) < 3) { this._drawMeasures(d.page); this.toast("Click two opposite corners of the rectangle.", 3000); return; }
     }
     this.#rememberMeasures();
-    const m = { id: ++measureSeq, page: d.page, kind: rect ? "area" : d.kind, pts: rect ? measure.rectangle(d.pts[0], d.pts[1]) : d.pts };
+    const m = { id: ++measureSeq, page: d.page, kind: rect ? "area" : d.kind, pts: rect ? measure.rectangle(d.pts[0], d.pts[1]) : d.pts, acc: d.acc };
+    if (rect && d.acc) {  // each corner goes by both clicks
+      const [a, b] = d.pts.map((p) => this.#accOf(d, p));
+      m.acc = m.pts.map((p) => [...p, Math.max(a[0], b[0]), Math.min(a[1], b[1]) && Math.max(a[1], b[1])]);
+    }
     if (tab.measureGroup) m.group = tab.measureGroup;
     tab.measures.push(m);
     this.selected = { id: m.id, index: m.pts.length - 1 };  // the arrow keys nudge the last point
@@ -910,6 +979,7 @@ export const Measuring = (Base) => class extends Base {
     }
     this.#rememberMeasures();
     (area.holes ||= []).push(d.pts);
+    if (area.acc) area.acc.push(...(d.acc || []));
     this.selected = { id: area.id, index: null };
     this._drawMeasures(d.page);
     this.#renderMeasPanel();
@@ -925,8 +995,11 @@ export const Measuring = (Base) => class extends Base {
     const units = current?.units || "ft";
     const name = (scale) => (scale.custom ? scale.label.replace(/^Set from a dimension \((.*)\)$/, "≈ $1") : scale.label);
     const now = el("p", { class: "rd-now" }, current
-      ? `At the current scale (${name(current)}), that line measures ${measure.formatLength(length, current, this.units)}.`
+      ? `At the current scale (${name(current)}), that line measures ${measure.formatLength(length, current, this.units, this.#round(current))}.`
       : `On the paper, that line is ${(length / 72).toFixed(3)} in long.`);
+    const uu = this.pdfViewer.getPageView(d.page - 1).pdfPage?.userUnit || 1;
+    const accs = d.pts.map((p) => this.#accOf(d, p)), loose = accs.reduce((sum, a) => sum + (a && a[1] !== 1 ? a[0] : 0), 0) * uu / length;
+    const warn = loose > 0.0005 ? el("p", { class: "rd-warn" }, `${accs.some((a) => a?.[1] > 1) ? "More than one point was close to where you clicked" : "An end was placed by hand"}, so the scale may be ${(loose * 100).toFixed(loose < 0.01 ? 2 : 1)}% off, and every length with it. To be exact, cancel, zoom in and click again; a longer line helps too.`) : null;
     const input = el("input", { type: "text", placeholder: units === "m" ? "e.g. 3.6 m or 3600 mm" : "e.g. 12'-6\" or 3.6 m", "aria-label": "Real length", autocomplete: "off" });
     const error = el("div", { class: "err", role: "alert", hidden: true }, "Type a length such as 12'-6\", 150\", 3.6 m or 3600 mm.");
     const result = el("div", { class: "rd-scaleresult", hidden: true });
@@ -958,7 +1031,7 @@ export const Measuring = (Base) => class extends Base {
     };
     input.addEventListener("input", update);
     for (;;) {
-      const pending = this._dialog("How long is that line?", [now, el("p", {}, "Type its real length, as the drawing gives it:"), input, error, result, scope],
+      const pending = this._dialog("How long is that line?", [now, ...(warn ? [warn] : []), el("p", {}, "Type its real length, as the drawing gives it:"), input, error, result, scope],
         [["cancel", "Cancel"], ["ok", "Set the scale", true]]);
       input.focus();
       const answer = await pending;
@@ -1071,13 +1144,15 @@ export const Measuring = (Base) => class extends Base {
     const now = performance.now();
     if (!this.nudging || this.nudging.id !== m.id || this.nudging.index !== this.selected.index || this.nudging.hole !== this.selected.hole || now - this.nudging.at > 1200) this.#rememberMeasures();
     this.nudging = { id: m.id, index: this.selected.index, hole: this.selected.hole, at: now };
-    const move = (p) => [p[0] + ddx, p[1] + ddy];
+    const move = (p) => [p[0] + ddx, p[1] + ddy, ...p.slice(2)];
+    const one = (p) => { const to = move(p); if (m.acc) this.#noteAcc(m, to, [FREE_PX / vp.scale, 0]); return to; };  // put there by eye
     if (this.selected.index === null || this.selected.index === undefined) {
       m.pts = m.pts.map(move);
       if (m.holes) m.holes = m.holes.map((h) => h.map(move));
+      if (m.acc) m.acc = m.acc.map(move);
     } else if (Number.isInteger(this.selected.hole) && m.holes?.[this.selected.hole]) {
-      m.holes[this.selected.hole][this.selected.index] = move(m.holes[this.selected.hole][this.selected.index]);
-    } else m.pts[this.selected.index] = move(m.pts[this.selected.index]);
+      m.holes[this.selected.hole][this.selected.index] = one(m.holes[this.selected.hole][this.selected.index]);
+    } else m.pts[this.selected.index] = one(m.pts[this.selected.index]);
     this._drawMeasures(m.page);
     this.#renderMeasPanel();
   }
@@ -1129,7 +1204,13 @@ export const Measuring = (Base) => class extends Base {
   /** A measurement's value: { text, sub, real (inches or square inches,
    *  when the sheet has a scale), units (the sheet's) }. */
   #measureValue(m) {
-    const scale = this.#scaleAt(m.page, m.pts?.[0]);
+    const scale = this.#scaleAt(m.page, m.pts?.[0]), exact = this.#accuracy(m, scale);
+    // (Said with the value when a point was in doubt or placed freely; the file's own steps are said once, in the list.)
+    return { ...this.#valueOf(m, scale), exact, ratio: scale?.ratio, off: exact && (exact.doubt || exact.free) ? exact.text : "" };
+  }
+
+  #valueOf(m, scale) {
+    const round = this.#round(scale);
     const uu = this.pdfViewer.getPageView(m.page - 1)?.pdfPage?.userUnit || 1;
     if (m.kind === "count") {
       const n = m.pts.length;
@@ -1143,8 +1224,8 @@ export const Measuring = (Base) => class extends Base {
       const cm = measure.circleMetrics(m.pts[0], m.pts[1]);
       const rPts = cm.radius * uu, dPts = cm.diameter * uu, aPts2 = cm.area * uu * uu;
       return {
-        text: "R " + measure.formatLength(rPts, scale, this.units),
-        sub: "Ø " + measure.formatLength(dPts, scale, this.units) + " · " + measure.formatArea(aPts2, scale, this.units),
+        text: "R " + measure.formatLength(rPts, scale, this.units, round),
+        sub: "Ø " + measure.formatLength(dPts, scale, this.units, round) + " · " + measure.formatArea(aPts2, scale, this.units, round),
         real: scale ? measure.realInches(rPts, scale) : null,
         areaReal: scale ? aPts2 / 5184 * scale.ratio * scale.ratio : null,
         units: scale?.units,
@@ -1152,14 +1233,14 @@ export const Measuring = (Base) => class extends Base {
     }
     if (m.kind === "area") {
       const a = measure.netArea(m.pts, m.holes) * uu * uu, holes = m.holes?.length || 0;
-      return { text: measure.formatArea(a, scale, this.units),
-        sub: "perimeter " + measure.formatLength(measure.perimeter(m.pts) * uu, scale, this.units)
+      return { text: measure.formatArea(a, scale, this.units, round),
+        sub: "perimeter " + measure.formatLength(measure.perimeter(m.pts) * uu, scale, this.units, round)
           + (holes ? ` · less ${holes} cut-out${holes === 1 ? "" : "s"}` : ""),
         real: scale ? a / 5184 * scale.ratio * scale.ratio : null, units: scale?.units,
         perimeter: scale ? measure.realInches(measure.perimeter(m.pts) * uu, scale) : null };
     }
     const len = measure.pathLength(m.pts) * uu;
-    return { text: measure.formatLength(len, scale, this.units), sub: m.kind === "path" ? `${m.pts.length - 1} segments` : "",
+    return { text: measure.formatLength(len, scale, this.units, round), sub: m.kind === "path" ? `${m.pts.length - 1} segments` : "",
       real: scale ? measure.realInches(len, scale) : null, units: scale?.units };
   }
 
@@ -1191,14 +1272,15 @@ export const Measuring = (Base) => class extends Base {
     const vp = view.viewport;
     let scale = this.#pageScale(n);
     const uu = view.pdfPage?.userUnit || 1;  // a page can declare its unit bigger than a point
-    const length = (pts) => measure.formatLength(pts * uu, scale, this.units);
-    const area = (pts2) => measure.formatArea(pts2 * uu * uu, scale, this.units);
+    const length = (pts) => measure.formatLength(pts * uu, scale, this.units, this.#round(scale));
+    const area = (pts2) => measure.formatArea(pts2 * uu * uu, scale, this.units, this.#round(scale));
     const xy = (p) => vp.convertToViewportPoint(...p);
     let into = layer;  // where the measurement being drawn goes (its own group, in its colour)
     this.labelBoxes ||= new Map();
     // A label on a white backing, so lines of the drawing don't run through it.
-    let named = null;  // the name of the measurement being drawn, on its main label
+    let named = null, off = "";  // the name of the measurement being drawn, and how far off it may be, on its main label
     const label = (x, y, lines, cls = "", id = null) => {
+      if (id !== null && off) lines = [`${lines[0]} ${off}`, ...lines.slice(1)];
       if (id !== null && named) lines = [named, ...lines];
       const g = make("g");
       const text = make("text", { x, y, class: "rd-measure-label" + cls, "text-anchor": "middle" });
@@ -1337,6 +1419,7 @@ export const Measuring = (Base) => class extends Base {
       into = make("g", color ? { style: `--mc:${color}` } : {});
       layer.append(into);
       named = m.label || null;
+      off = this.#measureValue(m).off;
       if (m.kind === "area") drawArea(m.pts, { ...opts, holes: m.holes || [] });
       else if (m.kind === "circle") drawCircle(m.pts, opts);
       else if (m.kind === "path") drawPath(m.pts, opts);
@@ -1346,6 +1429,7 @@ export const Measuring = (Base) => class extends Base {
     }
     into = layer;
     named = null;
+    off = "";
     if (d) {
       const pts = d.hover ? [...d.pts, d.hover] : d.pts;
       scale = this.#scaleAt(n, pts[0]);
@@ -1375,6 +1459,7 @@ export const Measuring = (Base) => class extends Base {
     const [x, y] = xy(aim.pdf), r = 7;
     const shapes = {
       end: () => make("rect", { x: x - r, y: y - r, width: 2 * r, height: 2 * r }),
+      cut: () => make("path", { d: `M${x - r} ${y - r}H${x + r}V${y + r}H${x - r}ZM${x - r} ${y + r}L${x + r} ${y - r}` }),
       cross: () => make("path", { d: `M${x - r} ${y - r}L${x + r} ${y + r}M${x + r} ${y - r}L${x - r} ${y + r}` }),
       center: () => make("path", { d: `M${x - r} ${y}H${x + r}M${x} ${y - r}V${y + r}M${x - 4} ${y}a4 4 0 1 0 8 0a4 4 0 1 0 -8 0` }),
       quad: () => make("path", { d: `M${x} ${y - r}L${x + r} ${y}L${x} ${y + r}L${x - r} ${y}Z` }),
@@ -1385,10 +1470,16 @@ export const Measuring = (Base) => class extends Base {
     const mark = (shapes[aim.snapped] || shapes.on)();
     mark.setAttribute("class", "rd-snap");
     layer.append(mark);
-    const words = { end: "end of line", cross: "crossing", center: "center", quad: "quadrant", mid: "middle", perp: "perpendicular", on: "on line" };
+    const words = { end: "end of line", cross: "crossing", cut: "end of line, cut off here", center: "center", quad: "quadrant", mid: "middle", perp: "perpendicular", on: "on line" };
     const many = this.measureMode && aim.cands?.length > 1;
     const hint = make("text", { x: x + 12, y: y - 10, class: "rd-measure-label rd-snap-hint" });
-    hint.textContent = (words[aim.snapped] || aim.snapped) + (many ? `  ·  Tab: next (${aim.index + 1} of ${aim.cands.length})` : "");
+    // Another point as likely: how many, and how far apart, so it's clear what is at stake.
+    scale = this.#scaleAt(n, aim.pdf);
+    const doubt = aim.doubt && measure.formatOff(aim.doubt.gap * uu, scale, this.units, this.#round(scale)) ? aim.doubt : null;
+    hint.textContent = (words[aim.snapped] || aim.snapped)
+      + (doubt ? `  ·  ${doubt.n} points within ${length(doubt.gap)}${many ? "" : ": zoom in to choose"}` : "")
+      + (many ? `  ·  Tab: next (${aim.index + 1} of ${aim.cands.length})` : "");
+    if (doubt) hint.setAttribute("class", "rd-measure-label rd-snap-hint doubt");
     layer.append(hint);
     if (this.measureMode && (many || this.alwaysLoupe) && geometry && aim.raw) this.#drawLoupe(layer, make, geometry, vp, aim);
   }
@@ -1396,8 +1487,11 @@ export const Measuring = (Base) => class extends Base {
   /** A magnified view of the drawing's lines around the pointer, clamped inside
    *  the page bounds so it never clips off the top/right edges. */
   #drawLoupe(layer, make, geometry, vp, aim) {
-    const R = 58, Z = 5;  // radius on screen, magnification
-    const [cx, cy] = [aim.x, aim.y];
+    const R = 58;  // its radius on screen
+    // Five times; when it's unclear which point is meant, until they are apart, around the one taken.
+    const Z = aim.doubt ? Math.max(5, Math.min(60, 24 / (aim.doubt.least * vp.scale))) : 5;
+    const middle = Z > 5 ? aim.pdf : aim.raw;
+    const [cx, cy] = Z > 5 ? vp.convertToViewportPoint(...middle) : [aim.x, aim.y];
     const pw = vp.width || 800, ph = vp.height || 800;
     let ox = cx + R + 28, oy = cy - R - 28;
     if (ox + R + 6 > pw) ox = cx - R - 28;
@@ -1414,7 +1508,7 @@ export const Measuring = (Base) => class extends Base {
     const reach = (R / Z + 2) / vp.scale;
     const chosen = new Set(aim.segs || []);
     let drawn = 0;
-    for (const i of geometry.near(aim.raw[0], aim.raw[1], reach)) {
+    for (const i of geometry.near(middle[0], middle[1], reach)) {
       if (drawn++ > 400) break;
       const [x1, y1, x2, y2] = geometry.segment(i);
       const [ax, ay] = toLoupe([x1, y1]), [bx, by] = toLoupe([x2, y2]);
@@ -1447,6 +1541,7 @@ export const Measuring = (Base) => class extends Base {
       if (m.kind === "angle") continue;
       if (v.real === null) { t.unscaled++; continue; }
       t.sheet ||= v.units;
+      t.ratio = Math.max(t.ratio || 0, this.#scaleAt(m.page, m.pts?.[0])?.ratio || 0);
       if (m.kind === "area") { t.areas += v.real; t.nAreas++; }
       else if (m.kind === "circle") { t.areas += v.areaReal || 0; t.nAreas++; }
       else { t.lengths += v.real; t.nLengths++; }
@@ -1454,10 +1549,16 @@ export const Measuring = (Base) => class extends Base {
     return t;
   }
 
+  /** A total of lengths or areas, rounded like the measurements in it. */
+  #sum(t, isArea) {
+    const round = this.rounds[measure.roundKind(this.units, t.sheet)] || "";
+    return isArea ? measure.formatSquareInches(t.areas, this.units, t.sheet, round, t.ratio) : measure.formatInches(t.lengths, this.units, t.sheet, round, t.ratio);
+  }
+
   #totalsText(t, group = null) {
     const parts = [
-      t.nLengths ? measure.formatInches(t.lengths, this.units, t.sheet) : "",
-      t.nAreas ? measure.formatSquareInches(t.areas, this.units, t.sheet) : "",
+      t.nLengths ? this.#sum(t, false) : "",
+      t.nAreas ? this.#sum(t, true) : "",
       t.nCounts ? `${t.items} ${t.items === 1 ? "item" : "items"}` : "",
     ].filter(Boolean);
     const meta = group ? this.activeTab?.groupMeta?.[group] : null;
@@ -1492,7 +1593,12 @@ export const Measuring = (Base) => class extends Base {
     const close = el("button", { class: "rd-btn", type: "button", title: "Close the list", "aria-label": "Close the list", html: svg("x") });
     close.addEventListener("click", () => this._toggleMeasPanel(false));
     const head = el("div", { class: "rd-mhead" }, el("strong", {}, "Measurements"), close);
-    const unitRow = el("label", { class: "rd-munits" }, "Show in", units);
+    const scale = this.doc ? this.#pageScale(this.pdfViewer?.currentPageNumber || 1) : null, kind = measure.roundKind(this.units, scale?.units);
+    const steps = measure.roundings(this.units, scale?.units);
+    const round = el("select", { class: "rd-zoom", "aria-label": "Round to" }, ...steps.map(([v, l]) => el("option", { value: v }, l)));
+    round.value = this.rounds[kind] || "";
+    round.addEventListener("change", () => { this.rounds[kind] = round.value; store.set("pdfm-measure-round", this.rounds); this._drawAllMeasures(); });
+    const unitRow = el("div", {}, el("label", { class: "rd-munits" }, "Show in", units), steps.length ? el("label", { class: "rd-munits" }, "Round to", round) : null);
     // The group new measurements go in (each group has its colour and subtotal).
     const groups = tab?.measureGroups || [];
     const groupSel = el("select", { class: "rd-zoom", "aria-label": "Group for new measurements" },
@@ -1529,10 +1635,17 @@ export const Measuring = (Base) => class extends Base {
       del.addEventListener("click", (e) => { e.stopPropagation(); this.#deleteMeasure(m.id); });
       const edit = el("button", { class: "rd-mdel", type: "button", title: "Name it, or put it in a group", "aria-label": `Name measurement ${i + 1}`, html: svg("pen") });
       edit.addEventListener("click", (e) => { e.stopPropagation(); this.#editMeasure(m); });
+      let check = null;
+      if (v.off && v.exact.doubt) {
+        check = el("button", { class: "rd-mcheck", type: "button",
+          title: `${v.exact.doubt.n} points of the drawing were close together where you clicked. Zoom in on them to see which one you meant.`, "aria-label": `Check measurement ${i + 1}` }, "Check");
+        check.addEventListener("click", (e) => { e.stopPropagation(); this._checkMeasure(m); });
+      }
       const color = this.#groupColor(m.group);
       const li = el("li", { class: "rd-mrow" + (this.hot === m.id ? " hot" : ""), tabindex: "0", title: "Show it on the page", style: color ? `--mc:${color}` : null },
         el("span", { class: "rd-mkind", html: svg(kindIcon[m.kind] || "ruler") }),
-        el("span", { class: "rd-mval" }, m.label ? el("em", {}, m.label) : null, v.text, v.sub ? el("small", {}, v.sub) : null),
+        el("span", { class: "rd-mval" }, m.label ? el("em", {}, m.label) : null, v.text, v.sub ? el("small", {}, v.sub) : null,
+          v.off ? el("small", { class: "rd-moff" + (v.exact.doubt ? " doubt" : "") }, v.off + (v.exact.doubt ? "" : ", placed by hand"), check) : null),
         el("span", { class: "rd-mpage" }, `p. ${this.labels?.[m.page - 1] || m.page}`), edit, del);
       li.addEventListener("mouseenter", () => this.#hotMeasure(m.id));
       li.addEventListener("mouseleave", () => this.#hotMeasure(null));
@@ -1557,8 +1670,8 @@ export const Measuring = (Base) => class extends Base {
       for (const m of members) list.append(row(m, k++));
     }
     const t = this.#totals(items), totals = [];
-    if (t.nLengths > 1) totals.push(el("div", {}, el("span", {}, `Total length (${t.nLengths})`), el("b", {}, measure.formatInches(t.lengths, this.units, t.sheet))));
-    if (t.nAreas > 1) totals.push(el("div", {}, el("span", {}, `Total area (${t.nAreas})`), el("b", {}, measure.formatSquareInches(t.areas, this.units, t.sheet))));
+    if (t.nLengths > 1) totals.push(el("div", {}, el("span", {}, `Total length (${t.nLengths})`), el("b", {}, this.#sum(t, false))));
+    if (t.nAreas > 1) totals.push(el("div", {}, el("span", {}, `Total area (${t.nAreas})`), el("b", {}, this.#sum(t, true))));
     if (t.nCounts > 1) totals.push(el("div", {}, el("span", {}, `Total count (${t.nCounts})`), el("b", {}, `${t.items} items`)));
     if (t.unscaled && totals.length) totals.push(el("small", {}, `${t.unscaled} on a sheet without a scale ${t.unscaled === 1 ? "is" : "are"} left out.`));
     const button = (icon, label, title, fn) => { const b = el("button", { class: "rd-btn", type: "button", title, html: svg(icon) + `<span>${label}</span>` }); b.addEventListener("click", fn); return b; };
@@ -1569,7 +1682,41 @@ export const Measuring = (Base) => class extends Base {
       button("pdfin", "Into PDF", "Write the measurements into the PDF as measurement annotations, so they show in any viewer and print", () => this._measuresIntoPdf()),
       el("span", { style: "flex:1" }),
       button("trash", "", "Remove every measurement", () => this.clearMeasures()));
-    this.measPanel.replaceChildren(...[head, unitRow, groupRow, list, totals.length ? el("div", { class: "rd-mtotals" }, ...totals) : null, foot].filter(Boolean));
+    this.measPanel.replaceChildren(...[head, unitRow, groupRow, list, totals.length ? el("div", { class: "rd-mtotals" }, ...totals) : null, this.#fileSteps(scale), foot].filter(Boolean));
+  }
+
+  /** How exact the file itself is, when that's coarser than what is shown:
+   *  many CAD programs put a PDF's points on a grid of 1/600 inch. */
+  #fileSteps(scale) {
+    const n = this.pdfViewer?.currentPageNumber || 1, step = this.activeTab?.geometry?.get(n)?.step;
+    const uu = this.pdfViewer?.getPageView(n - 1)?.pdfPage?.userUnit || 1, round = this.#round(scale);
+    if (!step || !scale || !measure.formatOff(step * uu, scale, this.units, round)) return null;
+    return el("p", { class: "rd-mnote" }, `The PDF's own points are ${measure.formatLength(step * uu, scale, this.units, round)} apart at this scale, so nothing on this sheet can be measured closer than that.`);
+  }
+
+  /** Zoom in on the point of ``m`` that may have been another one, to put it
+   *  right (drag it), or say it is. */
+  _checkMeasure(m) {
+    const doubt = this.#accuracy(m)?.doubt, view = this.pdfViewer.getPageView(m.page - 1);
+    if (!doubt || !view) return;
+    const rings = [m.pts, ...(m.holes || [])], k = rings.findIndex((r) => r.includes(doubt.p));
+    if (!this.measureMode) this.measureTool("distance");
+    this.selected = { id: m.id, index: rings[k].indexOf(doubt.p), hole: k ? k - 1 : null };
+    this.pdfViewer.currentPageNumber = m.page;
+    const now = view.viewport.scale / this.pdfViewer.currentScale;  // screen pixels in a point, at 100%
+    this.pdfViewer.currentScale = Math.max(this.pdfViewer.currentScale, Math.min(MAX_ZOOM, 60 / (doubt.gap * now)));
+    requestAnimationFrame(() => {
+      const box = this.container.getBoundingClientRect(), page = view.div.getBoundingClientRect(), [x, y] = view.viewport.convertToViewportPoint(...doubt.p);
+      this.container.scrollLeft += page.left + view.div.clientLeft + x - box.left - box.width / 2;
+      this.container.scrollTop += page.top + view.div.clientTop + y - box.top - box.height / 2;
+      this._drawMeasures(m.page);
+    });
+    this.toast("This is the point that was taken. Drag it to the one you meant, or keep it.", 15000, ["Keep it", () => {
+      const at = this.activeTab?.measures?.includes(m) && m.acc?.findLast(([px, py]) => px === doubt.p[0] && py === doubt.p[1]);
+      if (at) { this.#rememberMeasures(); at[2] = (this.activeTab.geometry?.get(m.page)?.step || 0) / 2; at[3] = 1; }
+      this.toastEl?.remove();
+      this._drawAllMeasures();
+    }]);
   }
 
   /** Edit a group's custom colour, depth/height (for volume), and unit price. */
@@ -1693,15 +1840,16 @@ export const Measuring = (Base) => class extends Base {
 
   /** The measurements as rows of a table (for Copy and CSV). */
   #measureRows() {
+    const said = (v) => v.text + (v.off ? " " + v.off : "");
     const rows = [["Group", "Name", "Page", "Kind", "Measured", "Quantity", "Unit", "Perimeter"]];
     for (const m of this.activeTab?.measures || []) {
       const v = this.#measureValue(m);
       let quantity = "", unit = "";
       if (m.kind === "count") [quantity, unit] = [v.count, "items"];
       else if (m.kind === "angle") [quantity, unit] = [+v.angle.toFixed(2), "°"];
-      else if (m.kind === "circle" && v.areaReal != null) [quantity, unit] = measure.plainNumber(v.areaReal, true, v.units);
-      else if (v.real !== null) [quantity, unit] = measure.plainNumber(v.real, m.kind === "area", v.units);
-      rows.push([m.group || "", m.label || "", this.labels?.[m.page - 1] || m.page, MEASURE_KINDS[m.kind] || "Length", v.text, quantity, unit,
+      else if (m.kind === "circle" && v.areaReal != null) [quantity, unit] = measure.plainNumber(v.areaReal, true, v.units, v.ratio);
+      else if (v.real !== null) [quantity, unit] = measure.plainNumber(v.real, m.kind === "area", v.units, v.ratio);
+      rows.push([m.group || "", m.label || "", this.labels?.[m.page - 1] || m.page, MEASURE_KINDS[m.kind] || "Length", said(v), quantity, unit,
         m.kind === "area" ? v.sub.replace(/^perimeter /, "").replace(/ · .*$/, "") : m.kind === "circle" ? v.sub : ""]);
     }
     return rows;
@@ -1721,7 +1869,7 @@ export const Measuring = (Base) => class extends Base {
     const changes = items.map((m) => {
       const v = this.#measureValue(m), scale = this.#scaleAt(m.page, m.pts?.[0]);
       return { op: "add", page: m.page, kind: "measure", shape: m.kind, points: m.pts, holes: m.holes || [],
-        label: m.label || "", group: m.group || "", value: v.text, sub: (m.kind === "area" || m.kind === "circle") ? v.sub : "",
+        label: m.label || "", group: m.group || "", value: v.text + (v.off ? " " + v.off : ""), sub: (m.kind === "area" || m.kind === "circle") ? v.sub : "",
         color: this.#groupColor(m.group) || "#1f4fd8",
         scale: scale ? { ratio: scale.ratio, units: scale.units, label: scale.label } : null };
     });
@@ -1746,15 +1894,15 @@ export const Measuring = (Base) => class extends Base {
       const v = this.#measureValue(m), scale = this.#scaleAt(m.page, m.pts?.[0]);
       const meta = m.group ? tab.groupMeta?.[m.group] : null;
       const row = { page: m.page, sheet: String(this.labels?.[m.page - 1] || m.page), group: m.group || "", name: m.label || "",
-        kind: { area: "Area", circle: "Circle", count: "Count", angle: "Angle" }[m.kind] || "Length", measured: v.text,
+        kind: { area: "Area", circle: "Circle", count: "Count", angle: "Angle" }[m.kind] || "Length", measured: v.text + (v.off ? " " + v.off : ""),
         scale: scale ? scale.label : "", colour: this.#groupColor(m.group) || "#1f4fd8", by: author };
       if (m.kind === "count") [row.quantity, row.unit] = [v.count, "items"];
       else if (m.kind === "angle") [row.quantity, row.unit] = [+v.angle.toFixed(2), "°"];
       else if (m.kind === "circle" && v.areaReal != null) {
-        [row.quantity, row.unit] = measure.plainNumber(v.areaReal, true, v.units);
+        [row.quantity, row.unit] = measure.plainNumber(v.areaReal, true, v.units, v.ratio);
       } else if (v.real !== null) {
-        [row.quantity, row.unit] = measure.plainNumber(v.real, m.kind === "area", v.units);
-        if (m.kind === "area" && v.perimeter != null) [row.perimeter, row.perimeter_unit] = measure.plainNumber(v.perimeter, false, v.units);
+        [row.quantity, row.unit] = measure.plainNumber(v.real, m.kind === "area", v.units, v.ratio);
+        if (m.kind === "area" && v.perimeter != null) [row.perimeter, row.perimeter_unit] = measure.plainNumber(v.perimeter, false, v.units, v.ratio);
       }
       if (meta?.depth > 0 && (m.kind === "area" || m.kind === "circle") && typeof row.quantity === "number") {
         row.depth = meta.depth;

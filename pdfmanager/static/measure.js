@@ -110,24 +110,67 @@ export const UNITS = [
   ["ft", "Decimal feet"], ["in", "Inches"], ["m", "Metres"], ["mm", "Millimetres"],
 ];
 
-/** A real length (in inches) shown in ``units`` (see UNITS); ``sheet`` is
- *  the sheet scale's kind ("ft" or "m"), for "auto". */
-export function formatInches(inches, units = "auto", sheet = "ft") {
-  const u = units === "auto" || !UNITS.some(([id]) => id === units) ? (sheet === "m" ? "m-auto" : "ftin16") : units;
-  const mm = inches * MM_PER_IN;
-  if (u === "m-auto") return mm >= 1000 ? `${(mm / 1000).toFixed(3)} m` : `${Math.round(mm)} mm`;
-  if (u.startsWith("ftin")) return feetInches(inches, +u.slice(4));
-  if (u === "ft") return `${(inches / 12).toFixed(2)} ft`;
-  if (u === "in") return `${inches < 0 ? "-" : ""}${fraction(Math.abs(inches), 16)}"`;
-  if (u === "m") return `${(mm / 1000).toFixed(3)} m`;
-  return `${Math.round(mm)} mm`;
+// How finely to round, by what lengths are shown in: [id, label]. "" is
+// automatic, by the scale (see finest); a choice for one kind doesn't count
+// for another.
+const ROUND_METRIC = [["", "Automatic"], ["10", "1 cm"], ["1", "1 mm"], ["0.1", "0.1 mm"], ["0.01", "0.01 mm"]];
+const ROUND_INCHES = [["", "Automatic"], ["1", "1 inch"], ["1/2", "1/2 inch"], ["1/4", "1/4 inch"], ["1/8", "1/8 inch"], ["1/16", "1/16 inch"], ["1/32", "1/32 inch"], ["1/64", "1/64 inch"]];
+const ROUND_FEET = [["", "Automatic"], ["0.1", "0.1 ft"], ["0.01", "0.01 ft"], ["0.001", "0.001 ft"], ["0.0001", "0.0001 ft"]];
+
+/** ``units`` as shown on a sheet of kind ``sheet`` ("ft" or "m"). */
+function shownIn(units, sheet) {
+  return units === "auto" || !UNITS.some(([id]) => id === units) ? (sheet === "m" ? "m-auto" : "ftin") : units;
 }
 
-/** A real area (in square inches) shown in ``units``. */
-export function formatSquareInches(sqIn, units = "auto", sheet = "ft") {
-  const u = units === "auto" || !UNITS.some(([id]) => id === units) ? (sheet === "m" ? "m" : "ft") : units;
-  if (u === "m" || u === "mm") return `${(sqIn * MM_PER_IN * MM_PER_IN / 1e6).toFixed(3)} m²`;
-  if (u === "in") return `${sqIn.toFixed(1)} sq in`;
+/** The choices there are for rounding lengths shown in ``units``: [id, label]
+ *  (none for units that say how finely). */
+export function roundings(units = "auto", sheet = "ft") {
+  const u = shownIn(units, sheet);
+  if (/^ftin\d/.test(u)) return [];  // these say it themselves
+  return u === "ft" ? ROUND_FEET : u === "in" || u === "ftin" ? ROUND_INCHES : ROUND_METRIC;
+}
+
+/** What choice of rounding goes with ``units``: "m", "in" or "ft". */
+export function roundKind(units = "auto", sheet = "ft") {
+  const kinds = roundings(units, sheet);
+  return kinds === ROUND_FEET ? "ft" : kinds === ROUND_METRIC ? "m" : "in";
+}
+
+/** The step to round to: mm, inches or feet, by what ``units`` shows.
+ *  Automatic is what a point on paper stands for at the scale: at 1:1 a
+ *  hundredth of a millimetre, on a plan a millimetre. */
+function stepOf(units, sheet, round, ratio) {
+  const u = shownIn(units, sheet), kinds = roundings(units, sheet);
+  if (!kinds.length) return 1 / +u.slice(4);
+  if (round && kinds.some(([id]) => id === String(round))) { const [n, d] = String(round).split("/"); return +n / (+d || 1); }
+  const fine = !(ratio > 0) || ratio > 10 ? 0 : ratio > 2 ? 1 : 2;  // a plan, a detail, (about) full size
+  if (kinds === ROUND_FEET) return [0.01, 0.001, 0.0001][fine];
+  if (kinds === ROUND_INCHES) return [1 / 16, 1 / 32, 1 / 64][fine];
+  return [1, 0.1, 0.01][fine];
+}
+const places = (step) => Math.max(0, Math.round(-Math.log10(step)));
+
+/** A real length (in inches) shown in ``units`` (see UNITS); ``sheet`` is
+ *  the sheet scale's kind ("ft" or "m"), for "auto"; ``round`` one of
+ *  roundings(), ``ratio`` the scale's, for the automatic one. */
+export function formatInches(inches, units = "auto", sheet = "ft", round = "", ratio = 0) {
+  const u = shownIn(units, sheet), step = stepOf(units, sheet, round, ratio), mm = Math.round(inches * MM_PER_IN / step) * step;
+  if (u.startsWith("ftin")) return feetInches(inches, Math.round(1 / step));
+  if (u === "ft") return `${(inches / 12).toFixed(places(step))} ft`;
+  if (u === "in") return `${inches < 0 ? "-" : ""}${fraction(Math.abs(inches), Math.round(1 / step))}"`;
+  if (u === "m" || (u === "m-auto" && mm >= 1000)) return `${(mm / 1000).toFixed(3 + (step >= 1 ? 1 - Math.round(Math.log10(step) + 1) : places(step)))} m`;
+  return `${mm.toFixed(places(step))} mm`;
+}
+
+/** A real area (in square inches) shown in ``units``: as finely as before
+ *  on a plan, in small units for a detail or at (about) full size. */
+export function formatSquareInches(sqIn, units = "auto", sheet = "ft", round = "", ratio = 0) {
+  const u = shownIn(units, sheet), step = stepOf(units, sheet, round, ratio), mm2 = sqIn * MM_PER_IN * MM_PER_IN;
+  if (u.startsWith("m")) {
+    if (step < 1 && mm2 < 1e5) return `${mm2.toFixed(step < 0.1 ? 2 : 0)} mm²`;
+    return `${(mm2 / 1e6).toFixed(step < 1 ? 3 + places(step) : 3)} m²`;
+  }
+  if (u === "in" || (ratio > 0 && ratio <= 10 && sqIn < 144)) return `${sqIn.toFixed(ratio > 0 && ratio <= 10 ? 3 : 1)} sq in`;
   return `${(sqIn / 144).toFixed(2)} sq ft`;
 }
 
@@ -135,17 +178,54 @@ export function formatSquareInches(sqIn, units = "auto", sheet = "ft") {
 export function realInches(points, scale) { return points / PT_PER_IN * scale.ratio; }
 
 /** A length on the page (PDF points) as the real length it stands for. */
-export function formatLength(points, scale, units = "auto") {
+export function formatLength(points, scale, units = "auto", round = "") {
   const paperIn = points / PT_PER_IN;
   if (!scale) return `${paperIn.toFixed(3)} in on paper`;
-  return formatInches(paperIn * scale.ratio, units, scale.units);
+  return formatInches(paperIn * scale.ratio, units, scale.units, round, scale.ratio);
 }
 
 /** An area on the page (square PDF points) as the real area it stands for. */
-export function formatArea(points2, scale, units = "auto") {
+export function formatArea(points2, scale, units = "auto", round = "") {
   const paperIn2 = points2 / (PT_PER_IN * PT_PER_IN);
   if (!scale) return `${paperIn2.toFixed(3)} sq in on paper`;
-  return formatSquareInches(paperIn2 * scale.ratio * scale.ratio, units, scale.units);
+  return formatSquareInches(paperIn2 * scale.ratio * scale.ratio, units, scale.units, round, scale.ratio);
+}
+
+/** How far off a measurement of ``kind`` may be when each of its points may
+ *  be ``offs[i]`` points of the page off (null: not known), at worst: in
+ *  points, square points (area) or degrees (angle). Null if a point's isn't
+ *  known; for an area, ``holes`` and ``holeOffs`` count too. */
+export function spread(kind, pts, offs, holes = [], holeOffs = []) {
+  const known = (list, n) => Array.isArray(list) && list.length === n && list.every((v) => Number.isFinite(v));
+  if (kind === "count") return 0;
+  if (!known(offs, pts.length) || !holes.every((h, i) => known(holeOffs?.[i], h.length))) return null;
+  if (kind === "area") {  // a corner that moves turns the line between its neighbours' ends
+    const ring = (r, o) => r.reduce((sum, _, i) => sum + o[i] * distance(r[(i + r.length - 1) % r.length], r[(i + 1) % r.length]) / 2, 0);
+    return ring(pts, offs) + holes.reduce((sum, h, i) => sum + ring(h, holeOffs[i]), 0);
+  }
+  if (kind === "angle") {
+    const arm = (i) => (offs[i] + offs[1]) / Math.max(1e-9, distance(pts[i], pts[1]));
+    return Math.min(180, (arm(0) + arm(2)) * 180 / Math.PI);
+  }
+  if (kind === "path") return offs.reduce((sum, o, i) => sum + o * (i && i < offs.length - 1 ? 2 : 1), 0);  // a point between two lines counts in both
+  return offs[0] + offs[1];
+}
+
+/** "±12 mm" for a length that may be ``points`` of the page off; "" when
+ *  that's less than what is shown anyway. */
+export function formatOff(points, scale, units = "auto", round = "") {
+  if (!(points > 0) || !Number.isFinite(points)) return "";
+  if (!scale) return points / PT_PER_IN < 0.001 ? "" : `±${(points / PT_PER_IN).toFixed(3)} in`;
+  const inches = realInches(points, scale), u = shownIn(units, scale.units), step = stepOf(units, scale.units, round, scale.ratio);
+  if (inches * (u === "ft" ? 1 / 12 : u === "in" || u.startsWith("ftin") ? 1 : MM_PER_IN) < step * 0.6) return "";
+  return `±${formatInches(inches, u === "m" ? "auto" : units, scale.units, round, scale.ratio)}`;
+}
+
+/** The same for an area, in square points. */
+export function formatOffArea(points2, scale, units = "auto", round = "") {
+  if (!(points2 > 0) || !Number.isFinite(points2)) return "";
+  const text = formatArea(points2, scale, units, round);
+  return /[1-9]/.test(text.replace(/ .*/, "")) ? `±${text}` : "";
 }
 
 /** The standard scale nearest to ``ratio``, of the same kind (feet or
@@ -338,7 +418,8 @@ export function rectangle(a, b) {
 
 /** A real length (inches) or area (square inches) as a plain number in the
  *  sheet's units, for a spreadsheet: [number, unit]. */
-export function plainNumber(real, isArea, sheet = "ft") {
-  if (sheet === "m") return isArea ? [+(real * MM_PER_IN * MM_PER_IN / 1e6).toFixed(4), "m²"] : [+(real * MM_PER_IN / 1000).toFixed(4), "m"];
-  return isArea ? [+(real / 144).toFixed(3), "sq ft"] : [+(real / 12).toFixed(4), "ft"];
+export function plainNumber(real, isArea, sheet = "ft", ratio = 0) {
+  const more = ratio > 0 && ratio <= 10 ? 2 : 0;  // a detail, or full size
+  if (sheet === "m") return isArea ? [+(real * MM_PER_IN * MM_PER_IN / 1e6).toFixed(4 + 2 * more), "m²"] : [+(real * MM_PER_IN / 1000).toFixed(4 + more), "m"];
+  return isArea ? [+(real / 144).toFixed(3 + 2 * more), "sq ft"] : [+(real / 12).toFixed(4 + more), "ft"];
 }
