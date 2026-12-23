@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
 """PDF → Word that keeps the pages (pdfmanager.wordpage): each page of the PDF
 is a page of the Word document, with its text where it was."""
 
@@ -315,6 +316,90 @@ def test_side_by_side_columns_read_one_after_the_other(tmp_path):
     assert convert(tmp_path, draw).texts() == [left, right]
 
 
+def test_justified_text_with_its_first_line_set_in(tmp_path):
+    """Its last line can end at the edge too: it isn't text set to the right."""
+    def draw(c):
+        c.setFont("Helvetica", 11)
+        y = 700
+        lines = PROSE.split(". ")[0].split() + PROSE.split(". ")[1].split()
+        for k in range(4):  # four full lines, the first set in
+            words, x = lines[k * 7:k * 7 + 7], 90 if k == 0 else 72
+            gap = (285 - x - sum(c.stringWidth(w, "Helvetica", 11) for w in words)) / 6
+            for w in words:
+                c.drawString(x, y, w)
+                x += c.stringWidth(w, "Helvetica", 11) + gap
+            y -= 14
+
+    (_, p), = convert(tmp_path, draw).paragraphs()
+    jc, ind = p.find(f"{W}pPr/{W}jc"), p.find(f"{W}pPr/{W}ind")
+    assert jc is None or jc.get(W + "val") == "both"
+    assert int(ind.get(W + "firstLine")) / 20 == pytest.approx(18, abs=1)
+
+
+def test_letters_of_a_font_word_lacks_are_as_wide_as_they_were(tmp_path):
+    """Garamond Light Narrow isn't Garamond: its text would run over in Word."""
+    def draw(c):
+        for k in range(5):
+            t = c.beginText(72, 700 - 14 * k)
+            t.setFont("Times-Roman", 11)
+            t.setHorizScale(75)
+            t.textLine(" ".join(PROSE.split()[k * 12:k * 12 + 12]))
+            c.drawText(t)
+
+    src = pdf(tmp_path / "in.pdf", draw)
+    with pikepdf.open(src, allow_overwriting_input=True) as p:  # a font with narrow letters of its own
+        (font,) = [f for f in p.pages[0].Resources.Font.values() if f.BaseFont == "/Times-Roman"]
+        from reportlab.pdfbase import pdfmetrics
+        widths = pdfmetrics.getFont("Times-Roman").widths
+        font.update(pikepdf.Dictionary(
+            Type=pikepdf.Name.Font, Subtype=pikepdf.Name.TrueType, BaseFont=pikepdf.Name("/Garamond-LightNarrow"),
+            FirstChar=32, LastChar=126, Widths=[round(widths[k] * 0.75) for k in range(32, 127)],
+            FontDescriptor=p.make_indirect(pikepdf.Dictionary(
+                Type=pikepdf.Name.FontDescriptor, FontName=pikepdf.Name("/Garamond-LightNarrow"), Flags=34,
+                FontBBox=[0, -200, 1000, 900], ItalicAngle=0, Ascent=800, Descent=-200, CapHeight=700, StemV=80))))
+        content = p.pages[0].Contents.read_bytes().replace(b"75 Tz", b"100 Tz")
+        p.pages[0].Contents = p.make_stream(content)
+        p.save(src)
+    doc = Docx(wordpage.convert(src, tmp_path / "out.docx"))
+    fonts = set(re.findall('w:ascii="([^"]+)"', doc.xml + doc.styles))
+    assert "Garamond" not in fonts and "Times New Roman" in fonts
+    scales = {int(w) for w in re.findall('<w:w w:val="([0-9]+)"', doc.xml)}
+    assert scales and all(73 <= w <= 77 for w in scales)
+
+
+def test_text_tilted_by_the_page_is_italic(tmp_path):
+    def draw(c):
+        c.setFont("Helvetica", 11)
+        c.drawString(72, 700, "Upright words and")
+        c.saveState()
+        c.transform(1, 0, 0.21, 1, 72, 660)
+        c.drawString(0, 0, "tilted ones")
+        c.restoreState()
+
+    doc = convert(tmp_path, draw)
+    assert "i" in look(doc.find("tilted"), "tilted") and "i" not in look(doc.find("Upright"), "Upright")
+
+
+def test_text_drawn_again_and_again_to_look_bold_is_there_once(tmp_path):
+    def draw(c):
+        c.setFont("Helvetica", 10)
+        for shift in (0, 0.3, 0.6, 0.9):
+            c.drawString(72 + shift, 700, "Reysin Kittens all in still water")
+
+    assert convert(tmp_path, draw).texts() == ["Reysin Kittens all in still water"]
+
+
+def test_a_space_narrower_than_usual_is_still_a_space(tmp_path):
+    def draw(c):
+        c.setFont("Helvetica", 11)
+        x = 72
+        for word in "The bank vole was the most common prey of all of them".split():
+            c.drawString(x, 700, word)
+            x += c.stringWidth(word, "Helvetica", 11) + 0.17 * 11
+
+    assert convert(tmp_path, draw).texts() == ["The bank vole was the most common prey of all of them"]
+
+
 # -- tables --------------------------------------------------------------------------------------------
 
 def grid(c, xs, ys):
@@ -524,6 +609,25 @@ def test_text_read_from_the_right(tmp_path):
     margin = int(doc.body.find(W + "sectPr").find(W + "pgMar").get(W + "right"))
     width = canvas.Canvas("x").stringWidth(".fed ACME ihg 4,500 cba", "Helvetica", 12)
     assert (margin + int(ind.get(W + "left"))) / 20 == pytest.approx(612 - 300 - width, abs=1), "from the right"
+
+
+def test_arabic_letters_joined_in_one_shape_are_in_order():
+    """pdfium gives them in the order they are read in or turned round, as the font has it."""
+    from pdfmanager import layout
+
+    def line(*glyphs):  # as they are read: each further left
+        chars, x = [], 300
+        for glyph in glyphs:
+            x -= 8
+            for ch in glyph:
+                c = layout.Char()
+                c.text, c.x0, c.x1, c.base, c.size, c.angle, c.space, c.raised = ch, x, x + 8, 100, 12, 0, False, 0
+                chars.append(c)
+        return layout.lines_of(layout.as_set(chars))[0].text
+
+    house = "\u0627\u0644\u0645\u0646\u0632\u0644"  # al-manzil, lam and meem in one shape
+    assert line("\u0627", "\u0644\u0645", "\u0646", "\u0632", "\u0644") == house
+    assert line("\u0627", "\u0645\u0644", "\u0646", "\u0632", "\u0644") == house
 
 
 def test_markdown_and_html_read_from_the_right_too(tmp_path):

@@ -40,6 +40,7 @@ _KNOWN = {name.replace(" ", "").lower(): name for name in KNOWN}
 _AFM = {"Arial": ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"),
         "Times New Roman": ("Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"),
         "Courier New": ("Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique")}
+_NARROW = re.compile(r"narrow|cond|compress|extend|expand|wide|(?<=[a-z-])(?:Cn|Ex)(?![a-z])", re.I)
 # Letters of symbol fonts, which PDFs give as private codes, as the signs
 # they show, in a font that has them.
 SIGNS = "Segoe UI Symbol"
@@ -121,21 +122,27 @@ class _Type:
         self.kinds = kinds or {}  # {family: "serif" | "mono"}, as the file says
         self.names, self.totals, self.scales = {}, {}, {}
 
-    def name(self, family):
-        """(the font to name in Word, whether it's a stand-in)"""
-        if family not in self.names:
-            known = _KNOWN.get(family.strip("*").replace(" ", "").lower())
-            kind = fonts.kind_of(family)
-            kind = self.kinds.get(family, kind) if kind == "sans" else kind
-            self.names[family] = (known, False) if known else (
-                "Times New Roman" if kind == "serif" else "Courier New" if kind == "mono" else "Arial", True)
-        return self.names[family]
+    def name(self, c):
+        """(the font to name in Word for ``c``, whether it's a stand-in: another
+        font than its own, with letters of another width)"""
+        key = c.family, c.font
+        if key not in self.names:
+            narrow = _NARROW.search((c.font or b"").decode("latin-1")) and "Narrow" not in c.family
+            known = _KNOWN.get(c.family.strip("*").replace(" ", "").lower())
+            if known and not narrow:
+                self.names[key] = known, known in _AFM and not layout.is_family(c.font)
+            else:
+                kind = fonts.kind_of(c.family)
+                kind = self.kinds.get(c.family, kind) if kind == "sans" else kind
+                self.names[key] = ("Times New Roman" if kind == "serif" else
+                                   "Courier New" if kind == "mono" else "Arial", True)
+        return self.names[key]
 
     def learn(self, chars):
         """Add up how wide letters are, and how wide their stand-ins."""
         before = None
         for c in chars:
-            name, stand_in = self.name(c.family)
+            name, stand_in = self.name(c)
             if stand_in and c.text.isalnum() and not _same_box(before, c):
                 plain = self._plain(name, c.bold, c.italic, c.text)
                 if plain:
@@ -169,7 +176,7 @@ class _Type:
         """The width of ``chars`` (spaces between them too) as Word sets them."""
         total, before = 0.0, None
         for c in chars:
-            name, stand_in = self.name(c.family)
+            name, stand_in = self.name(c)
             size = round(c.size * 2) / 2
             scale = self.scale(c) / 100 if stand_in else 1.0
             if before is not None and c.space:
@@ -650,7 +657,8 @@ class _Reader:
             return _Text(rows, [ln.base for ln in lines], size, x1 - start, start - room - x0, start - lines[0].x1,
                          "both" if just else "left", spacing if len(lines) > 1 else None, level=level, item=item,
                          breaks=breaks, rtl=True)
-        if thing.align == "r" and not lead and not item:
+        level_left = len(lines) > 2 and max(ln.x0 for ln in lines[1:]) - min(ln.x0 for ln in lines[1:]) <= 1.0
+        if thing.align == "r" and not lead and not item and not level_left:
             left = min(ln.x0 for ln in lines)
             rows, room, breaks = self._fit(lines, None, thing.x1 - left)
             return _Text(rows, [ln.base for ln in lines], size, thing.x1 - room - x0, x1 - thing.x1, 0, "right",
@@ -778,7 +786,7 @@ class _Reader:
     # -- runs --------------------------------------------------------------------------------------
 
     def look(self, c, main, spacing=0, base=None):
-        name, stand_in = self.type.name(c.family)
+        name, stand_in = self.type.name(c)
         size = main if c.raised else c.size
         if c.family == SIGNS:  # what follows a sign stays where it was
             spacing += max(-round(0.4 * size * TW), min(round((c.advance - SIGN * size) * TW), 0))
@@ -1010,7 +1018,7 @@ def _beside_table(reader, node, y, x0, fills):
         end = max(end, y + TW)
         rows.append((end - y, cells))
         y = end
-    return Table(xs[0] - _tw(x0), [b - a for a, b in zip(xs, xs[1:])], rows), y - start
+    return Table(xs[0] - _tw(x0), [b - a for a, b in zip(xs, xs[1:])], rows, whole=False), y - start
 
 
 # -- what is placed behind the text -----------------------------------------------------------------
@@ -1329,7 +1337,7 @@ def convert(path, output, password=None, pages=None):
             _shown(page)
             type_.learn(page.chars)
             for c in page.chars:
-                key = (type_.name(c.family)[0], round(c.size * 2))
+                key = (type_.name(c)[0], round(c.size * 2))
                 looks[key] = looks.get(key, 0) + 1
                 hidden, shown = hidden + c.hidden, shown + (not c.hidden)
             for line in page.lines:
@@ -1394,6 +1402,10 @@ def _shown(page):
     gone = {id(c) for c in page.chars if c.hidden or id(c) in page.unseen}
     if not gone or len(gone) > 0.5 * len(page.chars):
         return
+    for line in page.lines:  # a word is covered as a whole: thin letters drawn twice can seem to be
+        for word in _words(line.chars):
+            if any(id(c) not in gone for c in word):
+                gone.difference_update(id(c) for c in word)
     lines = []
     for line in page.lines:
         seen = [c for c in line.chars if id(c) not in gone]
@@ -1404,6 +1416,16 @@ def _shown(page):
             line.chars, line.x0, line.x1 = seen, seen[0].x0, max(c.x1 for c in seen)
         lines.append(line)
     page.lines = lines
+
+
+def _words(chars):
+    words = []
+    for c in chars:
+        if words and not c.space:
+            words[-1].append(c)
+        else:
+            words.append([c])
+    return words
 
 
 def _mostly_bold(pages):

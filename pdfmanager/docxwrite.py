@@ -69,10 +69,11 @@ class Cell:
 
 
 class Table:
-    """``left``: from the left of what it is in; ``rows``: [(height, [Cell])]."""
+    """``left``: from the left of what it is in; ``rows``: [(height, [Cell])];
+    ``whole``: a row is not to go on on the next page."""
 
-    def __init__(self, left, widths, rows):
-        self.left, self.widths, self.rows = left, widths, rows
+    def __init__(self, left, widths, rows, whole=True):
+        self.left, self.widths, self.rows, self.whole = left, widths, rows, whole
 
 
 class Shape(NamedTuple):
@@ -326,7 +327,8 @@ class _Writer:
                '<w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>'
                + "".join(f'<w:gridCol w:w="{w}"/>' for w in widths) + "</w:tblGrid>"]
         for height, cells in table.rows:
-            out.append(f'<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="{max(1, round(height))}" '
+            whole = "<w:cantSplit/>" if table.whole else ""
+            out.append(f'<w:tr><w:trPr>{whole}<w:trHeight w:val="{max(1, round(height))}" '
                        'w:hRule="atLeast"/></w:trPr>')
             at = 0
             for cell in cells:

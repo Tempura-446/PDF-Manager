@@ -64,7 +64,7 @@ _FAMILIES = {
 }
 _SUBSET = re.compile(r"^[A-Z]{6}\+")
 _BOLD = re.compile(r"bold|black|heavy|semibold|demi|ultra|extrab", re.I)
-_ITALIC = re.compile(r"italic|oblique|inclined|slanted|(?:^|[a-z])It$", re.I)
+_ITALIC = re.compile(r"italic|oblique|inclined|slanted|(?:^|[a-z])It(?:al)?$", re.I)
 _MEANINGLESS = re.compile(r"^(?:[A-Z]{0,3}\d+(?:_\d+)?|CIDFont.*|Identity.*|Font\d*|)$", re.I)
 _TEX = re.compile(r"^(?:CM|LM|SF|EU|MS[AB]M)[A-Z]*\d*$|^LM(?:Roman|Sans|Mono)", re.I)
 FIXED_PITCH, SERIF, ITALIC, FORCE_BOLD = 1, 2, 64, 0x40000
@@ -104,6 +104,13 @@ def font_look(name, flags=0, weight=0):
     return family, bold, italic
 
 
+def is_family(font):
+    """Whether the font named ``font`` (bytes) is one of the common ones, or has letters as wide."""
+    name = _SUBSET.sub("", (font or b"").decode("latin-1")).replace(",", "-").partition("-")[0].replace(" ", "")
+    name = re.sub(r"(PSMT|PS|MT|Std|LT)$", "", re.sub(r"(Bold|Italic|Oblique)+(?=$|MT$)", "", name)).lower()
+    return name in _FAMILIES
+
+
 def metrics(family):
     return METRICS.get(family, (0.9, 0.22))
 
@@ -133,6 +140,9 @@ def as_set(chars):
     """``chars`` (in reading order, as pdfium gives them) with each line that
     holds right-to-left text put in the order of the page, left to right:
     lines, columns and tables are worked out from places."""
+    if not any(right_to_left(c.text) for c in chars):
+        return chars
+    turned = _ligatures_turned(chars)
     out, k = [], 0
     while k < len(chars):
         first, end = chars[k], k + 1
@@ -145,10 +155,9 @@ def as_set(chars):
             out += row
             continue
         order = sorted(range(len(row)), key=lambda i: (round((row[i].x0 + row[i].x1) / 2, 1), i))
-        for n in range(1, len(order)):  # lam and alef, one letter to look at: lam is read first
-            u, v = row[order[n - 1]], row[order[n]]
-            if u.text == "\u0644" and v.text in _ALEFS and abs(u.x0 - v.x0) < 0.05:
-                order[n - 1], order[n] = order[n], order[n - 1]
+        for group in _one_glyph(row, order):
+            if turned:  # already in the order they are read in: turned round, as the rest of the line is
+                order[group.start:group.stop] = order[group.start:group.stop][::-1]
         spaces = [row[order[0]].space and order[0] == 0]
         for i, j in zip(order, order[1:]):  # neighbours on the page: the space between them
             spaces.append(row[max(i, j)].space if abs(i - j) == 1 else
@@ -165,7 +174,29 @@ def as_set(chars):
     return out
 
 
-_ALEFS = ("\u0622", "\u0623", "\u0625", "\u0627")
+def _one_glyph(row, order):
+    """The ranges of ``order`` whose right-to-left letters are one glyph."""
+    start = 0
+    for n in range(1, len(order) + 1):
+        if n == len(order) or abs(row[order[n]].x0 - row[order[start]].x0) > 0.05 or \
+                abs(row[order[n]].x1 - row[order[start]].x1) > 0.05:
+            if n - start > 1 and all(right_to_left(row[i].text) for i in order[start:n]):
+                yield range(start, n)
+            start = n
+
+
+def _ligatures_turned(chars):
+    """Whether pdfium gives the letters of one glyph in the order they are
+    read in (a font made of whole shapes) or turned round (one that says
+    which letters each glyph stands for). The ones with lam tell: it is
+    read before what it is joined with."""
+    read = other = 0
+    for a, b in zip(chars, chars[1:]):
+        if abs(a.x0 - b.x0) <= 0.05 and abs(a.x1 - b.x1) <= 0.05 and right_to_left(a.text) and a.text != b.text:
+            read, other = read + (a.text == "\u0644"), other + (b.text == "\u0644")
+    return read > other
+
+
 _MIRRORED = dict(zip("()[]{}\u00ab\u00bb<>", ")(][}{\u00bb\u00ab><"))
 
 
@@ -540,6 +571,24 @@ def _merge_pieces(lines, rules=None):
     return out
 
 
+def _missed_spaces(line):
+    """Spaces pdfium took for part of a word (in narrow type, or closed-up
+    lines): gaps as wide as the line's other spaces, when its letters have none."""
+    gaps = [b.x0 - a.x1 for a, b in zip(line.chars, line.chars[1:])]
+    spaces = sorted(g for g, c in zip(gaps, line.chars[1:]) if c.space)
+    if len(spaces) < 3 or len(spaces) == len(gaps):
+        return
+    usual = spaces[len(spaces) // 2]
+    if usual < 0.08 * line.size:
+        return
+    others = sorted(g for g, c in zip(gaps, line.chars[1:]) if not c.space)
+    if others[-1] < 0.7 * usual or others[int(0.8 * len(others))] > 0.3 * usual:
+        return
+    for g, c in zip(gaps, line.chars[1:]):
+        if g >= 0.7 * usual and not c.raised:
+            c.space = True
+
+
 def _ruled_between(rules, line, char):
     """Whether a drawn upright line (a table's border) separates ``char``
     from the end of ``line`` (upright text only)."""
@@ -569,6 +618,7 @@ def lines_of(chars, rules=()):
             lines.append(cur)
     lines = _merge_pieces(lines, rules)
     for line in lines:
+        _missed_spaces(line)
         if any(right_to_left(c.text) for c in line.chars):
             line.rtl = True
     return lines
@@ -975,6 +1025,8 @@ def _chars(textpage, geometry):
             c.x0 = min(start, c.x1 - 0.05)
         c.base = px * n[0] + py * n[1]
         c.family, c.bold, c.italic = fonts[key]
+        if (matrix.a * matrix.c + matrix.b * matrix.d) > 0.12 * scale * scale:
+            c.italic = True  # upright letters set at a slant
         c.font = key[0]  # the font's own name
         c.advance = advance or c.x1 - c.x0
         if chars and not space and abs(chars[-1].x0 - c.x0) < 0.01 and chars[-1].font == c.font:
@@ -1021,7 +1073,8 @@ def _dedupe(chars):
             for dy in (-1, 0, 1):
                 for k in grid.get((key, gx + dx, gy + dy), ()):
                     o = kept[k]
-                    if index - order[k] <= LIGATURE:
+                    if index - order[k] <= LIGATURE and abs(o.x0 - c.x0) < 0.05 and abs(o.x1 - c.x1) < 0.05 \
+                            and (c.text == "\u0644" or not right_to_left(c.text)):
                         continue  # one glyph read as several letters at one place ("ff" → f, f)
                     if (abs(o.x0 - c.x0) <= tol_x and abs(o.base - c.base) <= tol_y
                             and abs(o.size - c.size) <= 0.1 * c.size):
