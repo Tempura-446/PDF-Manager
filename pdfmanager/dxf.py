@@ -830,7 +830,12 @@ def _entity_dashes(entity, doc) -> tuple[float, ...]:
         if name.upper() in ("CONTINUOUS", "BYBLOCK", "BYLAYER") or name not in doc.linetypes:
             return ()
         k = float(entity.dxf.get("ltscale", 1.0) or 1.0) * float(doc.header.get("$LTSCALE", 1.0) or 1.0)
-        return tuple(float(v) * k for v in doc.linetypes.get(name).simplified_line_pattern())
+        pattern = [float(v) * k for v in doc.linetypes.get(name).simplified_line_pattern()]
+        # (Where the lengths don't quite add up to the total the drawing gives,
+        # ezdxf ends with a gap of next to nothing: that isn't in the drawing.)
+        if len(pattern) % 2 and pattern[-1] < 1e-6 * sum(pattern):
+            pattern.pop()
+        return tuple(pattern)
     except Exception as exc:
         logging.getLogger("zpdf").debug("dxf._entity_dashes: %s", exc)
         return ()

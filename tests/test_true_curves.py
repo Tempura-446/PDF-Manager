@@ -2,6 +2,7 @@
 """Curves stay curves between DXF and PDF (curves.py, cadread.py, dxf.py;
 docs/superpowers/specs/2026-12-23-true-curves-design.md)."""
 
+import functools
 import math
 import random
 import re
@@ -133,7 +134,15 @@ def test_hatches_leave_holes_and_patterns_are_lines(tmp_path):
     assert len(found["LINE"]) > 10 and len(found["HATCH"]) == 1
 
 
-def test_dashed_lines_stay_dashed_and_hidden_text_hidden(tmp_path):
+@pytest.mark.parametrize("plain_sum", [False, True])
+def test_dashed_lines_stay_dashed_and_hidden_text_hidden(tmp_path, monkeypatch, plain_sum):
+    if plain_sum:  # (as sum() adds up before Python 3.12)
+        monkeypatch.setattr("ezdxf.entities.ltype.sum", lambda values: functools.reduce(lambda a, b: a + b, values, 0), raising=False)
+
+    def pattern(linetype):
+        dashes = list(linetype.simplified_line_pattern())
+        return dashes[:-1] if len(dashes) % 2 else dashes
+
     def build(m, doc):
         doc.layers.add("AXES", linetype="CENTER")
         m.add_line((0, 0), (10, 0), dxfattribs={"linetype": "DASHED", "ltscale": 0.5})
@@ -142,10 +151,10 @@ def test_dashed_lines_stay_dashed_and_hidden_text_hidden(tmp_path):
 
     lines = back(tmp_path, build)["LINE"]
     doc = lines[0].doc
-    made = [doc.linetypes.get(e.dxf.linetype).simplified_line_pattern() if e.dxf.linetype.startswith("DASH") else () for e in sorted(lines, key=lambda e: e.dxf.start.y)]
+    made = [pattern(doc.linetypes.get(e.dxf.linetype)) if e.dxf.linetype.startswith("DASH") else () for e in sorted(lines, key=lambda e: e.dxf.start.y)]
     std = ezdxf.new(setup=True).linetypes
-    assert made[0] == pytest.approx([v / 2 for v in std.get("DASHED").simplified_line_pattern()], abs=1e-4)
-    assert made[1] == pytest.approx(std.get("CENTER").simplified_line_pattern(), abs=1e-4) and made[2] == ()
+    assert made[0] == pytest.approx([v / 2 for v in pattern(std.get("DASHED"))], abs=1e-4)
+    assert made[1] == pytest.approx(pattern(std.get("CENTER")), abs=1e-4) and made[2] == ()
 
     pdf = pikepdf.new()
     page = pdf.add_blank_page(page_size=(300, 300))
@@ -178,7 +187,7 @@ def test_text_goes_where_the_drawing_has_it(tmp_path):
     right = text.get_charbox(at[0] + 3)
     assert left[3] - left[1] == pytest.approx(50 / 5 / 25.4 * 72, rel=0.05)     # as high as it says
     with pikepdf.open(tmp_path / "t.pdf") as pdf:
-        assert (left[0] + right[2]) / 2 == pytest.approx(float(pdf.pages[0].mediabox[2]) / 2, abs=0.6)
+        assert (left[0] + right[2]) / 2 == pytest.approx(float(pdf.pages[0].mediabox[2]) / 2, abs=1.2)  # (give or take the room round a digit in the PC's own font)
 
 
 def segments(points):
