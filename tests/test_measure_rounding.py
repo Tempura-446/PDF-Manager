@@ -52,7 +52,7 @@ def test_rounding_can_be_chosen():
     assert out["feet"] == ["12' 6 17/32\"", "12' 6 1/2\"", "12' 7\"", "12.544 ft", "12.5 ft", "150 17/32\""]
     assert out["said"] == ['5 1/4"', 0] and out["plain"] == [[0.0127, "m"], [0.0127, "m"]]
     assert out["ignored"] == ["7.351 m", "12' 6 1/2\"", "7.351 m"]
-    assert out["kinds"][0] == ["", "10", "1", "0.1", "0.01"] and out["kinds"][3] == out["kinds"][0]
+    assert out["kinds"][0] == ["", "10", "5", "1", "0.1", "0.01"] and out["kinds"][3] == out["kinds"][0]
     assert out["kinds"][1] == ["", "1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/64"] and out["kinds"][2] == ["", "0.1", "0.01", "0.001", "0.0001"]
 
 
@@ -71,3 +71,27 @@ def test_how_far_off_a_measurement_may_be():
     assert out["area"] == "±0.250 m²"                       # half of 100 mm times the corner's diagonal, 5 m
     assert out["angle"] == pytest.approx(0.573, abs=0.001) and out["count"] == 0 and out["none"] is None
     assert out["feet"] == "±4\""
+
+
+def test_automatic_rounding_is_no_finer_than_the_file():
+    """1/4" and 1/8" to a foot from a program that puts its points 1/600 inch apart (0.12 pt)."""
+    out = js("""
+      const grid = 0.12, on = (v) => Math.round(v / grid) * grid;
+      const right = (ratio, round) => {
+        let ok = 0, n = 0;
+        for (let q = 12; q < 1200; q++) for (let at = 100.005; at < 100.12; at += 0.01) {   // 3 inches to 25 feet, every quarter inch
+          const real = q / 4 / ratio * 72, sheet = feet(ratio); n++;
+          if (M.formatLength(on(at + real) - on(at), sheet, "auto", round) === M.formatLength(real, sheet, "auto", round)) ok++;
+        }
+        return ok / n;
+      };
+      const auto = (units, sheet, ratio, grid) => M.automatic(units, sheet, ratio, grid);
+      say({ feet: [auto("auto", "ft", 48, 0), auto("auto", "ft", 48, grid), auto("auto", "ft", 96, grid), auto("auto", "ft", 96, 0.24), auto("auto", "ft", 1, grid), auto("auto", "ft", 480, 0.24)],
+        rest: [auto("ft", "ft", 96, grid), auto("ft", "ft", 480, 0.24), auto("auto", "m", 100, 0), auto("auto", "m", 100, grid), auto("auto", "m", 50, grid), auto("auto", "m", 1, grid), auto("ftin4", "ft", 96, grid)],
+        right: [right(48, "1/16"), right(48, auto("auto", "ft", 48, grid)), right(96, "1/16"), right(96, auto("auto", "ft", 96, grid))],
+        five: [M.formatLength(mm(7352.4, 100), metric(100), "auto", "5"), M.formatLength(mm(117, 100), metric(100), "auto", "5")] });""")
+    assert out["feet"] == ["1/16", "1/8", "1/4", "1/2", "1/64", "1"]
+    assert out["rest"] == ["0.01", "0.1", "1", "10", "5", "0.1", ""]
+    assert out["right"][0] < 0.75 and out["right"][2] < 0.45          # what sixteenths gave
+    assert out["right"][1] > 0.95 and out["right"][3] > 0.95
+    assert out["five"] == ["7.350 m", "115 mm"]

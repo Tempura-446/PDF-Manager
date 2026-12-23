@@ -83,6 +83,37 @@ const { chromium } = require("playwright");
     await click([250, 330]);
     out.free = (await rows()).at(-1);
 
+    // Moved whole, it's as sure as before; a point nudged by hand is placed by hand.
+    const acc = () => page.evaluate(() => { const m = reader.activeTab.measures[0]; return m.pts.map((p) => m.acc.findLast((a) => a[0] === p[0] && a[1] === p[1])?.slice(2)); });
+    const before = await acc();
+    await page.evaluate(() => { reader.selected = { id: reader.activeTab.measures[0].id, index: null }; });
+    await page.keyboard.press("ArrowUp");
+    await page.waitForTimeout(100);
+    out.movedWhole = JSON.stringify(await acc()) === JSON.stringify(before);
+    await page.evaluate(() => { reader.selected = { id: reader.activeTab.measures[0].id, index: 1 }; });
+    await page.keyboard.press("ArrowUp");
+    await page.waitForTimeout(100);
+    out.nudged = (await rows())[0];
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(100);
+
+    // One saved by an earlier version says nothing it doesn't know; a broken note is left out.
+    out.older = await page.evaluate(async () => {
+      const tab = reader.activeTab, kept = tab.measures;
+      const saved = kept.slice(0, 1).map(({ acc, ...m }) => m), broken = saved.map((m) => ({ ...m, acc: "?" })), short = saved.map((m) => ({ ...m, acc: [[1, 2], null, ["x", 1, 2, 3]] }));
+      const key = Object.keys(localStorage).find((k) => k.startsWith("pdfm-measures:")), was = key && localStorage.getItem(key), said = [];
+      for (const measures of [saved, broken, short]) {
+        tab.measures = []; tab.measuresLoaded = false;
+        if (key) localStorage.setItem(key, JSON.stringify({ measures, groups: [] }));
+        reader._loadMeasures(); reader._drawAllMeasures();
+        said.push([...document.querySelectorAll(".rd-mval")].map((e) => e.textContent).join("|"));
+      }
+      tab.measures = kept; reader._drawAllMeasures();
+      if (was) localStorage.setItem(key, was);
+      return key ? said : null;
+    });
+
     // Finer and coarser.
     const round = page.locator('select[aria-label="Round to"]');
     out.choices = await round.locator("option").allTextContents();

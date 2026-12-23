@@ -4,6 +4,17 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## Not released yet
+
+Measuring that lands on the right point, or says it isn't sure:
+
+- **Points go exactly where the drawing has them (`linework.js`, `snap.js`)**: on the circle or curve itself, on the end of a line where the sheet cuts it off, and on the centre of circles drawn as many short lines. Lines that don't show (outside their frame, under a white box, see-through, on a layer that's off) are no longer snapped to.
+- **The nearest point wins**: the end of a line further away no longer beats the line right under the pointer.
+- **"±" when it isn't sure (`measuring.js`)**: with a whole sheet on screen, the two sides of a wall can be a few pixels apart. If another point was as likely, the hint says how many there are and how far apart, the magnifier zooms until you can tell them apart, and the measurement shows by how much it may be off. **Check** in the list zooms in on that point; Tab picks another one. Points placed by hand say so too, and so does setting the scale from a line.
+- **Choose how finely to round (`measure.js`)**: from 1 cm to 0.01 mm, 1 inch to 1/64 inch, or 1 to 4 decimals of a foot. Automatic goes by the scale: 12.70 mm at full size instead of 13 mm, and small areas in mm² or square inches instead of 0.000 m².
+- **The list says how exact the PDF itself is** when that's coarser than what is shown: many CAD programs put the points of a PDF 4 mm apart at 1:100, and no program can measure closer than that.
+- **Two clicks on the same point are no measurement**, and a double-click no longer makes one of zero length.
+
 ## 3.5.0
 
 PDF to Word that keeps the page, and tools that check they did no damage:

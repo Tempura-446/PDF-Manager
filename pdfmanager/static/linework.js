@@ -16,6 +16,7 @@ const CURVE_STEPS = 16;  // a curve is looked up as this many straight pieces (s
 const FRAME_STEPS = 48;  // ... and as this many where it is a frame, or covers what's under it
 const CELL = 24;         // cell size of the lookup grids, in points (1/3 in)
 const EDGE = 0.02;       // on the edge of a frame or a cover: this near to it, in points
+const PT_PER_IN = 72;
 const WORK = 40_000_000; // steps to spend on frames of odd shapes, and on covers; then they count by their box, or not at all
 export const MAX_SEGMENTS = 2_000_000;  // past this a sheet is read only so far (memory)
 
@@ -274,6 +275,34 @@ function sweepOf(c, p, from, to) {
     sum += Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
   }
   return sum;
+}
+
+/** The grid of a printer (300 to 1,200 dots an inch, and such) that the ends
+ *  of the lines are on, though written with decimals: how far apart, or 0.
+ *  Only a printer's: that every wall stands on a quarter inch says how the
+ *  house was drawn, not how exactly the file has it. */
+function printerGrid(out) {
+  const count = out.length / 4, every = Math.max(1, Math.floor(count / 1500)), axes = [new Set(), new Set()];
+  for (let i = 0; i < count; i += every) {
+    if (out.shapeOf[i] >= 0) continue;
+    for (const [end, q] of [[NO_START | CUT_START, 0], [NO_END | CUT_END, 2]]) {
+      if (out.flags[i] & end) continue;
+      for (const k of [0, 1]) axes[k].add(Math.round(out[i * 4 + q + k] * 1e4) / 1e4);
+    }
+  }
+  if (Math.min(axes[0].size, axes[1].size) < 10 || axes[0].size + axes[1].size < 40) return 0;
+  const fits = (g) => axes.every((values) => {
+    let c = 0, s = 0, near = 0;  // where in a step they are, on the whole
+    for (const v of values) { const t = v / g * 2 * Math.PI; c += Math.cos(t); s += Math.sin(t); }
+    const middle = Math.atan2(s, c) / (2 * Math.PI) * g;
+    for (const v of values) if (Math.abs(v - middle - Math.round((v - middle) / g) * g) < 0.0075) near++;
+    return near >= values.size * 0.85;
+  });
+  for (const dots of [150, 200, 300, 360, 400, 600, 720, 1200]) {
+    const g = PT_PER_IN / dots;
+    if (fits(g) && ![2, 3, 5].some((n) => fits(g * n))) return g;
+  }
+  return 0;
 }
 
 /** How coarse the grid is that a path's coordinates are on, in points of the
@@ -617,6 +646,7 @@ class Reader {
     this.#closeRun();
     const { out } = this, grids = this.grids.sort((a, b) => a - b);
     out.step = grids.length >= 50 ? grids[Math.floor(grids.length / 10)] : 0;
+    if (out.step < 0.03) out.step = printerGrid(out) || out.step;
     const count = out.length / 4, covers = this.covers.filter(([region]) => !isEmpty(region.box));
     if (!covers.length || out.truncated) return;
     const own = (layer, i) => !layer || layer === (out.layerOf?.[i] || 0);

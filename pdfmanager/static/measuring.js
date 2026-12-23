@@ -561,8 +561,18 @@ export const Measuring = (Base) => class extends Base {
     if (next) this._drawMeasures(next);
   }
 
-  /** How finely to round on a sheet with ``scale``, as chosen ("": automatic). */
-  #round(scale) { return this.rounds[measure.roundKind(this.units, scale?.units)] || ""; }
+  /** How finely to round on page ``n`` with ``scale``: as chosen, or by the scale and what the file holds. */
+  #round(scale, n) {
+    return this.rounds[measure.roundKind(this.units, scale?.units)] || measure.automatic(this.units, scale?.units, scale?.ratio, this.#fileGrid(n));
+  }
+
+  /** How far apart the file's own points are on page ``n``, in points (0: too
+   *  fine to matter). Kept with the measurements, for when the page's lines
+   *  haven't been read (yet). */
+  #fileGrid(n) {
+    const tab = this.activeTab, uu = this.pdfViewer?.getPageView(n - 1)?.pdfPage?.userUnit || 1;
+    return (tab?.geometry?.get(n)?.step ?? tab?.measures?.find((m) => m.page === n && m.grid > 0)?.grid ?? 0) * uu;
+  }
 
   /** The real length between two points of page ``n`` as the Scale bar
    *  says it, and the sheet's scale (null: none set, the length is in
@@ -571,7 +581,7 @@ export const Measuring = (Base) => class extends Base {
     const scale = own === undefined ? this.#scaleAt(n, a) : own;   // (``own``: the scale a dimension was drawn with)
     const uu = this.pdfViewer.getPageView(n - 1)?.pdfPage?.userUnit || 1;
     const length = measure.distance(a, b) * uu;
-    return { value: scale ? measure.formatLength(length, scale, this.units, this.#round(scale)) : `${(length / 72).toFixed(2)} in`, scale };
+    return { value: scale ? measure.formatLength(length, scale, this.units, this.#round(scale, n)) : `${(length / 72).toFixed(2)} in`, scale };
   }
 
   /** The lines of page ``n`` (see snap.js), read from the file the first
@@ -697,7 +707,7 @@ export const Measuring = (Base) => class extends Base {
    *  measurement from before this was kept. */
   #accuracy(m, scale = this.#scaleAt(m.page, m.pts?.[0])) {
     const offs = (list) => list.map((p) => this.#accOf(m, p)?.[0] ?? null);
-    const uu = this.pdfViewer.getPageView(m.page - 1)?.pdfPage?.userUnit || 1, round = this.#round(scale);
+    const uu = this.pdfViewer.getPageView(m.page - 1)?.pdfPage?.userUnit || 1, round = this.#round(scale, m.page);
     const worst = m.acc && measure.spread(m.kind, m.pts, offs(m.pts), m.holes || [], (m.holes || []).map(offs));
     if (!Number.isFinite(worst)) return null;
     const text = m.kind === "area" ? measure.formatOffArea(worst * uu * uu, scale, this.units, round)
@@ -939,6 +949,8 @@ export const Measuring = (Base) => class extends Base {
       const [a, b] = d.pts.map((p) => this.#accOf(d, p));
       m.acc = m.pts.map((p) => [...p, Math.max(a[0], b[0]), Math.min(a[1], b[1]) && Math.max(a[1], b[1])]);
     }
+    const grid = tab.geometry?.get(d.page)?.step;
+    if (grid) m.grid = grid;
     if (tab.measureGroup) m.group = tab.measureGroup;
     tab.measures.push(m);
     this.selected = { id: m.id, index: m.pts.length - 1 };  // the arrow keys nudge the last point
@@ -995,7 +1007,7 @@ export const Measuring = (Base) => class extends Base {
     const units = current?.units || "ft";
     const name = (scale) => (scale.custom ? scale.label.replace(/^Set from a dimension \((.*)\)$/, "≈ $1") : scale.label);
     const now = el("p", { class: "rd-now" }, current
-      ? `At the current scale (${name(current)}), that line measures ${measure.formatLength(length, current, this.units, this.#round(current))}.`
+      ? `At the current scale (${name(current)}), that line measures ${measure.formatLength(length, current, this.units, this.#round(current, d.page))}.`
       : `On the paper, that line is ${(length / 72).toFixed(3)} in long.`);
     const uu = this.pdfViewer.getPageView(d.page - 1).pdfPage?.userUnit || 1;
     const accs = d.pts.map((p) => this.#accOf(d, p)), loose = accs.reduce((sum, a) => sum + (a && a[1] !== 1 ? a[0] : 0), 0) * uu / length;
@@ -1210,7 +1222,7 @@ export const Measuring = (Base) => class extends Base {
   }
 
   #valueOf(m, scale) {
-    const round = this.#round(scale);
+    const round = this.#round(scale, m.page);
     const uu = this.pdfViewer.getPageView(m.page - 1)?.pdfPage?.userUnit || 1;
     if (m.kind === "count") {
       const n = m.pts.length;
@@ -1272,8 +1284,8 @@ export const Measuring = (Base) => class extends Base {
     const vp = view.viewport;
     let scale = this.#pageScale(n);
     const uu = view.pdfPage?.userUnit || 1;  // a page can declare its unit bigger than a point
-    const length = (pts) => measure.formatLength(pts * uu, scale, this.units, this.#round(scale));
-    const area = (pts2) => measure.formatArea(pts2 * uu * uu, scale, this.units, this.#round(scale));
+    const length = (pts) => measure.formatLength(pts * uu, scale, this.units, this.#round(scale, n));
+    const area = (pts2) => measure.formatArea(pts2 * uu * uu, scale, this.units, this.#round(scale, n));
     const xy = (p) => vp.convertToViewportPoint(...p);
     let into = layer;  // where the measurement being drawn goes (its own group, in its colour)
     this.labelBoxes ||= new Map();
@@ -1475,7 +1487,7 @@ export const Measuring = (Base) => class extends Base {
     const hint = make("text", { x: x + 12, y: y - 10, class: "rd-measure-label rd-snap-hint" });
     // Another point as likely: how many, and how far apart, so it's clear what is at stake.
     scale = this.#scaleAt(n, aim.pdf);
-    const doubt = aim.doubt && measure.formatOff(aim.doubt.gap * uu, scale, this.units, this.#round(scale)) ? aim.doubt : null;
+    const doubt = aim.doubt && measure.formatOff(aim.doubt.gap * uu, scale, this.units, this.#round(scale, n)) ? aim.doubt : null;
     hint.textContent = (words[aim.snapped] || aim.snapped)
       + (doubt ? `  ·  ${doubt.n} points within ${length(doubt.gap)}${many ? "" : ": zoom in to choose"}` : "")
       + (many ? `  ·  Tab: next (${aim.index + 1} of ${aim.cands.length})` : "");
@@ -1545,7 +1557,9 @@ export const Measuring = (Base) => class extends Base {
       if (m.kind === "angle") continue;
       if (v.real === null) { t.unscaled++; continue; }
       t.sheet ||= v.units;
-      t.ratio = Math.max(t.ratio || 0, this.#scaleAt(m.page, m.pts?.[0])?.ratio || 0);
+      const ratio = this.#scaleAt(m.page, m.pts?.[0])?.ratio || 0;
+      t.ratio = Math.max(t.ratio || 0, ratio);
+      t.grid = Math.max(t.grid || 0, ratio * this.#fileGrid(m.page));  // (the coarsest sheet's, in real terms)
       if (m.kind === "area") { t.areas += v.real; t.nAreas++; }
       else if (m.kind === "circle") { t.areas += v.areaReal || 0; t.nAreas++; }
       else { t.lengths += v.real; t.nLengths++; }
@@ -1555,7 +1569,7 @@ export const Measuring = (Base) => class extends Base {
 
   /** A total of lengths or areas, rounded like the measurements in it. */
   #sum(t, isArea) {
-    const round = this.rounds[measure.roundKind(this.units, t.sheet)] || "";
+    const round = this.rounds[measure.roundKind(this.units, t.sheet)] || measure.automatic(this.units, t.sheet, t.ratio, t.ratio ? t.grid / t.ratio : 0);
     return isArea ? measure.formatSquareInches(t.areas, this.units, t.sheet, round, t.ratio) : measure.formatInches(t.lengths, this.units, t.sheet, round, t.ratio);
   }
 
@@ -1598,8 +1612,9 @@ export const Measuring = (Base) => class extends Base {
     close.addEventListener("click", () => this._toggleMeasPanel(false));
     const head = el("div", { class: "rd-mhead" }, el("strong", {}, "Measurements"), close);
     const scale = this.doc ? this.#pageScale(this.pdfViewer?.currentPageNumber || 1) : null, kind = measure.roundKind(this.units, scale?.units);
-    const steps = measure.roundings(this.units, scale?.units);
-    const round = el("select", { class: "rd-zoom", "aria-label": "Round to" }, ...steps.map(([v, l]) => el("option", { value: v }, l)));
+    const steps = measure.roundings(this.units, scale?.units), n = this.pdfViewer?.currentPageNumber || 1;
+    const auto = measure.automatic(this.units, scale?.units, scale?.ratio, this.#fileGrid(n));
+    const round = el("select", { class: "rd-zoom", "aria-label": "Round to" }, ...steps.map(([v, l]) => el("option", { value: v }, v ? l : `Automatic (${steps.find(([id]) => id === auto)?.[1]})`)));
     round.value = this.rounds[kind] || "";
     round.addEventListener("change", () => { this.rounds[kind] = round.value; store.set("pdfm-measure-round", this.rounds); this._drawAllMeasures(); });
     const unitRow = el("div", {}, el("label", { class: "rd-munits" }, "Show in", units), steps.length ? el("label", { class: "rd-munits" }, "Round to", round) : null);
@@ -1690,13 +1705,16 @@ export const Measuring = (Base) => class extends Base {
     this.measPanel.replaceChildren(...[head, unitRow, groupRow, list, totals.length ? el("div", { class: "rd-mtotals" }, ...totals) : null, this.#fileSteps(scale), foot].filter(Boolean));
   }
 
-  /** How exact the file itself is, when that's coarser than what is shown:
+  /** How exact the file itself is, when that's coarser than the scale allows:
    *  many CAD programs put a PDF's points on a grid of 1/600 inch. */
   #fileSteps(scale) {
-    const n = this.pdfViewer?.currentPageNumber || 1, step = this.activeTab?.geometry?.get(n)?.step;
-    const uu = this.pdfViewer?.getPageView(n - 1)?.pdfPage?.userUnit || 1, round = this.#round(scale);
-    if (!step || !scale || !measure.formatOff(step * uu, scale, this.units, round)) return null;
-    return el("p", { class: "rd-mnote" }, `The PDF's own points are ${measure.formatLength(step * uu, scale, this.units, round)} apart at this scale, so nothing on this sheet can be measured closer than that.`);
+    const n = this.pdfViewer?.currentPageNumber || 1, grid = this.#fileGrid(n), sheet = scale?.units;
+    const units = measure.roundings(this.units, sheet).length ? this.units : "ftin";  // (those that say it themselves)
+    const holds = scale && measure.automatic(units, sheet, scale.ratio, grid);
+    if (!holds || holds === measure.automatic(units, sheet, scale.ratio)) return null;
+    const label = measure.roundings(units, sheet).find(([id]) => id === holds)[1];
+    const apart = measure.formatInches(measure.realInches(grid, scale), sheet === "m" ? "mm" : "in", sheet, sheet === "m" ? "1" : "1/16");
+    return el("p", { class: "rd-mnote" }, `The program that made this PDF put its points about ${apart} apart at this scale, so it can't be measured closer than ${label}.`);
   }
 
   /** Zoom in on the point of ``m`` that may have been another one, to put it
@@ -1828,6 +1846,10 @@ export const Measuring = (Base) => class extends Base {
     const ok = (m) => m && Number.isInteger(m.page) && m.page >= 1 && m.page <= this.doc.numPages && Array.isArray(m.pts)
       && m.pts.every((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)) && MEASURE_KINDS[m.kind];
     const kept = Array.isArray(data?.measures) ? data.measures.filter(ok) : [];
+    for (const m of kept) {  // what goes with it may be from another version: only what is as it should be
+      m.acc = Array.isArray(m.acc) ? m.acc.filter((a) => Array.isArray(a) && a.length === 4 && a.every(Number.isFinite)) : undefined;
+      if (!(m.grid > 0 && m.grid < 5)) delete m.grid;
+    }
     if (tab.measures?.length || (!kept.length && !data?.groups?.length)) return;
     for (const m of kept) measureSeq = Math.max(measureSeq, m.id || 0);
     tab.measures = kept.map((m) => ({ ...m, id: m.id || ++measureSeq }));

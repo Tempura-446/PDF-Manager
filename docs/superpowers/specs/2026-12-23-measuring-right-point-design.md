@@ -7,7 +7,7 @@ the right point, the right scale, true curves (DXF, arc lengths), scans.
 
 Measuring should be "laser accurate". The arithmetic already is. What goes wrong is the point: with a
 whole A1 sheet on screen a click takes the other side of a 100 mm wall, and nothing says so. On 23 real
-drawings 4.2% of the points snapping offers (up to 17.7% on one sheet) are on lines nobody can see.
+drawings 2.3% of the line ends snapping offers (up to 12.2% on one sheet) are where nothing shows.
 
 ## Goal
 
@@ -18,7 +18,7 @@ off it may be. Not a goal here: scales (step 2), DXF and arc lengths (3), scans 
 
 1. **Snaps only to what shows.** Lines are cut at the frames (clips) they are drawn in; the cut is a point
    to snap to, called a cut-off end. Lines under a later solid fill, white on blank paper, fully see-through
-   or drawn only as a mask are left out.
+   or drawn only as a mask are left out. A cover on a layer counts only while that layer shows.
 2. **Follows true curves.** A point "on" a circle, arc or curve is on the curve itself, not on one of the
    short pieces it is looked up by; likewise crossings and perpendiculars.
 3. **Finds circles however they are drawn**: curves, or runs of short straight lines, in one path or many.
@@ -51,3 +51,11 @@ off it may be. Not a goal here: scales (step 2), DXF and arc lengths (3), scans 
 - Reading 180,000 lines stays under half a second here; hidden-line work stops at a budget and then leaves
   the rest as before.
 - Everything works without snapping: a failure never stops a measurement.
+
+## Results
+
+Clicked in the real app with a hand that shakes 4 pixels, on a known drawing at 1:100 (35 measurements per
+run; whole sheet on screen, 100%, 300%, turned and cropped pages): every one within 0.1 mm or shown with
+"±". Before, walls were off by 100 to 200 mm and thicknesses by up to 893 mm, and nothing said so.
+Line ends where nothing shows: 1.1% (most of them inside thick lines or solid shapes), at worst 6.5%.
+167,000 lines are read in 0.4 seconds.

@@ -145,3 +145,16 @@ def test_a_dense_sheet_with_a_ragged_frame_and_many_covers_is_read_in_time():
       say({ ms: performance.now() - t, n: s.length / 4 });""")
     assert out["n"] > 50000
     assert out["ms"] < 6000                                 # (about 1.5 s here)
+
+
+def test_the_grid_a_plan_was_printed_on():
+    """Written as whole numbers under a scale, or as decimals; not a house that happens to stand on quarter inches."""
+    out = js("""
+      const walls = (at) => Array.from({ length: 60 }, (_, i) => { const x = at(100 + i * 3.4567), y = at(90 + (i * 7.891) % 200); return line(x, y, x, at(y + 23.4), at(x + 17.3), at(y + 23.4)); });
+      const on = (g, off = 0) => (v) => +(Math.round((v - off) / g) * g + off).toFixed(2);
+      const step = (paths) => +(L.segmentsFromOperatorList(pageOf(paths), OPS, [0, 0, 2000, 2000]).step.toFixed(4));
+      const quarter = (scale) => (v) => Math.round(v / (0.25 * 72 / scale)) * (0.25 * 72 / scale);
+      say({ dots: [600, 300, 1200, 400].map((n) => step(walls(on(72 / n)))), shifted: step(walls(on(0.12, 0.05))), none: step(walls((v) => v + 1e-5)),
+        house: [48, 96, 32].map((n) => step(walls(quarter(n)))), feet: [32, 64].map((n) => step(walls((v) => Math.round(v / (72 / n)) * (72 / n)))) });""")
+    assert out["dots"] == [0.12, 0.24, 0.06, 0.18] and out["shifted"] == 0.12
+    assert max(out["house"] + out["feet"] + [out["none"]]) < 0.03

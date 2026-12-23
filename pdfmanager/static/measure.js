@@ -113,7 +113,7 @@ export const UNITS = [
 // How finely to round, by what lengths are shown in: [id, label]. "" is
 // automatic, by the scale (see finest); a choice for one kind doesn't count
 // for another.
-const ROUND_METRIC = [["", "Automatic"], ["10", "1 cm"], ["1", "1 mm"], ["0.1", "0.1 mm"], ["0.01", "0.01 mm"]];
+const ROUND_METRIC = [["", "Automatic"], ["10", "1 cm"], ["5", "5 mm"], ["1", "1 mm"], ["0.1", "0.1 mm"], ["0.01", "0.01 mm"]];
 const ROUND_INCHES = [["", "Automatic"], ["1", "1 inch"], ["1/2", "1/2 inch"], ["1/4", "1/4 inch"], ["1/8", "1/8 inch"], ["1/16", "1/16 inch"], ["1/32", "1/32 inch"], ["1/64", "1/64 inch"]];
 const ROUND_FEET = [["", "Automatic"], ["0.1", "0.1 ft"], ["0.01", "0.01 ft"], ["0.001", "0.001 ft"], ["0.0001", "0.0001 ft"]];
 
@@ -148,6 +148,21 @@ function stepOf(units, sheet, round, ratio) {
   if (kinds === ROUND_INCHES) return [1 / 16, 1 / 32, 1 / 64][fine];
   return [1, 0.1, 0.01][fine];
 }
+/** The automatic rounding, as one of roundings(): by the scale (see stepOf),
+ *  but never finer than the file holds. ``grid`` is how far apart its points
+ *  are, in points of the page (0: too fine to matter). Many CAD programs put
+ *  them 1/600 inch apart: at 1/8" = 1' that's 0.16", and showing sixteenths
+ *  would be wrong two times out of three with every click exactly right. */
+export function automatic(units = "auto", sheet = "ft", ratio = 0, grid = 0) {
+  const kinds = roundings(units, sheet), value = (id) => { const [n, d] = id.split("/"); return +n / (+d || 1); };
+  if (!kinds.length) return "";
+  const real = grid / PT_PER_IN * ratio * (kinds === ROUND_FEET ? 1 / 12 : kinds === ROUND_INCHES ? 1 : MM_PER_IN);
+  // Half as much again: then a length on the drawing's own fractions comes out right 95 times in 100 or more
+  // (decimal feet go in steps of ten: there the next one would take away more than it saves).
+  const least = Math.max(stepOf(units, sheet, "", ratio), real * (kinds === ROUND_FEET ? 0.5 : 1.5));
+  const fits = kinds.map(([id]) => id).filter((id) => id && value(id) >= least * (1 - 1e-9));
+  return fits.at(-1) || kinds[1][0];
+}
 const places = (step) => Math.max(0, Math.round(-Math.log10(step)));
 
 /** A real length (in inches) shown in ``units`` (see UNITS); ``sheet`` is
@@ -158,7 +173,7 @@ export function formatInches(inches, units = "auto", sheet = "ft", round = "", r
   if (u.startsWith("ftin")) return feetInches(inches, Math.round(1 / step));
   if (u === "ft") return `${(inches / 12).toFixed(places(step))} ft`;
   if (u === "in") return `${inches < 0 ? "-" : ""}${fraction(Math.abs(inches), Math.round(1 / step))}"`;
-  if (u === "m" || (u === "m-auto" && mm >= 1000)) return `${(mm / 1000).toFixed(3 + (step >= 1 ? 1 - Math.round(Math.log10(step) + 1) : places(step)))} m`;
+  if (u === "m" || (u === "m-auto" && mm >= 1000)) return `${(mm / 1000).toFixed(3 + (step >= 1 ? -Math.floor(Math.log10(step) + 1e-9) : places(step)))} m`;
   return `${mm.toFixed(places(step))} mm`;
 }
 
