@@ -380,6 +380,45 @@ def test_text_tilted_by_the_page_is_italic(tmp_path):
     assert "i" in look(doc.find("tilted"), "tilted") and "i" not in look(doc.find("Upright"), "Upright")
 
 
+def test_letters_outlined_to_look_bold_are_bold(tmp_path):
+    def draw(c):
+        for y, mode, width in ((700, 2, 0.4), (660, 0, 0.4), (620, 2, 0.02)):
+            c.saveState()  # (the way letters are drawn lasts beyond the text)
+            c.setLineWidth(width)
+            t = c.beginText(72, y)
+            t.setFont("Helvetica", 11)
+            t.setTextRenderMode(mode)
+            t.textLine({700: "Thick", 660: "Plain", 620: "Hairline"}[y])
+            c.drawText(t)
+            c.restoreState()
+
+    doc = convert(tmp_path, draw)
+    assert ["b" in look(doc.find(t), t) for t in ("Thick", "Plain", "Hairline")] == [True, False, False]
+
+
+def test_a_font_called_nothing_is_known_by_the_name_it_gives_itself(tmp_path):
+    """Some programs call every font "CIDFont+F1", bold and with serifs."""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    pdfmetrics.registerFont(TTFont("Vera", "Vera.ttf"))  # comes with reportlab
+
+    def draw(c):
+        c.setFont("Vera", 11)
+        c.drawString(72, 700, "Words in a font of the file")
+
+    src = pdf(tmp_path / "in.pdf", draw)
+    with pikepdf.open(src, allow_overwriting_input=True) as p:
+        (font,) = [f for f in p.pages[0].Resources.Font.values() if "Vera" in str(f.BaseFont)]
+        font.BaseFont = font.FontDescriptor.FontName = pikepdf.Name("/CIDFont+F1")
+        font.FontDescriptor.Flags, font.FontDescriptor.StemV = 6, 943
+        p.save(src)
+    from pdfmanager import layout
+    with layout.Document(src) as doc:
+        c = doc.page(0).chars[0]
+    assert (c.font, c.bold) == (b"BitstreamVeraSans-Roman", False) and "Times" not in c.family
+
+
 def test_text_drawn_again_and_again_to_look_bold_is_there_once(tmp_path):
     def draw(c):
         c.setFont("Helvetica", 10)
@@ -387,6 +426,29 @@ def test_text_drawn_again_and_again_to_look_bold_is_there_once(tmp_path):
             c.drawString(72 + shift, 700, "Reysin Kittens all in still water")
 
     assert convert(tmp_path, draw).texts() == ["Reysin Kittens all in still water"]
+
+
+def test_letters_close_together_are_not_copies():
+    from pdfmanager import layout
+
+    chars, x = [], 72
+    for glyph, wide in (("s", 5), ("p", 5), ("e", 4.4), ("c", 4.4), ("i", 2.2), ("fi", 5), ("c", 4.4)):
+        for ch in glyph:
+            c = layout.Char()
+            c.text, c.x0, c.x1, c.base, c.size, c.angle, c.hidden, c.space = ch, x, x + wide, 100, 10, 0, False, False
+            c.origin = (x, 100)
+            chars.append(c)
+        x += wide
+    assert "".join(c.text for c in layout._dedupe(chars)[0]) == "specific"
+
+
+@pytest.mark.parametrize("name, weight, bold", [
+    ("ABCDEF+Helvetica", 700, False), ("Helvetica-Bold", 400, True), ("NimbusRomNo9L-Medi", 400, True),
+    ("NimbusRomNo9L-Regu", 700, False), ("Frutiger-Medium", 400, False), ("Frutiger", 700, True)])
+def test_the_name_of_a_common_font_says_whether_it_is_bold(name, weight, bold):
+    from pdfmanager import layout
+
+    assert layout.font_look(name, 0, weight)[1] is bold
 
 
 def test_a_space_narrower_than_usual_is_still_a_space(tmp_path):

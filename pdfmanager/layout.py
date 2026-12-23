@@ -28,6 +28,7 @@ import io
 import math
 import re
 import statistics
+import struct
 import unicodedata
 from pathlib import Path
 
@@ -63,7 +64,7 @@ _FAMILIES = {
     "segoeui": "Segoe UI", "msgothic": "MS Gothic", "msmincho": "MS Mincho",
 }
 _SUBSET = re.compile(r"^[A-Z]{6}\+")
-_BOLD = re.compile(r"bold|black|heavy|semibold|demi|ultra|extrab", re.I)
+_BOLD = re.compile(r"bold|black|heavy|semibold|demi|medi(?!um)|ultra|extrab", re.I)  # (NimbusRomNo9L-Medi)
 _ITALIC = re.compile(r"italic|oblique|inclined|slanted|(?:^|[a-z])It(?:al)?$", re.I)
 _MEANINGLESS = re.compile(r"^(?:[A-Z]{0,3}\d+(?:_\d+)?|CIDFont.*|Identity.*|Font\d*|)$", re.I)
 _TEX = re.compile(r"^(?:CM|LM|SF|EU|MS[AB]M)[A-Z]*\d*$|^LM(?:Roman|Sans|Mono)", re.I)
@@ -109,6 +110,38 @@ def is_family(font):
     name = _SUBSET.sub("", (font or b"").decode("latin-1")).replace(",", "-").partition("-")[0].replace(" ", "")
     name = re.sub(r"(PSMT|PS|MT|Std|LT)$", "", re.sub(r"(Bold|Italic|Oblique)+(?=$|MT$)", "", name)).lower()
     return name in _FAMILIES
+
+
+def _real_name(font):
+    """The name (bytes) an embedded TrueType or OpenType font gives itself, or
+    b"": some programs call every font of a PDF "CIDFont+F1"."""
+    import pypdfium2.raw as raw
+
+    size = ctypes.c_size_t()
+    if not font or not raw.FPDFFont_GetIsEmbedded(font) or \
+            not raw.FPDFFont_GetFontData(font, None, 0, ctypes.byref(size)) or not 12 < size.value < 1 << 25:
+        return b""
+    data = (ctypes.c_uint8 * size.value)()
+    raw.FPDFFont_GetFontData(font, data, size.value, ctypes.byref(size))
+    data = bytes(data)
+    if data[:4] not in (b"\0\1\0\0", b"OTTO", b"true"):
+        return b""
+    try:
+        for k in range(struct.unpack_from(">H", data, 4)[0]):
+            tag, _, at, _ = struct.unpack_from(">4sIII", data, 12 + 16 * k)
+            if tag != b"name":
+                continue
+            _, count, texts = struct.unpack_from(">HHH", data, at)
+            for n in range(count):
+                platform, _, _, what, length, start = struct.unpack_from(">6H", data, at + 6 + 12 * n)
+                if what == 6:  # its PostScript name: "Arial-BoldMT"
+                    text = data[at + texts + start:at + texts + start + length]
+                    text = text.decode("latin-1" if platform == 1 else "utf-16-be")
+                    if re.fullmatch(r"[!-~]{3,63}", text):
+                        return text.encode()
+    except (struct.error, UnicodeDecodeError):
+        pass
+    return b""
 
 
 def metrics(family):
@@ -956,7 +989,7 @@ def _chars(textpage, geometry):
     chars, space = [], False
     name = ctypes.create_string_buffer(256)
     flags = ctypes.c_int()
-    rgba = [ctypes.c_uint() for _ in range(4)]
+    rgba, stroke = ([ctypes.c_uint() for _ in range(4)] for _ in range(2))
     matrix = raw.FS_MATRIX()
     loose = raw.FS_RECTF()
     ox, oy, width = ctypes.c_double(), ctypes.c_double(), ctypes.c_float()
@@ -995,7 +1028,11 @@ def _chars(textpage, geometry):
         weight = raw.FPDFText_GetFontWeight(textpage, i)
         key = (name.value, flags.value, weight)
         if key not in fonts:
-            fonts[key] = font_look(name.value.decode("latin-1", "replace"), flags.value, weight)
+            called = name.value.decode("latin-1", "replace")
+            real = _real_name(raw.FPDFTextObj_GetFont(obj)) if _MEANINGLESS.match(_SUBSET.sub("", called)) else b""
+            # (such a font's flags and weight tell as little as its name)
+            fonts[key] = (*(font_look(real.decode()) if real else font_look(called, flags.value, weight)),
+                          real or key[0])
         if mode == 1:
             raw.FPDFText_GetStrokeColor(textpage, i, *(ctypes.byref(v) for v in rgba))
         else:
@@ -1024,10 +1061,13 @@ def _chars(textpage, geometry):
         elif abs(start - c.x0) < 0.5 * size:
             c.x0 = min(start, c.x1 - 0.05)
         c.base = px * n[0] + py * n[1]
-        c.family, c.bold, c.italic = fonts[key]
+        c.family, c.bold, c.italic, c.font = fonts[key]  # font: its own name
         if (matrix.a * matrix.c + matrix.b * matrix.d) > 0.12 * scale * scale:
             c.italic = True  # upright letters set at a slant
-        c.font = key[0]  # the font's own name
+        if mode == 2 and not c.bold and not "\ue000" <= ch <= "\uf8ff" \
+                and raw.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(width)) and width.value > 0.015 * size:
+            raw.FPDFText_GetStrokeColor(textpage, i, *(ctypes.byref(v) for v in stroke))
+            c.bold = all(abs(a.value - b.value) < 24 for a, b in zip(stroke[:3], rgba[:3]))  # outlined to look it
         c.advance = advance or c.x1 - c.x0
         if chars and not space and abs(chars[-1].x0 - c.x0) < 0.01 and chars[-1].font == c.font:
             chars[-1].advance = c.advance  # letters of one glyph ("ffi")
@@ -1073,9 +1113,14 @@ def _dedupe(chars):
             for dy in (-1, 0, 1):
                 for k in grid.get((key, gx + dx, gy + dy), ()):
                     o = kept[k]
-                    if index - order[k] <= LIGATURE and abs(o.x0 - c.x0) < 0.05 and abs(o.x1 - c.x1) < 0.05 \
-                            and (c.text == "\u0644" or not right_to_left(c.text)):
-                        continue  # one glyph read as several letters at one place ("ff" → f, f)
+                    if index - order[k] <= LIGATURE:
+                        # One glyph read as several letters at one place ("ff" → f, f), or letters
+                        # that follow each other (the i before and in "ifi").
+                        if abs(o.x0 - c.x0) < 0.05 and abs(o.x1 - c.x1) < 0.05:
+                            if c.text == "\u0644" or not right_to_left(c.text):
+                                continue
+                        elif abs(o.x0 - c.x0) > 0.6 * min(o.x1 - o.x0, c.x1 - c.x0):
+                            continue
                     if (abs(o.x0 - c.x0) <= tol_x and abs(o.base - c.base) <= tol_y
                             and abs(o.size - c.size) <= 0.1 * c.size):
                         twin = k
@@ -1085,6 +1130,10 @@ def _dedupe(chars):
             kept.append(c)
             order.append(index)
             continue
+        o = kept[twin]
+        if not (o.hidden or c.hidden) and (o.font, o.color) == (c.font, c.color) and o.size == c.size \
+                and 0.008 * c.size < abs(o.x0 - c.x0) + abs(o.base - c.base) < 0.12 * c.size:
+            o.bold = True  # drawn again a little beside itself, to look it
         if kept[twin].hidden and not c.hidden:
             kept[twin], c = c, kept[twin]
             c.space, kept[twin].space = kept[twin].space, c.space
