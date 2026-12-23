@@ -113,7 +113,8 @@ def metrics(family):
 
 class Char:
     __slots__ = ("text", "x0", "x1", "base", "size", "angle", "family", "bold", "italic",
-                 "color", "hidden", "link", "space", "box", "raised", "origin", "font")
+                 "color", "hidden", "link", "space", "box", "raised", "origin", "font",
+                 "advance")
 
     def style(self):
         return (self.family, round(self.size * 2) / 2, self.bold, self.italic, self.color,
@@ -783,8 +784,8 @@ def _chars(textpage, geometry):
     rgba = [ctypes.c_uint() for _ in range(4)]
     matrix = raw.FS_MATRIX()
     loose = raw.FS_RECTF()
-    ox, oy = ctypes.c_double(), ctypes.c_double()
-    fonts = {}
+    ox, oy, width = ctypes.c_double(), ctypes.c_double(), ctypes.c_float()
+    fonts, widths = {}, {}
     for i in range(count):
         ch = text[i]
         if ch.isspace() or ch in "\x00\x03":  # (3: glyph number 3, the space of most fonts)
@@ -806,7 +807,8 @@ def _chars(textpage, geometry):
         raw.FPDFText_GetMatrix(textpage, i, ctypes.byref(matrix))
         raw.FPDFText_GetCharOrigin(textpage, i, ctypes.byref(ox), ctypes.byref(oy))
         scale = math.sqrt(abs(matrix.a * matrix.d - matrix.b * matrix.c)) or 1.0
-        size = raw.FPDFText_GetFontSize(textpage, i) * scale
+        size_set = raw.FPDFText_GetFontSize(textpage, i)
+        size = size_set * scale
         if size <= 0.5:
             continue
         dx, dy = geometry.vector(matrix.a, matrix.b)
@@ -835,11 +837,13 @@ def _chars(textpage, geometry):
         # at the same origin, and a line is as wide as when it was set.
         start = px * u[0] + py * u[1]
         c.x0, c.x1 = min(along), max(along)
+        advance = 0.0
         if raw.FPDFText_GetLooseCharBox(textpage, i, ctypes.byref(loose)):
             lbox = geometry.box(loose.left, loose.bottom, loose.right, loose.top)
             span = [qx * u[0] + qy * u[1] for qx in (lbox[0], lbox[2]) for qy in (lbox[1], lbox[3])]
             if max(span) - min(span) > 0.05 and abs(min(span) - start) < 0.5 * size:
                 c.x0, c.x1 = start, max(span)
+                advance = max(span) - min(span)
         if c.x1 - c.x0 < 0.05:  # an empty box (a glyph without outline)
             c.x0, c.x1 = start, start + size * 0.3
         elif abs(start - c.x0) < 0.5 * size:
@@ -847,6 +851,19 @@ def _chars(textpage, geometry):
         c.base = px * n[0] + py * n[1]
         c.family, c.bold, c.italic = fonts[key]
         c.font = key[0]  # the font's own name
+        c.advance = advance or c.x1 - c.x0
+        if chars and not space and abs(chars[-1].x0 - c.x0) < 0.01 and chars[-1].font == c.font:
+            chars[-1].advance = c.advance  # letters of one glyph ("ffi")
+        else:
+            # The width its font gives it: the box holds what leans out too.
+            font = raw.FPDFTextObj_GetFont(obj)
+            at = (ctypes.addressof(font.contents), ch) if font else None
+            if at and at not in widths:
+                raw.FPDFFont_GetGlyphWidth(font, ord(ch[0]), 1.0, ctypes.byref(width))
+                widths[at] = width.value if len(ch) == 1 else 0.0
+            own = widths[at] * size_set * math.hypot(matrix.a, matrix.b) if at else 0.0
+            if 0.05 < own < c.advance:
+                c.advance = own
         c.color = tuple(min(255, v.value) for v in rgba[:3])
         c.hidden = mode in (3, 7) or rgba[3].value == 0
         c.link, c.space, c.raised = None, space, 0  # raised: 1 a raised mark, -1 a lowered one

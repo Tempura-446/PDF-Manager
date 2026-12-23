@@ -118,7 +118,7 @@ class _Type:
 
     def __init__(self, kinds=None):
         self.kinds = kinds or {}  # {family: "serif" | "mono"}, as the file says
-        self.names, self.steps, self.scales = {}, {}, {}
+        self.names, self.totals, self.scales = {}, {}, {}
 
     def name(self, family):
         """(the font to name in Word, whether it's a stand-in)"""
@@ -130,30 +130,26 @@ class _Type:
                 "Times New Roman" if kind == "serif" else "Courier New" if kind == "mono" else "Arial", True)
         return self.names[family]
 
-    def learn(self, lines):
-        """Note how far the letters of ``lines`` are from the next ones: their
-        width (the box pdfium has for a slanted letter is wider)."""
-        for line in lines:
-            for a, b in zip(line.chars, line.chars[1:]):
-                if not b.space and a.size == b.size and not _same_box(a, b) and b.x0 > a.x0:
-                    self.steps.setdefault((*_font(a), a.text), []).append((b.x0 - a.x0) / a.size)
+    def learn(self, chars):
+        """Add up how wide letters are, and how wide their stand-ins."""
+        before = None
+        for c in chars:
+            name, stand_in = self.name(c.family)
+            if stand_in and c.text.isalnum() and not _same_box(before, c):
+                plain = self._plain(name, c.bold, c.italic, c.text)
+                if plain:
+                    total = self.totals.setdefault(_font(c), [0.0, 0.0, 0])
+                    total[0] += c.advance / c.size
+                    total[1] += plain
+                    total[2] += 1
+            before = c
 
     def learned(self):
-        """All pages are seen: settle the width of each letter, and of each
-        font compared with its stand-in's."""
-        widths = {key: statistics.median(steps) for key, steps in self.steps.items()}
-        totals = {}
-        for (family, bold, italic, font, text), width in widths.items():
-            name, stand_in = self.name(family)
-            plain = self._plain(name, bold, italic, text) if stand_in and text.isalnum() else None
-            if plain:
-                total = totals.setdefault((family, bold, italic, font), [0.0, 0.0, 0])
-                count = len(self.steps[family, bold, italic, font, text])
-                total[0], total[1], total[2] = total[0] + width * count, total[1] + plain * count, total[2] + count
-        for key, (pdf, plain, count) in totals.items():
+        """All pages are seen: settle the width of each font compared with
+        its stand-in's."""
+        for key, (pdf, plain, count) in self.totals.items():
             percent = round(100 * pdf / plain)
             self.scales[key] = 100 if count < 5 or abs(percent - 100) <= 1 else max(50, min(180, percent))
-        self.steps = widths
 
     @staticmethod
     def _plain(name, bold, italic, text):
@@ -178,9 +174,8 @@ class _Type:
             if before is not None and c.space:
                 total += KNOWN[name] * size * scale
             if not _same_box(before, c):
-                plain = self._plain(name, c.bold, c.italic, c.text)
-                total += size * (plain * scale if plain is not None else
-                                 self.steps.get((*_font(c), c.text), (c.x1 - c.x0) / c.size))
+                plain = self._plain(name, c.bold, c.italic, c.text) if stand_in else None
+                total += size * (plain * scale if plain is not None else c.advance / c.size)
             before = c
         return total
 
@@ -580,7 +575,8 @@ class _Reader:
                 tabs.append((piece.x0 - x0, "left", None))
         if first.leader:
             tabs.insert(0, (first.x1 - x0, "left", first.leader))
-        right = min(0.0, x1 - max(p.x1 for p in kept) - 0.5 * size)
+        # Room to spare: a line that turns out wider mustn't wrap.
+        right = min(0.0, x1 - max(p.x1 for p in kept) - max(0.5 * size, 0.06 * (kept[-1].x1 - kept[-1].x0)))
         return _Text([kept], [base], size, first.x0 - x0, right, 0, tabs=tabs, level=level, item=item)
 
     def _paragraph(self, thing, lines, k, x0, x1, lead=()):
@@ -651,10 +647,10 @@ class _Reader:
                 for k, ln in enumerate(lines)]
         width = []
         for line in lines:
-            wide, goal = self.type.width(line.chars), line.chars[-1].x1 - line.x0
+            wide, goal = self.type.width(line.chars), line.chars[-1].x0 + line.chars[-1].advance - line.x0
             count = len(line.chars) - 1 + sum(c.space for c in line.chars[1:])
-            if room is None and count > 3 and self.type.name(line.family)[1] and abs(goal - wide) > 0.02 * goal:
-                # Another font's letters: each line gets the width it had.
+            if room is None and count > 3 and abs(goal - wide) > 0.01 * goal:
+                # Letters set apart, or another font's: each line gets the width it had.
                 twips = max(-round(0.08 * line.size * TW), min(round(0.1 * line.size * TW),
                                                                math.floor((goal - wide) / count * TW)))
                 self.squeeze[id(line)] = twips
@@ -791,16 +787,13 @@ class _Reader:
             if len(node.rows) > 1 or count < 1:
                 return 0
             wide = self.type.width(piece.chars)
-            goal = piece.chars[-1].x1 - piece.chars[0].x0
+            goal = piece.chars[-1].x0 + piece.chars[-1].advance - piece.chars[0].x0
             row = node.rows[0]
             after = row[row.index(piece) + 1:row.index(piece) + 2]
             most = max(goal, after[0].x0 - piece.x0 - 0.2 * node.size) if after else goal + 0.5 * node.size
-            if wide > most - 0.004 * wide:
+            twips = round((goal - wide) / count * TW) if count > 2 else 0
+            if wide + twips * count / TW > most - 0.004 * wide:
                 twips = math.floor((most - 0.006 * wide - wide) / count * TW)
-            elif goal > 1.05 * wide and count > 2:
-                twips = math.floor((goal - wide) / count * TW)
-            else:
-                return 0
         size = piece.line.size * TW
         return max(-round(0.12 * size), min(round(size), twips))
 
@@ -1212,7 +1205,7 @@ def convert(path, output, password=None, pages=None):
             read_.append(page)
             _signs(page.chars)
             _shown(page)
-            type_.learn(page.lines)
+            type_.learn(page.chars)
             for c in page.chars:
                 key = (type_.name(c.family)[0], round(c.size * 2))
                 looks[key] = looks.get(key, 0) + 1
