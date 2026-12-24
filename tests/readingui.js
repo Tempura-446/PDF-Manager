@@ -149,6 +149,21 @@ const { chromium } = require("playwright");
     out.book.find = await page.evaluate(() => document.activeElement === reader._ebFindInput && reader.findbar.hidden);
     await to(1, 0.5);
     out.book.middle = await label(page);
+    // (A highlight doesn't move the page.)
+    await page.evaluate(async () => {
+      reader._ebState.selectedText = reader._ebArticle.querySelectorAll("p")[7].textContent.slice(0, 40);
+      await reader._ebSaveHighlight("yellow", "");
+    });
+    await settle(page);
+    out.book.marked = await label(page);
+    // (Nor does another look: columns, bigger letters and back.)
+    out.book.looks = [];
+    for (const [what, value] of [["layout", "paginated"], ["size", 24], ["layout", "scroll"], ["size", 18]]) {
+      await page.evaluate(([k, v]) => reader._ebSetPref(k, v), [what, value]);
+      await page.waitForTimeout(250);
+      out.book.looks.push(Number(/· (\d+)% ·/.exec(await label(page))[1]));
+    }
+    await to(1, 0.5);
     await home(page);
     await book();
     out.book.again = await label(page);

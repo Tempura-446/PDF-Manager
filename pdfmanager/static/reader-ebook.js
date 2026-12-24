@@ -296,7 +296,7 @@ export const ReaderEbook = (Base) => class extends Base {
       checked: !!this._ebPrefs.bionic,
       onchange: (e) => {
         this._ebSetPref("bionic", !!e.target.checked);
-        this._ebRenderChapter();
+        this._ebRenderChapter(this._ebPlace().ratio);
       },
     });
     const rulerCb = el("input", {
@@ -376,9 +376,11 @@ export const ReaderEbook = (Base) => class extends Base {
   }
 
   _ebSetPref(key, val) {
+    const { ratio } = this._ebPlace();
     this._ebPrefs[key] = val;
     store.set(PREFS_KEY, this._ebPrefs);
     this._ebApplyPrefs();
+    if (ratio > 0) this._ebGoWithin(ratio);  // (the same place, in the new look)
     if (this._ebAaSync) this._ebAaSync();
   }
 
@@ -874,7 +876,7 @@ export const ReaderEbook = (Base) => class extends Base {
     this._ebState.annotations.highlights = [entry, ...(this._ebState.annotations.highlights || [])];
     window.getSelection()?.removeAllRanges();
     await this._ebSaveAnnotationsToServer();
-    await this._ebRenderChapter();
+    await this._ebRenderChapter(this._ebPlace().ratio);
     this.toast("Highlight saved.");
   }
 
@@ -900,7 +902,7 @@ export const ReaderEbook = (Base) => class extends Base {
       this._ebState.annotations.bookmarks = (this._ebState.annotations.bookmarks || []).filter((b) => b.id !== id);
     } else {
       this._ebState.annotations.highlights = (this._ebState.annotations.highlights || []).filter((h) => h.id !== id);
-      this._ebRenderChapter();
+      this._ebRenderChapter(this._ebPlace().ratio);
     }
     await this._ebSaveAnnotationsToServer();
     this._ebRenderDrawer();

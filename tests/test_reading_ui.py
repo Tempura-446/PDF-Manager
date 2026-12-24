@@ -96,6 +96,8 @@ def test_bars_book_view_and_bookshelf(tmp_path, monkeypatch):
     assert "null" not in book["hero"] and "The River" in book["hero"]
     assert book["start"].startswith("Ch 1/3 · 0% ·"), book
     assert book["middle"].startswith(("Ch 2/3 · 49% ·", "Ch 2/3 · 50% ·", "Ch 2/3 · 51% ·")), book
+    assert book["marked"] == book["middle"], "a highlight doesn't move the page"
+    assert all(45 <= done <= 55 for done in book["looks"]), book["looks"]
     assert book["again"].split("%")[0] == book["middle"].split("%")[0], "opened again where it was left"
     assert book["end"].startswith("Ch 3/3 · 100% ·") and book["end"].endswith("~0 min left"), book
     # Its own bar at the bottom is free, and the page tools rest while it's open.

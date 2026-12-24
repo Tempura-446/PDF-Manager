@@ -24,7 +24,7 @@ Reader and Bookshelf:
 - **The measuring and drawing bars fit your window.** On a laptop the list of measurements, Delete and Close were off the screen. What has no room is now behind "More" or "Style". Save, Undo and Scale are no longer cut either.
 - **Connect Phone works in the installed app**: a switch in its window lets phones on your Wi-Fi in. It's off until you turn it on, and off again at the next start.
 - **Edit text with several paragraphs** (Shift+click on a second one) wrote some words twice, and dropped what you had typed in the first. A click on a paragraph's short last line opens the whole paragraph.
-- **How far you've read** starts at 0% and ends at 100%; a file of one page isn't "finished" because you opened it. A book opens again at the place where you stopped, not at the start of the chapter.
+- **How far you've read** starts at 0% and ends at 100%; a file of one page isn't "finished" because you opened it. A book opens again at the place where you stopped, not at the start of the chapter, and stays there when you highlight something or change the letters.
 - **Book View**: no "null" above a book without a cover, the page counter no longer covers the chapter buttons, and the buttons and keys for pages rest while the book is open.
 - **Bookshelf**: no broken pictures while covers load, and the hint on an empty shelf has room.
 
