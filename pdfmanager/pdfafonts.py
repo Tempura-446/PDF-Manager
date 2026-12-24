@@ -842,6 +842,26 @@ def _cff(data):
 # Fonts that contradict themselves
 # --------------------------------------------------------------------------
 
+def _whole_codes(data):
+    """A TrueType program whose table of codes is cut a few bytes short (the
+    fonts of MathType), with the rest filled in; readers put up with it."""
+    for at in range(12, 12 + 16 * int.from_bytes(data[4:6], "big"), 16):
+        name, _, start, size = struct.unpack(">4sIII", data[at:at + 16].ljust(16, b"\0"))
+        if name != b"cmap":
+            continue
+        codes = data[start:start + size]
+        ends = [size]
+        for entry in range(4, 4 + 8 * int.from_bytes(codes[2:4], "big"), 8):
+            first = int.from_bytes(codes[entry + 4:entry + 8], "big")
+            if codes[first:first + 2] in (b"\0\0", b"\0\4", b"\0\6"):
+                ends.append(first + int.from_bytes(codes[first + 2:first + 4], "big"))
+        if max(ends) > size:
+            data += bytes(-len(data) % 4)
+            data = data[:at + 8] + struct.pack(">II", len(data), max(ends)) + data[at + 16:] + codes.ljust(max(ends), b"\0")
+        break
+    return data
+
+
 class Program:
     """An embedded TrueType program, opened to be looked at and put right."""
 
@@ -849,7 +869,7 @@ class Program:
         from fontTools.ttLib import TTFont
 
         self.stream = stream
-        self.font = TTFont(io.BytesIO(stream.read_bytes()), lazy=True, recalcBBoxes=False, recalcTimestamp=False)
+        self.font = TTFont(io.BytesIO(_whole_codes(stream.read_bytes())), lazy=True, recalcBBoxes=False, recalcTimestamp=False)
         self.units = self.font["head"].unitsPerEm
         self.count = self.font["maxp"].numGlyphs
         self.changed = False

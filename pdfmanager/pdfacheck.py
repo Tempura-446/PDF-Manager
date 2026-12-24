@@ -28,7 +28,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from pdfmanager import core, progress
+from pdfmanager import core, icc, progress
 
 LEVELS = ("1a", "1b", "2a", "2b", "2u", "3a", "3b", "3u")
 DEFAULT_LEVEL = "2b"
@@ -212,6 +212,7 @@ class _Checker:
         self.issues = _Issues(part)
         self.seen = set()          # streams and dictionaries already checked
         self.fonts = set()
+        self._profiles = set()     # those looked at
         self.oi_space = None       # colour space of the PDF/A output intent profile
         self.page_transparent = False
 
@@ -597,6 +598,8 @@ class _Checker:
             return set()
         if isinstance(space, self.pk.Array) and len(space):
             family = str(space[0])
+            if family == "/ICCBased" and len(space) > 1:
+                self.profile(space[1])
             if family == "/Indexed" and len(space) > 1:
                 return self.colour_space(space[1], resources, depth + 1)
             if family in ("/Separation", "/DeviceN") and len(space) > 2:
@@ -604,6 +607,23 @@ class _Checker:
             if family == "/Pattern" and len(space) > 1:
                 return self.colour_space(space[1], resources, depth + 1)
         return set()
+
+    def profile(self, stream):
+        """The profile that says which colours a picture or drawing has."""
+        if not isinstance(stream, self.pk.Stream) or stream.objgen in self._profiles:
+            return
+        self._profiles.add(stream.objgen)
+        try:
+            said = icc.about(stream.read_bytes())
+        except self.pk.PdfError:
+            said = None
+        if said is None:
+            self.add("colour", "A colour profile in the file is damaged.")
+        elif said[0] > (2 if self.part == 1 else 4):
+            self.add("colour", f"A colour profile in the file is of ICC version {said[0]}; "
+                               f"PDF/A-{self.part} allows up to version {2 if self.part == 1 else 4}.")
+        elif said[1] not in ("prtr", "mntr", "scnr", "spac") or said[2] not in ("RGB", "CMYK", "GRAY", "Lab"):
+            self.add("colour", "A colour profile in the file isn't one for pictures or drawings.")
 
     def inline_image(self, image, used, page):
         image = getattr(image, "obj", image)  # pikepdf's PdfInlineImage: its dictionary, names spelled out

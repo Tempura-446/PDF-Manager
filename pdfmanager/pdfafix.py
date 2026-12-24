@@ -21,11 +21,12 @@ The result is checked with pdfacheck's own rules before it is handed over.
 """
 import datetime
 import shutil
+import struct
 import tempfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from pdfmanager import core, pdfafonts
+from pdfmanager import core, icc, pdfafonts
 
 LEVELS = ("1", "2", "3")
 
@@ -38,7 +39,22 @@ class CannotConvert(core.PdfManagerError):
         super().__init__("; ".join(self.reasons))
 
 
-def _cid_fonts(pdf, level):
+def _older_profiles(pdf):
+    """PDF/A-1 knows colour profiles up to version 2 only."""
+    import pikepdf
+
+    for thing in pdf.objects:
+        if isinstance(thing, pikepdf.Stream) and "/N" in thing and "/Subtype" not in thing:
+            try:
+                data = thing.read_bytes()
+                older = icc.version_2(data) if (icc.about(data) or [0])[0] > 2 else None
+            except (pikepdf.PdfError, ValueError, OverflowError, struct.error):
+                continue  # left for the check to judge
+            if older:
+                thing.write(older)
+
+
+def _cid_fonts(pdf, level, used):
     """Fonts with numbered letters: the file says how the numbers lead to the
     font's own (the usual "they are the same" can't go without saying), and
     lists the letters it holds (CIDSet) in PDF/A-1 only. Later parts don't
@@ -46,6 +62,8 @@ def _cid_fonts(pdf, level):
     most programs aren't."""
     import pikepdf
 
+    codes = {pdfafonts.descendant(entry.font).objgen: entry.codes for entry in used.values()
+             if entry.font.get("/Subtype") == "/Type0"}
     for font in pdf.objects:
         if not (isinstance(font, pikepdf.Dictionary)
                 and font.get("/Subtype") in ("/CIDFontType2", "/CIDFontType0")):
@@ -60,7 +78,8 @@ def _cid_fonts(pdf, level):
                 del descriptor["/CIDSet"]
             continue
         try:
-            held = pdfafonts.held_cids(font)
+            # (with those shown that the font has no shape for: a space, say)
+            held = pdfafonts.held_cids(font) | codes.get(font.objgen, set())
         except Exception:
             continue  # left for the check to judge
         bits = bytearray(max(held) // 8 + 1)
@@ -559,9 +578,10 @@ def _convert(path, output, level, password, notes):
                 _attachments(pdf)
             if level == "1":
                 _opaque(pdf)
+                _older_profiles(pdf)
                 pdfafonts.list_letters(pdf)
             pdfafonts.mend(pdf, used, level)
-            _cid_fonts(pdf, level)
+            _cid_fonts(pdf, level, used)
             _output_intent(pdf)
             _metadata(pdf, level, output.stem)
             pdf.save(result, min_version="1.4" if level == "1" else "1.7",
