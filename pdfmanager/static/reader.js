@@ -854,6 +854,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       if (undoKey && this.changing) { e.preventDefault(); this._undoSoon(redoKey); return; }
       // (The document is being shown again after a markup changed: its keys are still its own.)
       if (!mod && !e.altKey && !isTyping(e) && this.markPending && this._markKey(e)) e.preventDefault();
+      // (A tab was just picked and is on its way: the turn waits for it.)
+      else if (!mod && !e.altKey && !isTyping(e) && this.switching && (e.key === "r" || e.key === "R")) this.rotate(e.key === "r" ? 90 : -90);
       return;
     }
     if (e.key === "Escape" && this.panelOpen && !this.#panelDocked()) { e.preventDefault(); this.setPanel(false, { focus: true }); return; }

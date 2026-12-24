@@ -27,6 +27,7 @@ Reader and Bookshelf:
 - **How far you've read** starts at 0% and ends at 100%; a file of one page isn't "finished" because you opened it. A book opens again at the place where you stopped, not at the start of the chapter, and stays there when you highlight something or change the letters.
 - **Book View**: no "null" above a book without a cover, the page counter no longer covers the chapter buttons, and the buttons and keys for pages rest while the book is open.
 - **Bookshelf**: no broken pictures while covers load, and the hint on an empty shelf has room.
+- R pressed just after clicking another tab turns that tab, also when it takes a moment to open.
 
 Tools and files:
 
