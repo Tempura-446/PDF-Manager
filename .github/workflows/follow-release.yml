@@ -1,0 +1,32 @@
+name: Follow the release
+
+# The newest release gets its files for every system without anyone
+# watching: when GitHub had no free machine for a build (mostly the Mac
+# one), that build is asked for again (packaging/follow_release.py).
+on:
+  schedule:
+    - cron: "23 */3 * * *"   # every 3 hours: as EVERY in follow_release.py
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only say what would be done"
+        type: boolean
+        default: false
+
+concurrency:
+  group: follow-release
+
+permissions:
+  contents: read
+  actions: write   # to repeat a build
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for missing files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 packaging/follow_release.py ${{ inputs.dry_run && '--dry-run' || '' }}
