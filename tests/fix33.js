@@ -168,6 +168,20 @@ const { chromium } = require("playwright");
     await page.waitForFunction(() => reader.activeTab.dirty && !reader.changing, null, { timeout: 15000 });
     await page.waitForTimeout(500);
     out.kept = await bytes();
+    // Words added to paragraphs taken together: all of them are saved, each once.
+    await page.evaluate(() => reader.useTool("EDITTEXT"));
+    await page.focus(".rd-container");
+    await page.keyboard.press("Control+z");
+    await page.waitForFunction(() => !reader.activeTab.dirty && !reader.changing, null, { timeout: 15000 });
+    await page.waitForTimeout(800);
+    await shiftClick("workshop");
+    out.both = await shiftClick("evenings");
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.type("Yes: ");
+    await page.keyboard.press("Control+Enter");
+    await page.waitForFunction(() => reader.activeTab.dirty && !reader.changing, null, { timeout: 15000 });
+    await page.waitForTimeout(500);
+    out.together = await bytes();
   } catch (e) {
     out.errors.push(String(e.stack || e));
   } finally {

@@ -391,6 +391,13 @@ def test_the_paragraph_editor_in_a_browser(tmp_path):
     (tmp_path / "kept.pdf").write_bytes(base64.b64decode(out["kept"]))
     said = [w[0] for w in words(tmp_path / "kept.pdf")]
     assert said.count("Yes:") == said.count("workshop") == said.count("evenings.") == 1, said
+    # Paragraphs changed together: every word is in the saved file, once.
+    assert out["both"] == out["upto"]
+    (tmp_path / "together.pdf").write_bytes(base64.b64decode(out["together"]))
+    said = [w[0] for w in words(tmp_path / "together.pdf")]
+    at = said.index("Yes:")
+    asked = ("Yes: " + out["both"]).split()
+    assert said[at:at + len(asked)] == asked and said.count("workshop") == said.count("evenings.") == 1, said
 
 
 def embedded(path):
