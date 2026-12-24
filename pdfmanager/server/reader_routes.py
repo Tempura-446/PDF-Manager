@@ -84,8 +84,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
         # The path is percent-encoded like the name: a folder called
         # "Документы" would otherwise be unsendable.
         is_book = _universal.is_convertible(path)
-        stem = path.name[:-8] if path.name.lower().endswith(".fb2.zip") else path.stem
-        display_name = f"{stem}.pdf" if is_book else path.name
+        display_name = _universal.pdf_name(path) if is_book else path.name
         headers = {"X-Pdfm-Filename": gui_hook("_download_headers", _download_headers)(display_name)["X-Pdfm-Filename"],
                    "X-Pdfm-Path": urllib.parse.quote(str(path), safe=""),
                    "X-Pdfm-Stamp": _file_stamp(path), "Accept-Ranges": "bytes"}
@@ -311,7 +310,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
             if path.is_file() and self.opened is not None:
                 files.append({"id": self.opened.add(path), "name": path.name, "path": str(path),
                               "folder": str(path.parent), "opened": item.get("opened"),
-                              "facts": filefacts.remembered(path), "failed": RecentFiles.is_failed(item)})
+                              "facts": filefacts.remembered(path, convert=False), "failed": RecentFiles.is_failed(item)})
         return self._send(HTTPStatus.OK, {"files": files})
 
     def _outline(self, body):
@@ -762,7 +761,8 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
                 old_path = tmp_dir / "old.pdf"
                 old_path.write_bytes(by_field["file_old"][1])
             elif old_opened is not None and old_opened.is_file():
-                old_path = old_opened
+                (tmp_dir / "old").mkdir()
+                old_path = _resolve_opened_pdf(old_opened, tmp_dir / "old")
             else:
                 raise UserError("missing first PDF to compare")
 
@@ -770,7 +770,8 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
                 new_path = tmp_dir / "new.pdf"
                 new_path.write_bytes(by_field["file_new"][1])
             elif new_opened is not None and new_opened.is_file():
-                new_path = new_opened
+                (tmp_dir / "new").mkdir()
+                new_path = _resolve_opened_pdf(new_opened, tmp_dir / "new")
             else:
                 raise UserError("missing second PDF to compare")
 

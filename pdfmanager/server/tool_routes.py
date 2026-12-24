@@ -9,7 +9,7 @@ import time
 from http import HTTPStatus
 from pathlib import Path
 
-from pdfmanager import applog, filefacts, progress
+from pdfmanager import applog, filefacts, progress, universal
 from pdfmanager.server.common import (
     EXPECTED_ERRORS, UserError, _bool, _download_headers, _file_mentions, _keep_protected,
     _parse_multipart, _safe_name, gui_hook, lazy_module,
@@ -21,8 +21,9 @@ core = lazy_module("pdfmanager.core")
 preflight = lazy_module("pdfmanager.preflight")
 redact = lazy_module("pdfmanager.redact")
 from pdfmanager.server.operations import (
-    _redact_boxes, _redact_request, inspect_pdf, run_operation,
+    OPS, _redact_boxes, _redact_request, inspect_pdf, run_operation,
 )
+from pdfmanager.server.turbo_routes import _as_pdf
 
 
 class ToolRoutesMixin:
@@ -47,6 +48,9 @@ class ToolRoutesMixin:
             if path is None or not path.is_file():
                 return self._error(HTTPStatus.BAD_REQUEST, "that file is no longer available; open it again")
             opened.append(path)
+        # A picture, an Office file, a book... open in the reader is shown as a
+        # PDF, and that's what a tool for PDFs gets.
+        shown = OPS.get(op, {}).get("files") in ("pdf", "pdf2")
 
         def work_on():
             work = self.work.make()
@@ -56,6 +60,10 @@ class ToolRoutesMixin:
                     # A copy: tools never touch the file the reader has open.
                     folder = work / "in" / f"o{index:03d}"
                     folder.mkdir(parents=True)
+                    if shown and universal.is_convertible(source):
+                        with _as_pdf(source) as pdf:
+                            files.append(Path(shutil.copy(pdf, folder / _safe_name(universal.pdf_name(source)))))
+                        continue
                     files.append(Path(shutil.copy2(source, folder / _safe_name(source.name))))
                 for index, (name, filename, data) in enumerate(uploads):
                     # One folder per upload keeps original names without clashes.
@@ -197,7 +205,8 @@ class ToolRoutesMixin:
                 trust = [Path(tmp) / "trusted.cer"]
                 trust[0].write_bytes(named["trust"])
             try:
-                found = certsign.verify(path, fields.get("password") or None, trust)
+                with _as_pdf(path) as pdf:
+                    found = certsign.verify(pdf, fields.get("password") or None, trust)
             except EXPECTED_ERRORS as exc:
                 if not fields.get("quick"):
                     raise
@@ -230,15 +239,16 @@ class ToolRoutesMixin:
         max_tac = float(fields.get("max_tac") or 300.0)
         profile = (fields.get("profile") or "standard").strip().lower()
         if not uploads and opened_path is not None:
-            result = preflight.check(
-                opened_path,
-                fields.get("password") or None,
-                min_dpi=min_dpi,
-                error_dpi=error_dpi,
-                min_bleed_mm=min_bleed,
-                max_tac=max_tac,
-                profile=profile,
-            )
+            with _as_pdf(opened_path) as pdf:
+                result = preflight.check(
+                    pdf,
+                    fields.get("password") or None,
+                    min_dpi=min_dpi,
+                    error_dpi=error_dpi,
+                    min_bleed_mm=min_bleed,
+                    max_tac=max_tac,
+                    profile=profile,
+                )
             return self._send(HTTPStatus.OK, result)
         with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
             path = Path(tmp) / "file.pdf"
@@ -301,9 +311,10 @@ class ToolRoutesMixin:
         password = fields.get("password") or None
 
         if not uploads and opened_path is not None:
-            png_bytes, meta = preflight.render_plate_preview(
-                opened_path, password=password, page=page, plate=plate, max_tac=max_tac, dpi=dpi,
-            )
+            with _as_pdf(opened_path) as pdf:
+                png_bytes, meta = preflight.render_plate_preview(
+                    pdf, password=password, page=page, plate=plate, max_tac=max_tac, dpi=dpi,
+                )
         else:
             with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
                 path = Path(tmp) / "file.pdf"
@@ -329,7 +340,8 @@ class ToolRoutesMixin:
         password = fields.get("password") or None
 
         if not uploads and opened_path is not None:
-            grid = preflight.compute_ink_grid(opened_path, password=password, page=page, dpi=dpi)
+            with _as_pdf(opened_path) as pdf:
+                grid = preflight.compute_ink_grid(pdf, password=password, page=page, dpi=dpi)
         else:
             with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
                 path = Path(tmp) / "file.pdf"
@@ -352,9 +364,10 @@ class ToolRoutesMixin:
         if not dst_lang:
             raise UserError("choose a target language")
         if opened_path is not None and opened_path.is_file() and not uploads:
-            result = translate.translate_page(
-                opened_path, page_num, src_lang, dst_lang, password=fields.get("password") or None,
-            )
+            with _as_pdf(opened_path) as pdf:
+                result = translate.translate_page(
+                    pdf, page_num, src_lang, dst_lang, password=fields.get("password") or None,
+                )
             return self._send(HTTPStatus.OK, result)
         with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
             path = Path(tmp) / "file.pdf"

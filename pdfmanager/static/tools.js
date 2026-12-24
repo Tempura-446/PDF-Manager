@@ -290,8 +290,9 @@ function whenText(t) {
 function factsLine(facts) {
   if (!facts) return "";
   if (facts.error) return "can't be read";
-  if (facts.pages == null) return facts.protected ? (facts.for_people ? "for particular people" : facts.weak_protection ? "weak protection" : "protected") : "can't be read";
-  const parts = [facts.pages + (facts.pages === 1 ? " page" : " pages")];
+  if (facts.pages == null && !facts.later) return facts.protected ? (facts.for_people ? "for particular people" : facts.weak_protection ? "weak protection" : "protected") : "can't be read";
+  // ("later": a picture, a document or a book not opened since it changed.)
+  const parts = facts.later ? [] : [facts.pages + (facts.pages === 1 ? " page" : " pages")];
   const size = Number(facts.size);
   if (size >= 0 && facts.size != null) {
     const mb = size / 1048576;

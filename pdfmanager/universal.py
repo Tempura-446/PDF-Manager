@@ -91,6 +91,12 @@ def is_convertible(path) -> bool:
     return file_ext(path) in CONVERTIBLE_EXTS
 
 
+def pdf_name(path) -> str:
+    """The name of the PDF made from ``path``: "My book.fb2.zip" is "My book.pdf"."""
+    name, ext = Path(path).name, file_ext(path)
+    return (name[:-len(ext)] if ext and name.lower().endswith(ext) else name) + ".pdf"
+
+
 def is_supported(path) -> bool:
     return file_ext(path) in ALL_OPEN_EXTS
 

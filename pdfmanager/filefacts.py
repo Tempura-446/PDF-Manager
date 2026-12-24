@@ -6,17 +6,18 @@ Quick by design: it reads the file's structure and the first few pages'
 instructions, and never draws a page. It never fails either: a file it
 can't read says so in its facts.
 """
-import logging
 import json
+import logging
 import re
+import tempfile
 from pathlib import Path
 
-from pdfmanager import appdata
+from pdfmanager import appdata, universal
 
 SAMPLE = 10            # pages looked at for text and scans
 BIG_PICTURE = 400_000  # pixels from which a picture can be a page's scan
 REMEMBERED = 300       # files whose facts are kept
-LOOK = 8              # raised when facts are worked out differently, so kept ones are looked at again
+LOOK = 9               # raised when facts are worked out differently, so kept ones are looked at again
 TEXT_SHOWING = {"Tj", "TJ", "'", '"'}
 # A printed place to sign: the word near a rule or a run of underscores.
 SIGN_WORDS = re.compile(r"\b(signature|signed|sign here|unterschrift|signé|firma)\b", re.I)
@@ -234,7 +235,8 @@ def facts(path, password=None):
     for none), "sign_at" (where on it the line is, see _sign_place; None
     when it can't be told)} of the PDF at ``path``. A file that
     needs a password it wasn't given has "protected" and no page count; one
-    that can't be read has {"size", "pages": None, "error"}."""
+    that can't be read has {"size", "pages": None, "error"}. Of a picture, an
+    Office file, a book...: those of the PDF it's shown as, with its own size."""
     import pikepdf
 
     path = Path(path)
@@ -242,6 +244,14 @@ def facts(path, password=None):
         size = path.stat().st_size
     except OSError:
         return {"size": 0, "pages": None, "error": "can't be read"}
+    if universal.is_convertible(path):
+        shown = universal.to_pdf_bytes_cached(path)
+        if isinstance(shown, Exception):
+            return {"size": size, "pages": None, "error": "can't be read", "not_pdf": True}
+        with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
+            pdf = Path(tmp) / "shown.pdf"
+            pdf.write_bytes(shown)
+            return {**facts(pdf), "size": size}
     try:
         pdf = pikepdf.open(path, password=password or "")
     except pikepdf.PasswordError:
@@ -349,6 +359,8 @@ def suggestions(found, made_by=None):
     or typed signature (the reader's Sign), not a tool; its "page" says
     where, and its "line" (facts' "sign_at", when known) where on it. ``made_by``: the tool that made this file, if one did (a file
     just compressed isn't offered Compress again)."""
+    if found.get("not_pdf"):
+        return []  # (Repair mends PDFs)
     if found.get("error"):
         return [{"op": "repair", "title": "Repair it",
                  "why": "This file can't be read as it is; a repair often brings it back"}]
@@ -393,14 +405,21 @@ def _store():
     return appdata.data_dir() / "filefacts.json"
 
 
-def remembered(path):
+def _later(path):
+    return {"size": path.stat().st_size, "pages": None, "later": True}
+
+
+def remembered(path, convert=True):
     """facts(path), kept from one look to the next for as long as the file
-    is the same (its size and the time it was last written)."""
+    is the same (its size and the time it was last written). Without
+    ``convert``, a file that would have to be made into a PDF first (that can
+    take a while) and isn't known yet has {"size", "pages": None, "later": True}."""
     path = Path(path)
     from pdfmanager import privacy
 
+    later = not convert and universal.is_convertible(path)
     if not privacy.remembering():
-        return facts(path)
+        return _later(path) if later else facts(path)
     try:
         stat = path.stat()
         stamp = [stat.st_size, stat.st_mtime_ns, LOOK]
@@ -414,6 +433,8 @@ def remembered(path):
     entry = kept.get(key) if isinstance(kept, dict) else None
     if isinstance(entry, dict) and entry.get("stamp") == stamp:
         return entry["facts"]
+    if later:
+        return _later(path)
     found = facts(path)
     if not isinstance(kept, dict):
         kept = {}
