@@ -80,17 +80,20 @@ class SystemRoutesMixin:
         return self._send(HTTPStatus.OK, {**found, "suggestions": facts_mod.suggestions(found, made_by)})
 
     def _get_companion_payload(self):
-        port = self.server.server_address[1]
+        port = self.app_server.phones_port() if self.app_server else self.server.server_address[1]
         lan_on = bool(getattr(self, "lan_enabled", False))
         # Never reflect an untrusted Host header into pairing URLs / QR codes.
         detect_ip = gui_hook("_detect_lan_ip", lambda: None)
         lan_ip = detect_ip() if lan_on else ""
+        if not lan_ip:
+            port = self.server.server_address[1]
         host = f"{lan_ip}:{port}" if lan_ip else f"127.0.0.1:{port}"
         pc_name = socket.gethostname().strip() or "ZPDF Desktop"
         name_q = urllib.parse.quote(pc_name, safe="")
         mobile_drop_url = f"http://{host}/mobile-drop#token={self.token}&name={name_q}"
         return {
             "lan_enabled": lan_on,
+            "on_network": bool(lan_ip),
             "name": pc_name,
             "url": f"http://{host}/#token={self.token}",
             "mobile_drop_url": mobile_drop_url,
@@ -98,6 +101,15 @@ class SystemRoutesMixin:
             "version": __version__,
             "pwa_manifest": "/manifest.webmanifest",
         }
+
+    def _post_companion_allow(self, body):
+        """Turn "Allow phones on this Wi-Fi" on or off (only from this computer:
+        not among the addresses a phone may use)."""
+        try:
+            self.app_server.allow_phones(bool(_json_object(body).get("on")))
+        except OSError as exc:
+            raise UserError(f"phones can't be allowed: this computer won't let ZPDF be reached on the network ({exc.strerror or exc})") from None
+        return self._send(HTTPStatus.OK, self._get_companion_payload())
 
     def _get_companion_info(self):
         return self._send(HTTPStatus.OK, self._get_companion_payload())

@@ -688,6 +688,8 @@ class HandlerBase(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep connections open between requests
     token = ""
     allowed_hosts = set()
+    app_server = None  # gui._Server, also when a phone's request comes in elsewhere
+    lan_enabled = False  # may others on the network reach ZPDF?
     results = None  # ResultCache
     jobs = None  # progress.JobStore
     pages = None  # open pages: id -> when last heard from
@@ -781,6 +783,8 @@ class HandlerBase(BaseHTTPRequestHandler):
         self._send(status, {"error": message})
 
     def _host_ok(self):
+        if not self._is_loopback_client() and not self.lan_enabled:
+            return False  # (phones have been turned off: also what they still have open)
         host = self.headers.get("Host", "")
         if host in self.allowed_hosts:
             return True
@@ -803,6 +807,8 @@ class HandlerBase(BaseHTTPRequestHandler):
         ok = _same_secret(self.headers.get("X-Pdfm-Token", ""), self.token)
         if ok:
             now = gui_hook("time", time).monotonic()
+            if not self._is_loopback_client():
+                return ok  # (a page on a phone doesn't keep the app here open)
             page = self.headers.get("X-Pdfm-Page", "")[:64]
             with getattr(self, "pages_lock", None) or contextlib.nullcontext():
                 # A request sent just before the page closed can be handled

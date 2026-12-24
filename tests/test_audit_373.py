@@ -258,14 +258,19 @@ def test_searching_for_odd_characters_ends(tmp_path, words):
 # ---- odd requests -------------------------------------------------------------------
 
 @pytest.fixture
-def server():
+def app():
     from pdfmanager import gui
 
-    srv, url = gui.make_server(0)
+    srv, _ = gui.make_server(0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield srv.server_address[1], url.split("token=")[1]
+    yield srv
     srv.shutdown()
     srv.server_close()
+
+
+@pytest.fixture
+def server(app):
+    return app.server_address[1], app.token
 
 
 def ask(port, method, path, body=None, **headers):
@@ -379,3 +384,108 @@ def test_a_missing_folder_and_updates_turned_off_are_said(update_folder):
     rules.write_text(json.dumps({"disable_network": True}))
     policy.clear_cache()
     assert "disabled" in update.check(force=True)["error"]
+
+
+# ---- phones on the Wi-Fi ------------------------------------------------------------
+
+def reach(address, port, token, method="GET", path="/api/companion/library", body=None):
+    conn = http.client.HTTPConnection(address, port, timeout=10)
+    try:
+        conn.request(method, path, body, {"X-Pdfm-Token": token})
+        return conn.getresponse().status
+    except OSError:
+        return None  # nobody's there
+    finally:
+        conn.close()
+
+
+def test_phones_can_be_allowed_while_the_app_runs(server, monkeypatch):
+    """The installed app was never reachable from a phone: it could only be started that way."""
+    from pdfmanager import gui
+
+    mine = gui._detect_lan_ip()
+    if not mine:
+        pytest.skip("this computer isn't on a network")
+    port, token = server
+    if reach(mine, port, token) is not None:
+        pytest.skip("this computer passes its network address on to itself")
+
+    def allow(on):
+        status, data = ask(port, "POST", "/api/companion/allow", json.dumps({"on": on}), **{"X-Pdfm-Token": token})
+        assert status == 200, data
+        return json.loads(data)
+
+    assert json.loads(ask(port, "GET", "/api/companion/info", **{"X-Pdfm-Token": token})[1])["lan_enabled"] is False
+    seen = allow(True)
+    assert seen["lan_enabled"] and seen["on_network"] and seen["mobile_drop_url"].startswith(f"http://{mine}:")
+    there = int(seen["mobile_drop_url"].split(":")[2].split("/")[0])
+    assert allow(True) == seen  # (asked twice)
+    phone = http.client.HTTPConnection(mine, there, timeout=10)  # a phone that stays connected
+    phone.request("GET", "/api/companion/library", headers={"X-Pdfm-Token": token})
+    res = phone.getresponse()
+    assert res.status == 200 and res.read()
+    assert reach(mine, there, "wrong") == 403
+    assert reach(mine, there, token, path="/api/settings") == 403  # this computer's own business
+    assert reach(mine, there, token, "POST", "/api/companion/allow", b'{"on": false}') == 403
+    assert reach("127.0.0.1", port, token) == 200
+
+    assert allow(False)["lan_enabled"] is False
+    assert reach(mine, there, token) is None
+    try:
+        phone.request("GET", "/api/companion/library", headers={"X-Pdfm-Token": token})
+        assert phone.getresponse().status == 403
+    except (OSError, http.client.HTTPException):
+        pass  # (closed)
+    phone.close()
+    assert reach("127.0.0.1", port, token) == 200
+    assert int(allow(True)["mobile_drop_url"].split(":")[2].split("/")[0]) == there  # and again
+
+
+def test_phones_stay_out_where_the_network_is_turned_off(server, tmp_path, monkeypatch):
+    from pdfmanager import policy
+
+    rules = tmp_path / "policy.json"
+    rules.write_text(json.dumps({"disable_network": True}))
+    monkeypatch.setenv("ZPDF_POLICY_FILE", str(rules))
+    policy.clear_cache()
+    port, token = server
+    try:
+        status, data = ask(port, "POST", "/api/companion/allow", b'{"on": true}', **{"X-Pdfm-Token": token})
+        assert status == 400 and b"organisation" in data
+        info = ask(port, "GET", "/api/companion/info", **{"X-Pdfm-Token": token})[1]
+        assert json.loads(info)["lan_enabled"] is False
+    finally:
+        monkeypatch.undo()
+        policy.clear_cache()
+
+
+def test_a_page_on_a_phone_doesnt_keep_the_app_open(server, app):
+    from pdfmanager import gui
+
+    mine = gui._detect_lan_ip()
+    if not mine:
+        pytest.skip("this computer isn't on a network")
+    port, token = server
+    seen = json.loads(ask(port, "POST", "/api/companion/allow", b'{"on": true}', **{"X-Pdfm-Token": token})[1])
+    there = int(seen["mobile_drop_url"].split(":")[2].split("/")[0])
+    conn = http.client.HTTPConnection(mine, there, timeout=10)
+    conn.request("GET", "/api/operations", headers={"X-Pdfm-Token": token, "X-Pdfm-Page": "phone"})
+    assert conn.getresponse().status == 200
+    conn.close()
+    assert ask(port, "GET", "/api/operations", **{"X-Pdfm-Token": token, "X-Pdfm-Page": "here"})[0] == 200
+    assert list(app.RequestHandlerClass.pages) == ["here"]
+
+
+def test_the_address_for_phones_is_the_network_in_use(monkeypatch):
+    from pdfmanager import gui
+
+    def names(*ips):
+        monkeypatch.setattr(gui.socket, "getaddrinfo", lambda *a: [(2, 1, 6, "", (ip, 0)) for ip in ips])
+
+    monkeypatch.setattr(gui, "_routed_ip", lambda: "192.168.1.20")
+    names("172.25.32.1", "192.168.1.20")  # a virtual machine's network comes first
+    assert gui._detect_lan_ip() == "192.168.1.20"
+    names("127.0.1.1")  # (Debian and Ubuntu)
+    assert gui._detect_lan_ip() == "192.168.1.20"
+    monkeypatch.setattr(gui, "_routed_ip", lambda: None)
+    assert gui._detect_lan_ip() is None

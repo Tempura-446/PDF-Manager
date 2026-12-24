@@ -236,6 +236,7 @@ class Handler(
         "/api/layers/save": "_post_layers_save",
         "/api/layers/flatten": "_post_layers_flatten",
         "/api/unsave": "_post_unsave",
+        "/api/companion/allow": "_post_companion_allow",
         "/api/reveal": "_post_reveal",
         "/api/outline": "_outline",
         "/api/redact/find": "_redact_find",
@@ -473,7 +474,7 @@ class Handler(
 APP_PORT = 47821
 
 
-class _Server(ThreadingHTTPServer):
+class _Listener(ThreadingHTTPServer):
     daemon_threads = True
     # On Windows SO_REUSEADDR would let a second copy of the app take the same
     # port; ask for the port exclusively there instead.
@@ -495,11 +496,64 @@ class _Server(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
-    def server_close(self):
-        beacon = getattr(self, "lan_beacon", None)
+
+class _Server(_Listener):
+    """The app's own server, for this computer (or, started with --lan, for
+    the local network too)."""
+
+    lan_beacon = None  # answers phones that look for ZPDF on the Wi-Fi
+    phones = None      # a second address, on the network, while phones are allowed
+
+    def __init__(self, address, handler):
+        self._phones_lock = threading.Lock()
+        super().__init__(address, handler)
+
+    def allow_phones(self, on):
+        """Let phones on this Wi-Fi reach ZPDF, or stop it. This computer's
+        own address stays as it is; the network gets one of its own, there
+        only while it's on (never remembered for the next start)."""
+        handler = self.RequestHandlerClass
+        with self._phones_lock:
+            if on == handler.lan_enabled:
+                return
+            if on:
+                from pdfmanager import policy
+
+                policy.check_network_allowed("Connecting a phone")
+                if self.server_address[0] == "127.0.0.1":
+                    self.phones = _listen("0.0.0.0", 0, self.server_address[1] + 1, handler)
+                    threading.Thread(target=self.phones.serve_forever, args=(0.1,), name="phones", daemon=True).start()
+                handler.lan_enabled = True
+                self._start_beacon()
+            else:
+                self._stop_phones()
+
+    def phones_port(self):
+        return (self.phones or self).server_address[1]
+
+    def _start_beacon(self):
+        try:
+            from pdfmanager import lan_beacon
+
+            beacon = lan_beacon.LanDiscoveryBeacon(self.phones_port(), lan_ip=_detect_lan_ip() or "")
+            if beacon.start():
+                self.lan_beacon = beacon
+        except Exception as exc:
+            _log(f"lan_beacon start skipped: {exc}")
+
+    def _stop_phones(self):
+        self.RequestHandlerClass.lan_enabled = False  # (also ends what a phone has open)
+        beacon, self.lan_beacon = self.lan_beacon, None
         if beacon is not None:
             beacon.stop()
-            self.lan_beacon = None
+        phones, self.phones = self.phones, None
+        if phones is not None:
+            phones.shutdown()
+            phones.server_close()
+
+    def server_close(self):
+        with self._phones_lock:
+            self._stop_phones()
         super().server_close()
         # Every way of ending the app comes through here. Jobs still running
         # are cancelled and given a moment to tidy up; whatever work folder is
@@ -525,27 +579,61 @@ class _Server(ThreadingHTTPServer):
 
 
 
-def _detect_lan_ip():
-    """Return a non-loopback IPv4 address for this host (preferring RFC-1918
-    private LAN addresses) without opening any outbound socket."""
+def _listen(host, port, prefer, handler, cls=None):
+    """A server on ``port``; with 0, on ``prefer`` when that's free, else on any."""
+    cls = cls or _Listener
+    if not port and prefer:
+        try:
+            return cls((host, prefer), handler)
+        except (OSError, OverflowError):
+            pass  # in use
+    return cls((host, port), handler)
+
+
+def _routed_ip():
+    """This computer's address on the network it uses, or None without one.
+    (Setting a UDP socket's target sends nothing; the address is one that's
+    set aside for documentation.)"""
     try:
-        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
     except OSError:
         return None
+
+
+def _detect_lan_ip():
+    """Return a non-loopback IPv4 address for this host (preferring RFC-1918
+    private LAN addresses, and among them the network in use over those of
+    virtual machines) without sending anything."""
+    routed = _routed_ip()
+    try:
+        found = [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        found = []
+    if routed:  # (Linux often knows its own name only as 127.0.1.1)
+        found = [routed, *found] if routed in found or not any(map(_usable_ip, found)) else found
     fallback = None
-    for info in infos:
-        ip_str = info[4][0]
+    for ip_str in found:
         try:
             addr = ipaddress.ip_address(ip_str)
         except ValueError:
             continue
-        if addr.is_loopback or addr.is_unspecified or addr.is_link_local:
+        if not _usable_ip(ip_str):
             continue
         if addr.is_private:
             return ip_str
         if fallback is None:
             fallback = ip_str
     return fallback
+
+
+def _usable_ip(text):
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return not (addr.is_loopback or addr.is_unspecified or addr.is_link_local)
 
 
 def make_server(port=0, desktop=False, open_paths=(), prefer=None, action=None, lan=False):
@@ -572,27 +660,13 @@ def make_server(port=0, desktop=False, open_paths=(), prefer=None, action=None, 
     handler.watcher = watchfolders.WatchFolders(log=_log)
     handler.watcher.start()  # (only once there's a folder to watch)
     bind_host = "0.0.0.0" if lan else "127.0.0.1"
-    handler.lan_enabled = bool(lan)
-    server = None
-    if not port and prefer:
-        try:
-            server = _Server((bind_host, prefer), handler)
-        except OSError:
-            server = None  # in use
-    if server is None:
-        server = _Server((bind_host, port), handler)
+    handler.lan_enabled = False
+    server = _listen(bind_host, port, prefer, handler, _Server)
     server.token = token
+    handler.app_server = server
     real_port = server.server_address[1]
-    server.lan_beacon = None
     if lan:
-        try:
-            from pdfmanager import lan_beacon
-
-            beacon = lan_beacon.LanDiscoveryBeacon(real_port, lan_ip=_detect_lan_ip() or "")
-            if beacon.start():
-                server.lan_beacon = beacon
-        except Exception as _exc:
-            _log(f"lan_beacon start skipped: {_exc}")
+        server.allow_phones(True)
     handler.allowed_hosts = {f"127.0.0.1:{real_port}", f"localhost:{real_port}"}
     url = f"http://127.0.0.1:{real_port}/#token={token}"
     if open_ids:
