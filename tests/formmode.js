@@ -23,8 +23,21 @@ const { chromium } = require("playwright");
       };
     });
     const page = await context.newPage();
+    // Where the selected field is once it stands still and the change is written (the page is drawn anew then).
+    const standing = async () => {
+      let last = null;
+      for (let i = 0; i < 50; i++) {
+        const now = await page.locator('.rd-formfield[data-page="1"].selected').boundingBox().catch(() => null);
+        const working = await page.locator(".rd-loading").first().isVisible();
+        if (!working && now && last && now.x === last.x && now.y === last.y && now.width === last.width) return now;
+        last = now;
+        await page.waitForTimeout(100);
+      }
+      return last;
+    };
+    // (What the viewer logs when the document is opened anew after a change while it was still at the old one: see fix241.js.)
     page.on("pageerror", (e) => out.errors.push(String(e.message || e)));
-    page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) out.errors.push(m.text()); });
+    page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|Transport destroyed|pdfPage is not loaded/.test(m.text())) out.errors.push(m.text()); });
 
     await page.goto(url + "&open=" + blankId);
     await page.waitForSelector('.page[data-page-number="1"] canvas', { timeout: 60000 });
@@ -79,7 +92,7 @@ const { chromium } = require("playwright");
     await page.mouse.move(beforeMove.x + beforeMove.width / 2 + 40, beforeMove.y + beforeMove.height / 2 + 20);
     await page.mouse.up();
     await page.waitForTimeout(400);
-    const afterMove = await page.locator('.rd-formfield[data-page="1"].selected').boundingBox();
+    const afterMove = await standing();
     out.moved = { dx: Math.round(afterMove.x - beforeMove.x), dy: Math.round(afterMove.y - beforeMove.y) };
 
     // Resize via SE handle
@@ -89,13 +102,13 @@ const { chromium } = require("playwright");
     await page.mouse.move(se.x + se.width / 2 + 30, se.y + se.height / 2 + 12);
     await page.mouse.up();
     await page.waitForTimeout(400);
-    const afterResize = await page.locator('.rd-formfield[data-page="1"].selected').boundingBox();
+    const afterResize = await standing();
     out.resized = { dw: Math.round(afterResize.width - afterMove.width), dh: Math.round(afterResize.height - afterMove.height) };
 
     // Arrow nudge (Shift+ArrowRight)
     await page.keyboard.press("Shift+ArrowRight");
     await page.waitForTimeout(600);
-    const afterNudge = await page.locator('.rd-formfield[data-page="1"].selected').boundingBox();
+    const afterNudge = await standing();
     out.nudgedDx = Math.round(afterNudge.x - afterResize.x);
 
     // Copy (Ctrl+C), go to page 2, Paste (Ctrl+V)
@@ -125,7 +138,7 @@ const { chromium } = require("playwright");
     // Now open a printed form in a fresh page and click Prepare form -> Find fields
     const page2 = await context.newPage();
     page2.on("pageerror", (e) => out.errors.push(String(e.message || e)));
-    page2.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) out.errors.push(m.text()); });
+    page2.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|Transport destroyed|pdfPage is not loaded/.test(m.text())) out.errors.push(m.text()); });
     await page2.goto(url + "&open=" + printedId);
     await page2.waitForSelector('.rd-formbar:not([hidden])', { timeout: 60000 });
     await page2.click('.rd-formbar button:has-text("Prepare form")');

@@ -842,7 +842,9 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     if (mod && e.key.toLowerCase() === "o") { e.preventDefault(); this.chooseFile(); return; }
     if (e.key === "Escape" && !this.menu.hidden) { this.#closeMenu(); this.moreBtn.focus(); return; }
     if (e.key === "Escape" && !this.zoomMenu.hidden) { this.#closeZoomMenu(); this.zoomMenuBtn.focus(); return; }
+    const undoKey = mod && !e.altKey && !isTyping(e) && /^[zy]$/i.test(e.key), redoKey = undoKey && (e.key.toLowerCase() === "y" || e.shiftKey);
     if (!this.doc) {
+      if (undoKey && this.changing) { e.preventDefault(); this._undoSoon(redoKey); return; }
       // (The document is being shown again after a markup changed: its keys are still its own.)
       if (!mod && !e.altKey && !isTyping(e) && this.markPending && this._markKey(e)) e.preventDefault();
       return;
@@ -851,14 +853,14 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); this.openFind(); return; }
     if (mod && e.key.toLowerCase() === "p") { e.preventDefault(); this.print(); return; }
     if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); this._saveKey(e); return; }
-    if (mod && !isTyping(e) && !this.scalebar.hidden && this.annotbar.hidden && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")
-        && this._measureUndo(e.key.toLowerCase() === "y" || e.shiftKey)) { e.preventDefault(); return; }
+    if (undoKey && !this.scalebar.hidden && this.annotbar.hidden && this._measureUndo(redoKey)) { e.preventDefault(); return; }
     // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z): what the Undo and Redo buttons do, with
     // any tool on or none (with Select, pdf.js has no keys of its own; with
     // its tools on, it doesn't hear them as well: stopPropagation).
-    if (mod && !e.altKey && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y") && !isTyping(e)) {
+    if (undoKey) {
       this._formFlushNudge();
-      if (this._undo(e.key.toLowerCase() === "y" || e.shiftKey)) { e.preventDefault(); e.stopPropagation(); return; }
+      if (this.changing) { e.preventDefault(); e.stopPropagation(); this._undoSoon(redoKey); return; }
+      if (this._undo(redoKey)) { e.preventDefault(); e.stopPropagation(); return; }
     }
     if (this.formMode && this._formKeyDown(e)) return;
     if (e.key === "Escape" && !this.ctxMenu.hidden) { this._closeContextMenu(); return; }

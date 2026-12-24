@@ -28,7 +28,7 @@ export const ReaderSave = (Base) => class extends Base {
    *  the server, keeping the old bytes for Undo. In the queue: a save or a tab
    *  switch asked for meanwhile waits for it. */
   _changeDocument(make, { failure = "Could not change the document: ", goto = null, after = null, signing = false, kind = "page", edited = null } = {}) {
-    return this._serial(async () => {
+    return this._rewrite(async () => {
       const tab = this.activeTab;
       if (!tab || !this.doc) return;
       // Changes are made by rewriting the file, which a signature can't survive.
@@ -104,7 +104,7 @@ export const ReaderSave = (Base) => class extends Base {
   }
 
   _undoTextEdit() {
-    return this._serial(async () => {
+    return this._rewrite(async () => {
       const tab = this.activeTab;
       if (!tab?.undoDepth) return;
       // Undoing goes back to the bytes before the change; anything added
@@ -120,7 +120,7 @@ export const ReaderSave = (Base) => class extends Base {
 
   /** Redo of the last page or text change Undo took back (a note, too). */
   _redoTextEdit() {
-    return this._serial(async () => {
+    return this._rewrite(async () => {
       const tab = this.activeTab;
       if (!tab?.redoDepth) return;
       if (this._changed()
@@ -150,6 +150,13 @@ export const ReaderSave = (Base) => class extends Base {
     if (kind === "annot") { if (redo) this.uiManager.redo(); else this.uiManager.undo(); }
     else if (kind === "page") { if (redo) this._redoTextEdit(); else this._undoTextEdit(); }
     return !!kind;
+  }
+
+  /** Ctrl+Z (``redo``: Ctrl+Y) pressed while a change is still being written
+   *  or shown: done once it's there, as what it takes back may be that change. */
+  _undoSoon(redo = false) {
+    const tab = this.activeTab;
+    this.chain.then(() => { if (tab === this.activeTab) this._undo(redo); });
   }
 
   /** The annotate bar's Undo and Redo: on while there's something for them. */

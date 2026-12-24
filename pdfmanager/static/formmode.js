@@ -863,11 +863,11 @@ export const FormMode = (Base) => class extends Base {
       const tab = this.activeTab;
       if (tab) {
         try {
+          const version = tab.version || 0;
           const res = await this._post("/api/form/fields", await this._currentBytes(), tab, { details: "1" });
-          if (res.ok && tab === this.activeTab) {
-            const { fields } = await res.json();
-            tab.formFields = { version: tab.version || 0, pages: fields || {} };
-          }
+          const { fields } = res.ok ? await res.json() : {};
+          if (tab !== this.activeTab || (tab.version || 0) !== version) return;  // changed again (or undone) meanwhile
+          if (res.ok) tab.formFields = { version, pages: fields || {} };
         } catch (e) { /* ignored */ }
       }
     }
