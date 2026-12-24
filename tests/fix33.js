@@ -151,6 +151,23 @@ const { chromium } = require("playwright");
     await page.waitForTimeout(300);
     out.first = await shiftClick("workshop");
     await page.keyboard.press("Escape");
+    // The short last line is its paragraph's too.
+    out.last = await shiftClick("who wants");
+    // With its box open, Shift+click further down takes the paragraphs up to there, each word once.
+    out.upto = await shiftClick("evenings");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+    // Words typed in the open box aren't lost when another paragraph is Shift+clicked.
+    await shiftClick("workshop");
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.type("Yes: ");
+    const at = await lineAt("evenings");
+    await page.keyboard.down("Shift");
+    await page.mouse.click(at[0], at[1]);
+    await page.keyboard.up("Shift");
+    await page.waitForFunction(() => reader.activeTab.dirty && !reader.changing, null, { timeout: 15000 });
+    await page.waitForTimeout(500);
+    out.kept = await bytes();
   } catch (e) {
     out.errors.push(String(e.stack || e));
   } finally {

@@ -329,7 +329,7 @@ def test_v110_frontend_and_android_wiring():
     assert "sendUriToDesktop" in main_kt
     assert "TextStamp" in tools_kt
     assert "organizePages" in tools_kt
-    assert "PDType1Font.HELVETICA_BOLD" in tools_kt
+    assert "PdfLabel(pd, typed)" in tools_kt  # (draws every letter: see PdfLabel.kt)
     assert "textStampMode" in ink_kt
     assert "promptTextStamp" in offline_kt
     assert "TextToSpeech" in offline_kt

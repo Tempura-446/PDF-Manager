@@ -41,6 +41,7 @@ const { chromium } = require("playwright");
 
     await page.click("#settings-btn");
     await page.waitForSelector("#settings-dialog[open]");
+    await page.click('#set-tabs [data-tab="privacy"]');
     await page.waitForFunction(() => /Kept now/.test(document.querySelector("#set-history").textContent), null, { timeout: 10000 });
     out.before = await page.evaluate(() => ({ remember: document.querySelector("#set-remember").checked,
       history: document.querySelector("#set-history").textContent,
@@ -51,6 +52,7 @@ const { chromium } = require("playwright");
     if (shots) await page.screenshot({ path: `${shots}/privacy.png` });
 
     await page.click("#set-clear-history");
+    await page.click("dialog[open] button:has-text('Clear history'):not(#set-clear-history)");  // (it asks first)
     await page.waitForFunction(() => /Cleared|nothing to clear/.test(document.querySelector("#privacy-status").textContent), null, { timeout: 10000 });
     out.cleared = await page.evaluate(() => ({ status: document.querySelector("#privacy-status").textContent,
       history: document.querySelector("#set-history").textContent }));

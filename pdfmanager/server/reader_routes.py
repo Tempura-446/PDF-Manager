@@ -557,6 +557,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
                 raise ValueError
         except ValueError:
             raise UserError("a paragraph needs a page and the box around its words") from None
+        text = text.replace("\r\n", "\n")  # (a form's line ends; the words come back as the page has them)
         if len(text) > 20000:
             raise UserError("that paragraph is too long to edit at once")
         with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
