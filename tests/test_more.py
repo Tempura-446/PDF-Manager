@@ -20,6 +20,7 @@ from pypdf import PdfReader
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
+from faketime import FakeTime
 from pdfmanager import core, gui, progress
 from pdfmanager.cli import main
 
@@ -329,25 +330,17 @@ def test_stale_instance_file_is_ignored(app, tmp_path):
     assert gui.forward_to_running_app([]) is False
 
 
-def test_closing_one_of_two_windows_keeps_the_app():
-    pages = {"a": time.monotonic(), "b": time.monotonic()}
-    handler = type("H", (), {"last_seen": time.monotonic(), "closed_at": None, "pages": pages})
+def test_closing_one_of_two_windows_keeps_the_app(monkeypatch):
+    def close(page):
+        pages.pop(page)
+        handler.closed_at = clock.now
 
-    def close_a_then_b():
-        time.sleep(0.2)
-        pages.pop("a")
-        handler.closed_at = time.monotonic()
-        time.sleep(0.6)  # b is still open: the app must keep running
-        assert not done
-        pages.pop("b")
-        handler.closed_at = time.monotonic()
-
-    done = []
-    threading.Thread(target=close_a_then_b, daemon=True).start()
-    t = time.monotonic()
+    clock = FakeTime(at=[(0.2, lambda: close("a")), (0.8, lambda: close("b"))])
+    monkeypatch.setattr(gui, "time", clock)
+    pages = {"a": clock.now, "b": clock.now}
+    handler = type("H", (), {"last_seen": clock.now, "closed_at": None, "pages": pages})
     gui.wait_until_closed(handler, poll=0.05, grace=0.2)
-    done.append(1)
-    assert 1.0 <= time.monotonic() - t < 2
+    assert 1.0 <= clock.passed < 1.15  # b was still open: the app kept running
 
 
 def test_page_ids_are_tracked(app):
@@ -1284,26 +1277,23 @@ def test_launches_at_the_same_time_share_one_copy(tmp_path, monkeypatch):
     assert gui._startup.fh is None  # the lock is let go
 
 
-def test_hand_off_to_a_running_browser_waits_for_the_pages():
+def test_hand_off_to_a_running_browser_waits_for_the_pages(monkeypatch):
     """The browser exits at once when it hands the window to a copy already
     running; the app then lives as long as the page keeps pinging."""
-    handler = type("H", (), {"last_seen": time.monotonic(), "closed_at": None})
-    stop = time.monotonic() + 1.2
+    def page(clock):
+        if clock.passed <= 1.2:
+            handler.last_seen = clock.now
 
-    def ping():
-        while time.monotonic() < stop:
-            handler.last_seen = time.monotonic()
-            time.sleep(0.05)
-
-    threading.Thread(target=ping, daemon=True).start()
-    t = time.monotonic()
+    clock = FakeTime(on_poll=page)
+    monkeypatch.setattr(gui, "time", clock)
+    handler = type("H", (), {"last_seen": clock.now, "closed_at": None})
 
     class ExitedAtOnce:
         def poll(self):
             return 0
 
     gui.wait_until_closed(handler, ExitedAtOnce(), idle_handed_off=0.3, poll=0.05, handoff=0.5)
-    assert 1.4 <= time.monotonic() - t < 3  # pings until 1.2 s, then 0.3 s quiet
+    assert 1.45 <= clock.passed < 1.65  # pings until 1.2 s, then 0.3 s quiet
 
 
 class _Exited:

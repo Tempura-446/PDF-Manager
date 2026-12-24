@@ -19,6 +19,7 @@ from pypdf import PdfReader
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
+from faketime import FakeTime
 from pdfmanager import core, gui, progress
 
 
@@ -192,27 +193,6 @@ def test_ascii_stand_in_for_a_name_with_nothing_ascii_in_it():
 
 # -- time asleep ----------------------------------------------------------------------------
 
-class _FakeTime:
-    """A clock that only moves when the wait sleeps; ``jumps`` maps a poll
-    number to extra seconds the clock leaps by during that sleep (the
-    computer was asleep), and ``on_poll`` lets a test act as the page."""
-
-    def __init__(self, jumps=None, on_poll=None):
-        self.now, self.polls, self.jumps, self.on_poll = 1000.0, 0, jumps or {}, on_poll
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        self.polls += 1
-        self.now += seconds + self.jumps.get(self.polls, 0)
-        if self.on_poll:
-            self.on_poll(self)
-
-    def __getattr__(self, name):
-        return getattr(time, name)
-
-
 class _Browser:
     def __init__(self, exit_on_poll=None):
         self.exit_on_poll = exit_on_poll
@@ -233,7 +213,7 @@ def test_waking_from_sleep_does_not_close_the_window(monkeypatch):
         if clock.polls == 12:  # the page's timer runs again after waking
             handler.last_seen = handler.pages["p1"] = clock.now
 
-    clock = _FakeTime(jumps={10: 1200}, on_poll=page)
+    clock = FakeTime(jumps={10: 1200}, on_poll=page)
     browser.clock = clock
     monkeypatch.setattr(gui, "time", clock)
     handler = type("H", (), {"last_seen": clock.now, "closed_at": None, "pages": {"p1": clock.now},
@@ -243,7 +223,7 @@ def test_waking_from_sleep_does_not_close_the_window(monkeypatch):
 
 
 def test_after_waking_a_page_that_never_returns_still_counts_as_gone(monkeypatch):
-    clock = _FakeTime(jumps={10: 1200})
+    clock = FakeTime(jumps={10: 1200})
     monkeypatch.setattr(gui, "time", clock)
     handler = type("H", (), {"last_seen": clock.now, "closed_at": None, "pages": {"p1": clock.now},
                              "quit_requested": False})
