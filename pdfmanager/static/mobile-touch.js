@@ -43,8 +43,8 @@ export function attachMobileTouch(reader) {
 
   const syncDock = () => {
     const has = !!reader.doc && !!reader.pdfViewer?.pagesCount;
-    dock.hidden = !has;
-    if (!has) return;
+    dock.hidden = !has || !!reader._ebState?.active;  // (Book View has its own bar at the bottom)
+    if (dock.hidden) return;
     const cur = reader.pdfViewer.currentPageNumber || 1;
     const total = reader.pdfViewer.pagesCount || 1;
     pageLbl.textContent = `${cur} / ${total}`;

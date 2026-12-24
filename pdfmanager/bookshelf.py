@@ -700,8 +700,12 @@ def _write_progress(data):
 
 
 def save_progress(path, *, page=1, total=0, zoom="", rtl=False, spread=False,
-                  chapter=None, ebook_pos=None, status=None, reading_seconds=0):
-    """Persist per-book reading position, view preferences, and reading status."""
+                  chapter=None, ebook_pos=None, status=None, reading_seconds=0, percent=None):
+    """Persist per-book reading position, view preferences, and reading status.
+
+    ``percent`` is how far the reader has come: 0 at the start of the book and
+    100 at its end, worked out from the pages unless it's given (Book View knows
+    the place more finely)."""
     import time
 
     resolved = str(Path(path).resolve())
@@ -709,9 +713,10 @@ def save_progress(path, *, page=1, total=0, zoom="", rtl=False, spread=False,
     total_n = max(0, int(total or 0))
     if total_n > 0:
         page_n = min(page_n, total_n)
-        percent = min(100, max(0, round((page_n / total_n) * 100)))
-    else:
-        percent = 0
+    if percent is None:
+        # A single page doesn't tell opened from read, so it isn't called finished.
+        percent = (page_n - 1) / (total_n - 1) * 100 if total_n > 1 else 0
+    percent = min(100, max(0, round(float(percent))))
     with _PROGRESS_LOCK:
         data = _load_progress()
         prev = data.get(resolved) if isinstance(data.get(resolved), dict) else {}
@@ -719,7 +724,7 @@ def save_progress(path, *, page=1, total=0, zoom="", rtl=False, spread=False,
         new_secs = round(prev_secs + max(0.0, float(reading_seconds or 0)), 1)
         resolved_status = str(status or "").strip().lower()
         if resolved_status not in ("unread", "reading", "finished"):
-            resolved_status = "finished" if percent >= 98 else ("reading" if (percent > 0 or page_n > 1 or chapter) else "unread")
+            resolved_status = "finished" if percent >= 98 else ("reading" if (total_n > 0 or percent > 0 or page_n > 1 or chapter) else "unread")
         entry = {
             "page": page_n,
             "total": total_n,

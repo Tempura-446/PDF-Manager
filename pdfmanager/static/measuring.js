@@ -6,7 +6,7 @@
 // them with the file. A part of Reader (see Measuring below); the arithmetic
 // is measure.js's.
 
-import { el, isTyping, MAX_ZOOM, MIN_ZOOM, pdfjs, store, svg, viewer } from "./readerkit.js";
+import { el, isTyping, onOneLine, MAX_ZOOM, MIN_ZOOM, pdfjs, store, svg, viewer } from "./readerkit.js";
 import * as measure from "./measure.js";
 import * as bends from "./bends.js";
 let snap = null;  // snapping to a drawing's lines (snap.js); the reader works without it
@@ -61,7 +61,7 @@ export const Measuring = (Base) => class extends Base {
     this.cutoutBtn = tool("cutout", "cutout", "Cut-out", "Take an opening (a stair, a shaft, a column) out of an area: click its corners inside the area, then the first one again (or Enter)");
     this.countBtn = tool("count", "count", "Count", "Count things (outlets, doors, fixtures): click each one. Enter starts a new count.");
     this.angleBtn = tool("angle", "angle", "Angle", "Measure an angle: click a point on one line, the corner, then a point on the other line");
-    this.clearMeasuresBtn = el("button", { class: "rd-btn", type: "button", title: "Remove every measurement", "aria-label": "Remove every measurement", html: svg("trash") });
+    this.clearMeasuresBtn = el("button", { class: "rd-btn", type: "button", title: "Remove every measurement", "aria-label": "Remove every measurement", html: svg("trash") + `<span class="rd-inmore">Remove every measurement</span>` });
     this.straightOnly = !!store.get("pdfm-measure-straight", false);
     this.straightBtn = el("button", { class: "rd-btn rd-tool", type: "button", "aria-pressed": String(this.straightOnly),
       title: "Straight only: lines go across or up and down, never at a slant (Shift: steps of 45°)", html: svg("straight") + "<span>Straight</span>" });
@@ -82,21 +82,29 @@ export const Measuring = (Base) => class extends Base {
     this.listBtn.append(this.listCount);
     this.measPanel = el("aside", { class: "rd-measpanel", hidden: true, "aria-label": "Measurements" });
     this.calibrateBtn = el("button", { class: "rd-btn", type: "button", title: "Calibrate the screen: match the app to it, so true paper size really is",
-      "aria-label": "Calibrate the screen", html: svg("screen") });
+      "aria-label": "Calibrate the screen", html: svg("screen") + `<span class="rd-inmore">Calibrate the screen</span>` });
     this.compareBtn = el("button", { class: "rd-btn", type: "button", title: "Compare with another revision of the drawing: changes show in red and blue",
-      "aria-label": "Compare with another revision", html: svg("layers") });
+      "aria-label": "Compare with another revision", html: svg("layers") + `<span class="rd-inmore">Compare with another revision</span>` });
     this.compareBtn.addEventListener("click", () => (this.overlay ? this.closeCompare() : this.compareRevision()));
     const close = el("button", { class: "rd-btn", type: "button", title: "Close the scale bar", "aria-label": "Close the scale bar", html: svg("x") });
     this.scaleCheck = el("span", { class: "rd-scalecheck", role: "status", hidden: true });
     this.scaleCheckUse = el("button", { class: "rd-btn", type: "button", hidden: true });
     this.scaleCheckUse.addEventListener("click", () => this.#useCheckedScale());
+    const zoomTo = el("label", {}, "Zoom to scale", this.viewAtSelect);
     this.scalebar = el("div", { class: "rd-findbar rd-scalebar", hidden: true, role: "toolbar", "aria-label": "Scale and measuring" },
       el("label", {}, "Sheet scale", this.sheetScaleSelect), this.scaleCheck, this.scaleCheckUse, this.fromDimensionBtn, el("span", { class: "rd-sep" }),
-      el("label", {}, "Zoom to scale", this.viewAtSelect), el("span", { class: "rd-sep" }),
+      zoomTo, el("span", { class: "rd-sep" }),
       this.distanceBtn, this.pathBtn, this.areaBtn, this.rectBtn, this.circleBtn, this.cutoutBtn, this.countBtn, this.angleBtn,
       this.straightBtn, this.curvesBtn, this.snapBtn,
       el("span", { class: "rd-sep" }), this.listBtn, this.clearMeasuresBtn,
       el("span", { style: "flex:1" }), this.compareBtn, this.calibrateBtn, close);
+    // What a narrower window has no room for, the least used first. List and Close always stay.
+    this.scaleRoom = onOneLine(this.scalebar, this.root, {
+      rare: [this.calibrateBtn, this.compareBtn, this.clearMeasuresBtn, this.snapBtn, this.curvesBtn, this.straightBtn,
+        this.cutoutBtn, this.angleBtn, this.circleBtn, this.countBtn, this.rectBtn, zoomTo, this.pathBtn],
+      tools: [this.cutoutBtn, this.angleBtn, this.circleBtn, this.countBtn, this.rectBtn, this.pathBtn],
+      stays: [this.snapBtn, this.curvesBtn, this.straightBtn], name: "More measuring tools" });
+    this.listBtn.before(this.scaleRoom.button);
     this.sheetScaleSelect.addEventListener("change", () => this.#pickSheetScale(this.sheetScaleSelect.value));
     this.fromDimensionBtn.addEventListener("click", () => this.measureTool(this.measureMode === "calibrate" ? null : "calibrate"));
     this.viewAtSelect.addEventListener("change", () => { if (this.viewAtSelect.value) this._viewAt(this.viewAtSelect.value); });
@@ -181,17 +189,18 @@ export const Measuring = (Base) => class extends Base {
     this.snapBtn.setAttribute("aria-expanded", String(open));
     if (open) {
       const r = this.snapBtn.getBoundingClientRect();
-      this.snapMenu.style.top = `${Math.round(r.bottom + 4)}px`;
+      this.snapMenu.style.top = `${Math.round(Math.max(8, Math.min(r.bottom + 4, window.innerHeight - this.snapMenu.offsetHeight - 8)))}px`;
       this.snapMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - 230, Math.round(r.left)))}px`;
     }
   }
 
   toggleScaleBar(open = this.scalebar.hidden) {
     if (open && !this.doc) return;
+    if (open) this._ebGiveWay();
     this.scalebar.hidden = !open;
     this.scaleBtn.setAttribute("aria-expanded", String(open));
-    if (open) this._refreshScale(true);
-    else { this.#toggleSnapMenu(false); this.measureTool(null); }
+    if (open) { this.scaleRoom.fit(); this._refreshScale(true); }
+    else { this.scaleRoom.close(); this.#toggleSnapMenu(false); this.measureTool(null); }
   }
 
   /** The scale of page ``n``: set by hand for that page, else the sheet's own
@@ -352,7 +361,7 @@ export const Measuring = (Base) => class extends Base {
     const tab = this.activeTab, check = this.#scaleCheck(n), scale = this.#pageScale(n);
     if (!tab || (tab.toldScale ||= new Set()).has(n)) return;
     if (!scale) {
-      this.toast("This sheet's scale isn't set, so lengths show as on paper. Pick it under Sheet scale, or use Set from a dimension.", 6000);
+      this.toast("This sheet's scale isn't set, so lengths show as on paper. Pick it under Sheet scale, or use From a dimension.", 6000);
       return;
     }
     const views = tab.checked?.get(n)?.views || [], kinds = new Set(views.map((v) => v.scale.label));
@@ -667,6 +676,7 @@ export const Measuring = (Base) => class extends Base {
     this.countTarget = null;
     if (!mode) this.selected = null;
     this.fromDimensionBtn.setAttribute("aria-pressed", String(mode === "calibrate"));
+    this.scaleRoom.fit();
     if (mode === "path") this.toast("Click along the run of lines; Enter, a double-click or Path again for the total. Backspace takes back a point.", 5000);
     else if (mode === "circle") this.toast("Click the centre of the circle, then a point on its edge.", 5000);
     else if (mode === "count") this.toast("Click each thing to count it; each gets a number. Enter (or Count again) starts a new count, e.g. for another kind of fixture.", 6000);

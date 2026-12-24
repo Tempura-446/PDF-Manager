@@ -75,7 +75,7 @@ def test_scan_page_with_a_scanner(app, tmp_path, photos):
         Path(os.environ["SCAN26_DUMP"]).write_text(json.dumps(out, indent=1), encoding="utf-8")
     assert not out["errors"], out["errors"]
     assert not out["native"], out["native"]
-    assert out["start"] == ["Open a PDF", "Scan paper"]
+    assert out["start"] == ["Open a file", "Scan paper"]
     assert out["title"] == "Scan"
     assert out["status"]["scanner"]["available"] and not out["scannerRadio"]["disabled"]
     assert out["devices"] == ["Office scanner", "Empty feeder", "Busy scanner", "Slow feeder"]

@@ -152,9 +152,10 @@ def test_every_way_online_is_stated():
     assert calling == ["i18n.py", "ocr/models.py", "translate/manga_ai.py", "update.py"], calling
     # escl.py: a network scanner, on the local network only (0.44.0)
     # lan_beacon.py: opt-in local Wi-Fi Companion discovery responder (1.9.0)
+    # gui.py: asks the system which of its own addresses is in use; nothing is sent (3.7.3)
     others = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.py") if p.name != "privacy.py" and any(
         mark in p.read_text(encoding="utf-8") for mark in ("http.client.HTTP", "socket.socket(")))
-    assert others == ["escl.py", "lan_beacon.py"], others
+    assert others == ["escl.py", "gui.py", "lan_beacon.py"], others
     page = (root / "gui.html").read_text(encoding="utf-8")
     assert "no telemetry" in page and 'id="set-clear-history"' in page and 'id="set-remember"' in page
 

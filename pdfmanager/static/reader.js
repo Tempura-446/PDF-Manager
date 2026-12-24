@@ -22,7 +22,7 @@
 // document, the sidebar, saving, printing, pages, dialogs.
 
 import * as files from "./files.js";
-import { COLORS, el, fadeOut, heldTimer, ICON, isTyping, MIN_ZOOM, MAX_ZOOM, pdfjs, store, svg, viewer, ZOOM_PRESETS } from "./readerkit.js";
+import { COLORS, el, fadeOut, heldTimer, ICON, isTyping, MIN_ZOOM, MAX_ZOOM, onOneLine, pdfjs, store, svg, viewer, ZOOM_PRESETS } from "./readerkit.js";
 import { Annotating } from "./annotate.js";
 import { CheckOcrMode } from "./checkocr.js";
 import { CropMode } from "./cropmode.js";
@@ -163,8 +163,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.titleDot = el("span", { class: "rd-dot", title: "Not saved", hidden: true });
     this.titleSr = el("span", { class: "rd-sr", hidden: true }, ", unsaved");
     this.titleEl = el("div", { class: "rd-title" }, this.titleText, this.titleDot, this.titleSr);
-    this.prevBtn = b("up", "Previous page", { disabled: true });
-    this.nextBtn = b("down", "Next page", { disabled: true });
+    this.prevBtn = b("up", "Previous page", { class: "rd-btn rd-turn", disabled: true });
+    this.nextBtn = b("down", "Next page", { class: "rd-btn rd-turn", disabled: true });
     this.pageInput = el("input", { type: "text", inputmode: "numeric", "aria-label": "Page number", disabled: true, autocomplete: "off" });
     this.pageCount = el("span", {}, "");
     this.zoomOutBtn = b("minus", "Zoom out (Ctrl −)", { disabled: true });
@@ -191,17 +191,19 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.findBtn = b("search", "Find in document (Ctrl+F)", { "aria-pressed": "false", disabled: true });
     this.printBtn = b("print", "Print (Ctrl+P)", { disabled: true });
     this.annotateBtn = t("pen", "Annotate & sign", "Annotate and sign", { "aria-pressed": "false", disabled: true });
-    this.moreBtn = b("more", "More", { "aria-haspopup": "menu", "aria-expanded": "false" });
+    this.moreBtn = b("more", "More", { class: "rd-btn rd-more", "aria-haspopup": "menu", "aria-expanded": "false" });
 
     // The toolbar keeps what reading needs; the More menu has the rest, and
     // the file panel this file's tools.
+    const paging = el("div", { class: "rd-group" }, this.prevBtn, this.nextBtn,
+      el("label", { class: "rd-page" }, this.pageInput, this.pageCount));
+    const zooming = el("div", { class: "rd-group rd-zoomgroup" }, this.zoomOutBtn, this.zoomInput, this.zoomMenuBtn, this.zoomInBtn);
+    this.pageTools = [paging, zooming, this.scaleBtn, this.findBtn, this.annotateBtn];  // they rest in Book View
     const toolbar = el("div", { class: "rd-toolbar", role: "toolbar", "aria-label": "Reader" },
       el("div", { class: "rd-group" }, this.homeBtn, this.sidebarBtn),
-      this.titleEl,
-      el("div", { class: "rd-group" }, this.prevBtn, this.nextBtn,
-        el("label", { class: "rd-page" }, this.pageInput, this.pageCount)),
+      this.titleEl, paging,
       el("span", { class: "rd-sep" }),
-      el("div", { class: "rd-group rd-zoomgroup" }, this.zoomOutBtn, this.zoomInput, this.zoomMenuBtn, this.zoomInBtn),
+      zooming,
       el("span", { class: "rd-sep" }),
       this.undoNowBtn, this.saveNowBtn, this.scaleBtn,
       el("div", { class: "rd-group" }, this.ebookModeBtn, this.findBtn, this.printBtn, this.annotateBtn, this.moreBtn, this.panelBtn));
@@ -278,14 +280,19 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       ...inMenu.flatMap(([label, modes], i) => [...(i ? [el("hr")] : []), el("div", { class: "label", "aria-hidden": "true" }, label), ...modes.map(byMode)]));
     this.moreToolsBtn = el("button", { class: "rd-btn rd-tool rd-moretools", type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
       title: "More tools: underline, shapes, stamps, pictures, links, Digital ID, redact", html: svg("more") + "<span>More tools</span>" + svg("down") });
+    const look = (words, control, tag = "label") => el(tag, { class: "rd-look" }, el("span", { "aria-hidden": "true" }, words), control);
+    this.looks = [look("Colour", el("div", { class: "rd-swatches", role: "group", "aria-label": "Colour" }, ...this.swatches), "div"),
+      look("Size", this.sizeSelect), look("Line", this.dashSelect), look("Fill", this.fillSelect)];
     this.annotbar = el("div", { class: "rd-findbar rd-annotbar", hidden: true, role: "toolbar", "aria-label": "Annotate" },
       ...["NONE", "HIGHLIGHT", "NOTE", "FREETEXT", "INK"].map(byMode), this.signBtn, this.moreToolsBtn,
       el("span", { class: "rd-sep" }),
-      el("div", { class: "rd-swatches", role: "group", "aria-label": "Colour" }, ...this.swatches), this.shapeSelect, this.stampSelect, this.stampDatedLabel, this.sizeSelect,
-      this.dashSelect, this.fillSelect,
+      this.looks[0], this.shapeSelect, this.stampSelect, this.stampDatedLabel, ...this.looks.slice(1),
       this.redactHow, this.redactApplyBtn,
       el("span", { class: "rd-sep" }), this.undoBtn, this.redoBtn, this.deleteBtn,
       el("span", { style: "flex:1" }), this.annotSaveBtn, this.annotCloseBtn);
+    // In a narrower window the tools lose their words first, then how marks look goes behind "Style".
+    this.annotRoom = onOneLine(this.annotbar, this.root, { rare: [...this.looks].reverse(), stays: this.looks, icons: true, name: "Style: colour, size, line and fill", label: "Style", icon: "sliders" });
+    this.looks.at(-1).after(this.annotRoom.button);
 
     this._buildScaleBar();
     this._buildFormBar();
@@ -853,6 +860,10 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); this.openFind(); return; }
     if (mod && e.key.toLowerCase() === "p") { e.preventDefault(); this.print(); return; }
     if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); this._saveKey(e); return; }
+    if (this._ebState?.active) {  // Book View covers the pages: its own keys only, and T for the file panel
+      if (!mod && !e.altKey && !isTyping(e) && e.key === "t") this.togglePanel();
+      return;
+    }
     if (undoKey && !this.scalebar.hidden && this.annotbar.hidden && this._measureUndo(redoKey)) { e.preventDefault(); return; }
     // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z): what the Undo and Redo buttons do, with
     // any tool on or none (with Select, pdf.js has no keys of its own; with

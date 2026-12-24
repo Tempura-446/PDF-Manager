@@ -487,6 +487,6 @@ def test_a_reader_that_went_away_leaves_no_traceback(app, tmp_path, monkeypatch,
         raise ValueError("a real fault")
 
     monkeypatch.setattr(handler, "_send_result", broken)
-    with pytest.raises((urllib.error.URLError, ConnectionError)):
-        call(base, token, f"/api/job/{job}/result")
+    status, _headers, body = call(base, token, f"/api/job/{job}/result")
+    assert status == 500 and b"a real fault" not in body, "the page is told, not left without an answer"
     assert "ValueError: a real fault" in capsys.readouterr().err, "real faults are still reported"

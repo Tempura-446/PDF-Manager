@@ -12,6 +12,8 @@
   background: color-mix(in srgb, var(--sidebar) 88%, transparent); border-bottom: 1px solid var(--border); flex-wrap: nowrap;
 }
 .rd-group { display: flex; align-items: center; gap: 2px; flex: none; }
+.rd-toolbar [inert] { opacity: .4; }  /* page tools while Book View covers the pages */
+.rd-toolbar > .rd-btn { flex: none; }  /* (the title gives way, not Save or Scale) */
 .rd-sep { width: 1px; height: 22px; background: var(--border-strong); opacity: .6; margin: 0 8px; flex: none; }
 .rd:has(.rd-tabbar:not([hidden])) .rd-title { visibility: hidden; }  /* the active tab is the title then */
 .rd-title { min-width: 0; flex: 1 1 auto; display: flex; align-items: center; gap: 9px; font: 500 var(--fs-md)/1.25 var(--display, inherit); letter-spacing: 0; white-space: nowrap; overflow: hidden; padding: 0 8px; }
@@ -67,7 +69,7 @@
 @keyframes rd-pop { from { transform: scale(.92); opacity: 0; } }
 .rd-labelled span { font-size: var(--fs-sm); }
 .rd-panel-btn[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
-@container (max-width: 980px) { .rd-labelled span { display: none; } }
+@container (max-width: 1100px) { .rd-labelled span { display: none; } }
 
 /* ---- The file panel: beside the pages from 1100 px, over them below that ---- */
 .rd-side {
@@ -435,6 +437,13 @@
 @media (max-width: 760px) {
   .rd-toolbar { padding: 6px 8px; gap: 2px; overflow-x: auto; scrollbar-width: none; }
   .rd-title, .rd-labelled span, .rd-savenow span { display: none; }
+  .rd-savenow { padding: 0; margin-right: 0; }
+  .rd-toolbar .rd-sep { display: none; }
+  .rd-turn { display: none; }  /* (the pill at the bottom has them) */
+  /* More and the file panel stay in reach when the rest has to scroll. */
+  .rd-toolbar .rd-more, .rd-toolbar .rd-panel-btn { position: sticky; right: -8px; background: var(--sidebar); z-index: 1; }
+  .rd-toolbar .rd-more { right: 28px; }
+  .rd-toolbar .rd-panel-btn[aria-expanded="true"] { background: var(--accent-soft); }
   .rd-sep { margin: 0 3px; }
   .rd-sidebar { position: absolute; inset: 0 auto 0 0; z-index: 10; box-shadow: var(--shadow-pop); }
   .rd-zoom { max-width: 96px; }
@@ -470,14 +479,21 @@
    down to 900px: the rest of its tools are in the More tools menu. */
 @container (max-width: 1180px) { .rd-findbar:not(.rd-annotbar) .rd-tool span { display: none; } }
 @container (max-width: 900px) { .rd-annotbar .rd-tool span { display: none; } }
+.rd-annotbar.tight .rd-tool:not(.rd-moretools) span { display: none; }
 .rd-moretools > svg:last-child { width: 14px; height: 14px; margin-left: -2px; color: var(--muted); }
 .rd-moretools.on { background: var(--accent-soft); color: var(--accent); }
 .rd-moretools[aria-expanded="true"] { background: var(--surface-2); color: var(--text); }
 .rd-toolsmenu { min-width: 220px; right: auto; }
 .rd-toolsmenu .label { padding-top: 6px; }
 .rd-toolsmenu .rd-tool { height: auto; min-height: 34px; justify-content: flex-start; font-size: var(--fs-base); color: var(--text); }
-.rd-toolsmenu .rd-tool[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); }
-.rd-toolsmenu .rd-tool[aria-checked="true"] svg { color: var(--accent); }
+.rd-toolsmenu .rd-tool:is([aria-checked="true"], [aria-pressed="true"]) { background: var(--accent-soft); color: var(--accent); }
+.rd-toolsmenu .rd-tool:is([aria-checked="true"], [aria-pressed="true"]) svg { color: var(--accent); }
+/* What a bar has no room for (onOneLine). */
+.rd-morepanel .rd-btn { height: auto; min-height: 34px; justify-content: flex-start; font-weight: 400; }
+.rd-morepanel label { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 6px 10px; font-size: var(--fs-base); color: var(--text); }
+.rd > .rd-morepanel { z-index: 61; }  /* (over a hint that is still there) */
+.rd-morepanel .rd-look { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 6px 10px; font-size: var(--fs-base); color: var(--text); }
+.rd-look .rd-swatch, .rd-look .rd-swatch:is(:hover, :focus-visible) { width: 22px; padding: 0; border: 2px solid var(--surface); border-radius: 50%; background: var(--ink); }
 /* Save keeps its word down to narrow windows: it is the bar's one main action. */
 @container (max-width: 900px) { .rd-annotbar .rd-annotsave span { display: none; } }
 /* Save and Close stay at the bar's end when the tools scroll under them. */
@@ -693,9 +709,13 @@ textarea.rd-textedit.rd-textedit-fit { white-space: pre-wrap; overflow: auto; }
 .rd-scalebar > * { flex: none; }
 .rd-scalebar .rd-zoom { max-width: 230px; }
 .rd-scalebar .rd-sep { margin: 0 4px; }
+.rd-scalebar > .rd-btn:last-child { position: sticky; right: 0; z-index: 1; background: var(--surface-2); }
+.rd-findbar .rd-look { flex: none; }
+.rd-findbar .rd-inmore, .rd-findbar .rd-look > span { display: none; }  /* (words for the panel behind More) */
 /* The less used measuring tools show only their icons (and tooltips) unless there's room. */
 @container (max-width: 1720px) { .rd-scalebar .rd-tool[data-measure] span, .rd-scalebar .rd-tool[title^="Straight only"] span, .rd-scalebar .rd-tool[title^="Along curves"] span, .rd-scalebar .rd-tool[title^="Vector snap"] span { display: none; } }
 @container (max-width: 980px) { .rd-scalebar .rd-btn span { display: none; } }
+@container (max-width: 980px) { .rd-scale-btn:not(.set) span { display: none; } }
 @container (max-width: 640px) { .rd-scale-btn span { display: none; } }
 .rd-snapmenu { position: fixed; z-index: 60; min-width: 210px; padding: 8px; border-radius: var(--r-md, 10px);
   background: var(--surface); color: var(--ink); border: 1px solid var(--border); box-shadow: var(--shadow-md, 0 8px 24px rgb(0 0 0 / .18));

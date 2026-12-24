@@ -32,6 +32,7 @@ export const Annotating = (Base) => class extends Base {
   // ---- annotating and signing ------------------------------------------------------
   openAnnotate() {
     if (!this.doc) return;
+    this._ebGiveWay();
     // Over the find bar: it gives way, and comes back when this bar closes.
     const wasHidden = this.annotbar.hidden;
     this.annotbar.hidden = false;
@@ -184,7 +185,9 @@ export const Annotating = (Base) => class extends Base {
     this.sizeSelect.replaceChildren(...sizes.map(([v, label]) => el("option", { value: v, selected: v === chosen }, label)));
     this.sizeSelect.hidden = !sizes.length;
     this.root.querySelector(".rd-swatches").hidden = !key;
+    for (const look of this.looks) look.hidden = look.lastElementChild.hidden;
     this.#showRedactBar(name);
+    this.annotRoom.fit();
   }
 
   /** The More tools button: "More tools", or the tool from its menu that's in use. */

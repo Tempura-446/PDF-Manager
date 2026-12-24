@@ -456,13 +456,13 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
   const makeBookCard = (item, seq, { compact = false } = {}) => {
     const img = el("img", {
       class: "shelf-cover",
-      alt: item.title || item.stem,
+      alt: "",  // (the card says the title)
       loading: "lazy",
     });
     _scheduleThumb(img, item, seq);
     const prog = item.progress || null;
     const pct = prog && prog.total > 0 ? Math.min(100, Math.max(0, Number(prog.percent) || 0)) : 0;
-    const progBar = prog && prog.total > 0
+    const progBar = prog && (prog.total > 1 || pct > 0)
       ? el("div", { class: "shelf-progress", title: `Page ${prog.page} of ${prog.total} (${pct}%)` },
           el("div", { class: "shelf-progress-bar", style: `width:${pct}%` }))
       : null;
@@ -471,7 +471,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
     let subText = item.folder || "";
     if (item.status === "finished") {
       subText = "Finished · 100%";
-    } else if (prog && prog.total > 0) {
+    } else if (progBar) {
       const leftStr = estMin > 0 ? ` · ~${Math.max(1, Math.round(estMin * (100 - pct) / 100))}m left` : "";
       subText = `p. ${prog.page}/${prog.total} · ${pct}%${leftStr}`;
     } else if (estMin > 0) {
@@ -628,14 +628,14 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
       shelfMoreBar.hidden = false;
       shelfMoreBar.replaceChildren(
         el("span", { class: "shelf-more-info" }, `Showing ${shown.length} of ${lastTotalItems || lastItems.length} books`),
-        rem > 0 ? el("button", {
+        ...(rem > 0 ? [el("button", {
           type: "button",
           class: "btn secondary pb-small",
           onclick: () => {
             visibleLimit += 60;
             renderShelfCards(seq);
           },
-        }, `Show more (+${Math.min(60, rem)})`) : null,
+        }, `Show more (+${Math.min(60, rem)})`)] : []),
       );
     } else {
       shelfMoreBar.hidden = true;

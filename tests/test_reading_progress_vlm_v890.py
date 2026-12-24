@@ -75,7 +75,7 @@ def test_library_progress_http_endpoints(tmp_path, monkeypatch):
         })
         assert st == 200
         assert body["ok"] is True
-        assert body["progress"]["percent"] == 25
+        assert body["progress"]["percent"] == 24  # 14 of the 59 steps from the first page to the last
 
         st2, body2 = _req(server, "GET", f"/api/library/progress?file_id={file_id}")
         assert st2 == 200

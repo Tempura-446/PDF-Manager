@@ -158,6 +158,7 @@ class LibraryRoutesMixin:
             ebook_pos=data.get("ebook_pos"),
             status=data.get("status"),
             reading_seconds=float(data.get("reading_seconds") or 0),
+            percent=data.get("percent"),
         )
         return self._send(HTTPStatus.OK, {"ok": True, "progress": entry})
 

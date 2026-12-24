@@ -1242,6 +1242,7 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
   gap: 14px;
 }
+.shelf-grid > .start-empty { grid-column: 1 / -1; }
 .shelf-card {
   position: relative;
   display: flex;
@@ -1348,6 +1349,7 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   margin-bottom: 7px;
 }
 .shelf-cover { width: 100%; height: 100%; object-fit: cover; display: block; }
+.shelf-cover:not([src]) { visibility: hidden; }  /* (no broken picture while it's on its way) */
 .shelf-badge {
   position: absolute;
   top: 6px;
