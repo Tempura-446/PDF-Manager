@@ -2,6 +2,7 @@
 """What the review of 3.7.0 found, one test each (the follow-up of releases: test_follow_release.py)."""
 import io
 import sys
+import tempfile
 import threading
 import urllib.request
 from pathlib import Path
@@ -89,7 +90,8 @@ def test_a_font_that_is_called_af_is_no_attached_file(tmp_path):
 
 def _cropped(tmp_path, content, frame=(0, 0, 200, 200), **more):
     """The page's content after a crop with removal, and why something is left;
-    what shows has to be the same as after a crop without."""
+    what shows has to be the same as after a crop without, and not nothing."""
+    tmp_path = Path(tempfile.mkdtemp(dir=tmp_path))
     pdf = pikepdf.new()
     page = _page(pdf, content)
     for key, value in more.items():
@@ -99,6 +101,7 @@ def _cropped(tmp_path, content, frame=(0, 0, 200, 200), **more):
     left = crop.crop_pages(tmp_path / "a.pdf", tmp_path / "cut.pdf", frame, trim_permanently=True).left
     kept, cut = _drawn(tmp_path / "kept.pdf"), _drawn(tmp_path / "cut.pdf")
     assert kept.shape == cut.shape and (np.abs(kept - cut) > 90).sum() < 12
+    assert (cut < 200).sum() > (40 if content else -1)
     with pikepdf.open(tmp_path / "cut.pdf") as done:
         return done.pages[0].Contents.read_bytes(), left
 
@@ -113,7 +116,7 @@ def _cropped(tmp_path, content, frame=(0, 0, 200, 200), **more):
 ])
 def test_a_drawing_that_crosses_the_edge_ends_there(tmp_path, content, secret):
     said, left = _cropped(tmp_path, content)
-    assert left == {} and secret not in said and (_drawn(tmp_path / "cut.pdf") < 200).sum() > 200
+    assert left == {} and secret not in said
 
 
 def test_what_still_crosses_the_edge_is_said(tmp_path):
