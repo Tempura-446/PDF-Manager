@@ -56,7 +56,7 @@ The Android app works **100% standalone offline** — no PC required — and dou
 
 - **Hybrid Neural Document Scanner:** Uses **Google ML Kit On-Device Document Scanner** (AI edge detection, Auto-Snap, shadow & finger removal) with an automatic **CameraX zero-GMS fallback** featuring live edge tracking and a 2.5× corner magnifier loupe.
 - **Offline Mobile Studio:** Native Material 3 reader (Light / Sepia / Night / AMOLED, Auto-Crop, offline Full-Text Search, nested TOC, native Android **PrintManager** printing), interactive **AcroForm filling & saved signatures**, permanent ink/highlighter/stamps, **on-device ML Kit OCR**, permanent black-box redaction, diagonal watermarking, page organizer, compress/protect/merge/split, and offline Read Out Loud.
-- **QR Multi-PC Companion (`zpdf gui --lan`):** Scan your computer's QR code in-app (or discover it automatically on Wi-Fi via UDP `48765`) to pair **unlimited computers**, switch active PCs in one tap, sync reading progress two-way, pull open Desktop tabs or Bookshelf books offline, and auto-beam fresh phone scans straight into a live Desktop tab.
+- **QR Multi-PC Companion:** In ZPDF on your computer open **Connect Phone** and turn on *Allow phones on this Wi-Fi* (or start it with `zpdf gui --lan`). Scan your computer's QR code in-app (or discover it automatically on Wi-Fi via UDP `48765`) to pair **unlimited computers**, switch active PCs in one tap, sync reading progress two-way, pull open Desktop tabs or Bookshelf books offline, and auto-beam fresh phone scans straight into a live Desktop tab.
 
 ### 4. Offline OCR, Translation, Local AI & Neural Audio
 Every AI and OCR engine is optional, local-first, and isolated so missing packages or offline environments degrade gracefully instead of crashing:
