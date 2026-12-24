@@ -1010,8 +1010,9 @@ def html_to_pdf(source, output, timeout=120):
                     raise core.PdfManagerError("addresses on this computer or private network (localhost) can't be printed")
         except core.PdfManagerError:
             raise
-        except OSError as exc:
-            raise core.PdfManagerError(f"could not resolve host {host!r}: {exc}") from None
+        except OSError:
+            raise core.PdfManagerError(
+                f"no website was found at {host}: check the address and the internet connection") from None
         local = None
     browser = find_browser()
     if browser:

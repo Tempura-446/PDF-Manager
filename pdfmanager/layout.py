@@ -632,6 +632,57 @@ def _merge_pieces(lines, rules=None):
     return out
 
 
+def _rejoin_spread(lines):
+    """Justified lines of a few long words, whose spaces are as wide as the
+    gap between two columns: joined again where a line close by fills the
+    same width and all their spaces are alike."""
+    def near(a, b, least):
+        return abs(a - b) <= least
+
+    def filled(line):  # a line of running text
+        return len(line.chars) >= 12 and line.x1 - line.x0 >= 8 * line.size
+
+    rows = []
+    for line in lines:
+        row = next((r for r in reversed(rows[-3:]) if r[0].angle == line.angle
+                    and near(r[0].base, line.base, 0.1 * line.size)), None)
+        if row is None:
+            rows.append([line])
+        else:
+            row.append(line)
+    gone = set()
+    for n, row in enumerate(rows):
+        if len(row) < 2:
+            continue
+        row.sort(key=lambda ln: ln.x0)
+        size, base, angle = row[0].size, row[0].base, row[0].angle
+        around = [other for step in (-1, 1) for r in rows[n + step:n + 7 * step:step] if r is not row
+                  for other in r if other.angle == angle and filled(other) and 0.5 * size < abs(other.base - base) <= 2 * size]
+        for k, first in enumerate(row):
+            if id(first) in gone:
+                continue
+            beside = [o for o in around if near(o.size, first.size, 0.05 * first.size) and near(o.x0, first.x0, 0.2 * first.size)]
+            for o in beside:
+                pieces = [p for p in row[k:] if p.x1 <= o.x1 + 0.2 * first.size]
+                if len(pieces) < 2 or not near(pieces[-1].x1, o.x1, 0.2 * first.size) or any(
+                        not near(p.size, first.size, 0.05 * first.size) for p in pieces):
+                    continue
+                chars = [c for p in pieces for c in p.chars]
+                starts = {id(p.chars[0]) for p in pieces}
+                gaps = [b.x0 - a.x1 for a, b in zip(chars, chars[1:]) if b.space is True or id(b) in starts]
+                if min(gaps) < 0.5 * first.size or max(gaps) > (12 if len(gaps) > 1 else 7) * first.size or max(gaps) - min(gaps) > 0.3 * max(gaps):
+                    continue
+                # With two words there's only one gap: then the lines on both sides have to fit.
+                if len(gaps) == 1 and (len({b.base > base for b in beside}) < 2
+                                       or any(not c.text.isalpha() for c in chars[:1])):
+                    continue
+                for piece in pieces[1:]:
+                    first.merge(piece)
+                    gone.add(id(piece))
+                break
+    return [line for line in lines if id(line) not in gone] if gone else lines
+
+
 def _missed_spaces(line):
     """Spaces pdfium took for part of a word (in narrow type, or closed-up
     lines): gaps as wide as the line's other spaces, when its letters have none."""
@@ -677,7 +728,7 @@ def lines_of(chars, rules=()):
         else:
             cur = Line(char)
             lines.append(cur)
-    lines = _merge_pieces(lines, rules)
+    lines = _rejoin_spread(_merge_pieces(lines, rules))
     for line in lines:
         _missed_spaces(line)
         if any(right_to_left(c.text) for c in line.chars):
@@ -1486,7 +1537,9 @@ def _drawn(page, geometry, edges=False, smallest=24):
             if y1 - y0 >= 4:
                 if x1 - x0 <= 3:
                     rules.append(((x0 + x1) / 2, y0, y1))
-                elif raw.FPDFPath_CountSegments(obj) in (4, 5):  # a rectangle: its two sides
+                elif raw.FPDFPath_CountSegments(obj) in (4, 5) and not any(  # a rectangle: its two sides
+                        raw.FPDFPathSegment_GetType(raw.FPDFPath_GetPathSegment(obj, n)) != raw.FPDF_SEGMENT_LINETO
+                        for n in (1, 2, 3)):  # (two lines drawn as one path have a second start)
                     rules.extend([(x0, y0, y1), (x1, y0, y1)])
             if edges and (x1 - x0 >= 1 or y1 - y0 >= 1):
                 _sides(obj, placed(obj, parent), geometry, sides)

@@ -14,6 +14,7 @@ import importlib.machinery
 import io
 import json
 import shutil
+import socket
 import sys
 import threading
 import types
@@ -27,7 +28,7 @@ import pytest
 from PIL import Image
 from reportlab.pdfgen import canvas
 
-from pdfmanager import archive, gui, ocr, office, pdfafix, scan, scanner
+from pdfmanager import archive, fonts, gui, ocr, office, scan, scanner
 
 GS_LINK = "https://ghostscript.com/releases/gsdnld.html"
 LO_LINK = "https://www.libreoffice.org"
@@ -226,8 +227,28 @@ def test_a_saved_web_page_without_a_browser_says_what_to_install(app, bare):
                    "Microsoft Edge, Google Chrome or Chromium", "install", "LibreOffice")
 
 
-def test_a_typed_address_without_a_browser_says_what_to_install(app, bare):
+def lookup(monkeypatch, host, answer):
+    """The name of a website looked up without the internet (this computer's own names as ever)."""
+    real = socket.getaddrinfo
+
+    def getaddrinfo(name, *args, **kwargs):
+        if name != host:
+            return real(name, *args, **kwargs)
+        if isinstance(answer, Exception):
+            raise answer
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answer, 443))]
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+
+def test_an_address_that_isnt_found_says_what_to_check(app, bare, monkeypatch):
+    lookup(monkeypatch, "example.com", socket.gaierror(-2, "Name or service not known"))
+    assert_stopped(run_tool(app, "web", url="https://example.com/page"),
+                   "no website was found at example.com", "internet connection")
+
+
+def test_a_typed_address_without_a_browser_says_what_to_install(app, bare, monkeypatch):
     """(It used to stop with a KeyError: a typed address has no files.)"""
+    lookup(monkeypatch, "example.com", "93.184.215.14")
     result = run_tool(app, "web", url="https://example.com/page")
     assert_stopped(result, "Microsoft Edge, Google Chrome or Chromium", "install")
     assert "LibreOffice" not in result[1]
@@ -336,7 +357,7 @@ def test_pdfa_needs_no_ghostscript_for_what_zpdf_can_fix(app, bare):
 
 
 def test_pdfa_without_ghostscript_for_what_zpdf_cant_fix_says_what_to_install(app, bare, monkeypatch):
-    monkeypatch.setattr(pdfafix, "stand_in", lambda name: None)   # no font to embed in its place
+    monkeypatch.setattr(fonts, "_font_index", lambda: [])   # no font to embed in its place
     assert_stopped(run_tool(app, "pdfa", [text_pdf(bare / "a.pdf")], level="2"),
                    "can't be made PDF/A-2b", "Helvetica", "Ghostscript", "install it", GS_LINK)
 
