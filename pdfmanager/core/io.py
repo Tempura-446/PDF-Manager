@@ -105,7 +105,8 @@ def _writer_from_pages(reader, indices, whole=False):
     still the same document, so its attached files stay too);
     links to pages left out are dropped. (pypdf's add_page would copy a
     page's links as they are, and with them, unseen, every page they point
-    to: "Delete pages" would then leave the deleted page in the file.)"""
+    to: "Delete pages" would then leave the deleted page in the file. Its
+    append does so for a form's buttons: see drop_unseen_pages.)"""
     writer = PdfWriter()
     indices = list(indices)
     unique = list(dict.fromkeys(indices))  # each page once, in order of first use
@@ -115,6 +116,7 @@ def _writer_from_pages(reader, indices, whole=False):
     if reader.metadata:
         writer.add_metadata({k: v for k, v in reader.metadata.items() if isinstance(v, str)})
     carry_over(writer, [(reader, i) for i in indices], reader if whole else None)
+    drop_unseen_pages(writer)
     return writer
 
 

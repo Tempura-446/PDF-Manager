@@ -33,6 +33,7 @@ pattern cells are left as they are, and a font keeps the shapes of all its lette
 where).
 """
 
+import contextlib
 import functools
 import io
 import math
@@ -42,7 +43,7 @@ import zlib
 import pikepdf
 from pikepdf import Name
 
-from pdfmanager import core, progress, redactshapes
+from pdfmanager import core, progress, redactshapes, resourcelists
 
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 MAX_DEPTH = 12  # forms inside forms
@@ -80,6 +81,14 @@ def _bbox(points):
     xs = [p[0] for p in points]
     ys = [p[1] for p in points]
     return min(xs), min(ys), max(xs), max(ys)
+
+
+_CORNERS = ((0, 0), (1, 0), (1, 1), (0, 1))
+
+
+def _common(box, other):
+    """What two boxes have in common (upside down when that's nothing)."""
+    return max(box[0], other[0]), max(box[1], other[1]), min(box[2], other[2]), min(box[3], other[3])
 
 
 def _overlaps(box, area):
@@ -706,8 +715,18 @@ class _Pictures:
 
 # -- content streams -------------------------------------------------------------------------
 
+class _Use:
+    """A tiling pattern that is painted with."""
+    __slots__ = ("pattern", "at", "places")
+
+    def __init__(self, pattern):
+        self.pattern = pattern
+        self.at = []      # where in the content it is chosen
+        self.places = []  # [(box on the page, whether all of that box is painted)]
+
+
 class _State:
-    __slots__ = ("ctm", "font", "size", "tc", "tw", "tz", "tl", "ts", "lw", "dash")
+    __slots__ = ("ctm", "font", "size", "tc", "tw", "tz", "tl", "ts", "lw", "dash", "fill", "stroke", "clip")
 
     def __init__(self, ctm):
         self.ctm = ctm
@@ -717,6 +736,8 @@ class _State:
         self.tz = 100.0
         self.lw = 1.0
         self.dash = ()  # the lengths of a dashed line's dashes and gaps
+        self.fill = self.stroke = None  # the _Use of a tiling pattern that is the colour
+        self.clip = None  # (the box nothing shows outside of, whether all of it shows)
 
     def copy(self):
         new = _State(self.ctm)
@@ -750,6 +771,9 @@ _STROKES = {"S", "s", "B", "B*", "b", "b*"}
 _FILL_OF = {"B": "f", "B*": "f*", "b": "f", "b*": "f*"}
 _STROKE_OF = {"B": "S", "B*": "S", "b": "s", "b*": "s"}
 _TEXT_OPS = {"Tj", "TJ", "'", '"'}
+_FILL_COLOURS = {"g", "rg", "k", "cs", "sc", "scn"}
+_STROKE_COLOURS = {"G", "RG", "K", "CS", "SC", "SCN"}
+MAX_CELLS = 10_000  # places of a pattern's tile that are looked at one by one
 _ALT_KEYS = ("/ActualText", "/Alt", "/E")
 
 
@@ -764,6 +788,9 @@ class Scrubber:
         self.fonts = {}
         self.pictures = _Pictures(pdf)
         self.active = []  # forms being edited, against loops
+        self.masks = {}   # soft masks that were looked at: see _masked
+        self.shown = None  # the part of the page that is seen
+        self.gone = set()  # the numbers of the objects that were replaced or dropped
         self.changed = False
 
     # -- the page --
@@ -774,6 +801,7 @@ class Scrubber:
             instructions = pikepdf.parse_content_stream(page)
         except pikepdf.PdfError:
             raise Unsupported("its content is damaged") from None
+        self.shown = self._seen(page)
         out, resources, depth = self._run(instructions, resources, IDENTITY)
         body = pikepdf.unparse_content_stream(out)
         data = b"q\n" + body + b"\n" + b"Q\n" * (depth + 1) + self._boxes()
@@ -833,8 +861,8 @@ class Scrubber:
         path = []        # [(instruction, [points in page space], starts subpath)]
         clip = None      # a W or W* waiting for the paint operator
         marked = []      # [index in out or None, touched]
-        added = {}       # new XObject name -> object
-        replaced = set()  # XObject names whose drawing was replaced or dropped
+        added = {}       # (kind of resource, new name) -> object
+        patterns = {}    # name -> _Use
         for ins in instructions:
             if isinstance(ins, pikepdf.ContentStreamInlineImage):
                 self._inline(ins, state, resources, out, added, marked)
@@ -848,7 +876,11 @@ class Scrubber:
                 clip = ins
                 continue
             if op in _PAINT_OPS:
+                if path and (state.fill or state.stroke) and op != "n":
+                    self._painted(state, [p for item in path for p in item[1]], op)
                 self._paint_path(path, clip, ins, op, state, out, marked)
+                if clip is not None and path:
+                    self._clipped(state, path)
                 path, clip = [], None
                 continue
             if path:  # an operator inside a path: keep the path as it was
@@ -868,7 +900,24 @@ class Scrubber:
             elif op == "d" and ops and isinstance(ops[0], pikepdf.Array):
                 state.dash = tuple(_num(v) for v in ops[0])
             elif op == "gs" and ops:
-                self._extgstate(_resource(resources, "/ExtGState", ops[0]), state)
+                gstate = _resource(resources, "/ExtGState", ops[0])
+                self._extgstate(gstate, state)
+                masked = self._masked(gstate, state, resources)
+                if masked is not None:
+                    out.append(_op([self._add("/ExtGState", masked, resources, added)], "gs"))
+                    self._touch(marked)
+                    continue
+            elif op in _FILL_COLOURS or op in _STROKE_COLOURS:
+                use = None
+                if ops and isinstance(ops[-1], Name) and op in ("scn", "SCN"):
+                    pattern = _resource(resources, "/Pattern", ops[-1])
+                    if isinstance(pattern, pikepdf.Stream):
+                        use = patterns.setdefault(str(ops[-1]), _Use(pattern))
+                        use.at.append(len(out))
+                if op in _FILL_COLOURS:
+                    state.fill = use
+                else:
+                    state.stroke = use
             elif op == "BT":
                 tm = tlm = IDENTITY
             elif op == "Tf" and len(ops) == 2:
@@ -880,6 +929,8 @@ class Scrubber:
                 state.tc = _num(ops[0])
             elif op == "Tw" and ops:
                 state.tw = _num(ops[0])
+            elif op == "Tr" and ops and _num(ops[0]) >= 4:
+                state.clip = state.clip[0] if state.clip else (-1e9, -1e9, 1e9, 1e9), False  # (from here on only within the letters)
             elif op == "Tz" and ops:
                 state.tz = _num(ops[0], 100.0)
             elif op == "TL" and ops:
@@ -900,7 +951,12 @@ class Scrubber:
                     if op == '"' and len(ops) == 3:
                         state.tw, state.tc = _num(ops[0]), _num(ops[1])
                     tm = tlm = _mul((1, 0, 0, 1, 0, -state.tl), tlm)
+                before = tm
                 tm = self._text(ins, op, ops, state, tm, out, marked)
+                if state.fill or state.stroke:
+                    font, first, last = self._font(state.font), _mul(before, state.ctm), _mul(tm, state.ctm)
+                    self._painted(state, [_apply(m, 0, state.ts + high * state.size)
+                                          for m in (first, last) for high in (font.descent, font.ascent)], "text")
                 continue
             elif op in ("BDC", "BMC"):
                 out.append(ins)
@@ -913,7 +969,6 @@ class Scrubber:
                         out[index] = self._without_alt_text(out[index], resources)
             elif op == "Do" and ops:
                 if self._do(ops[0], state, resources, out, added, marked):
-                    replaced.add(str(ops[0]))
                     continue
             out.append(ins)
         if path:
@@ -921,13 +976,19 @@ class Scrubber:
         for index, touched in marked:
             if touched and index is not None:
                 out[index] = self._without_alt_text(out[index], resources)
-        # Pictures and forms no longer drawn must leave the resources too,
-        # or the originals would still sit in the file.
-        used = {str(i.operands[0]) for i in out if isinstance(i, pikepdf.ContentStreamInstruction)
-                and str(i.operator) == "Do" and i.operands}
-        unused = replaced - used
-        if added or unused:
-            resources = self._with_xobjects(resources, added, unused)
+        for use in patterns.values():
+            new = self._tiles(use, resources, ctm)
+            if new is None:
+                continue
+            self.changed = True
+            self.gone.add(use.pattern.objgen)
+            fresh = self._add("/Pattern", new, resources, added) if new != "drop" else None
+            for at in use.at:
+                out[at] = None if fresh is None else _op([*list(out[at].operands)[:-1], fresh], str(out[at].operator))
+        if patterns:
+            out = [ins for ins in out if ins is not None]
+        if added:  # (what isn't drawn any more leaves the list at the end: see resourcelists.py)
+            resources = self._with(added, resources)
         return out, resources, len(stack)
 
     def _touch(self, marked):
@@ -963,28 +1024,165 @@ class Scrubber:
             state.font, state.size = font[0], _num(font[1])
 
     @staticmethod
-    def _with_xobjects(resources, added, unused=()):
+    def _with(added, resources):
         new = pikepdf.Dictionary({k: v for k, v in resources.items()}) \
             if isinstance(resources, pikepdf.Dictionary) else pikepdf.Dictionary()
-        old = new.get("/XObject")
-        xobjects = pikepdf.Dictionary({k: v for k, v in old.items()}) \
-            if isinstance(old, pikepdf.Dictionary) else pikepdf.Dictionary()
-        for name in unused:
-            if name in xobjects:
-                del xobjects[name]
-        for name, obj in added.items():
-            xobjects[name] = obj
-        new.XObject = xobjects
+        for kind in {kind for kind, _ in added}:
+            old = new.get(kind)
+            listed = pikepdf.Dictionary({k: v for k, v in old.items()}) \
+                if isinstance(old, pikepdf.Dictionary) else pikepdf.Dictionary()
+            for (of, name), obj in added.items():
+                if of == kind:
+                    listed[name] = obj
+            new[kind] = listed
         return new
 
-    def _new_name(self, resources, added):
-        existing = resources.get("/XObject") if isinstance(resources, pikepdf.Dictionary) else None
+    @staticmethod
+    def _add(kind, obj, resources, added):
+        """Give ``obj`` a name of its own; returns that."""
+        existing = resources.get(kind) if isinstance(resources, pikepdf.Dictionary) else None
         i = len(added) + 1
-        while True:
-            name = f"/ZRed{i}"
-            if name not in added and not (isinstance(existing, pikepdf.Dictionary) and name in existing):
-                return name
+        while (kind, f"/ZRed{i}") in added or (isinstance(existing, pikepdf.Dictionary) and f"/ZRed{i}" in existing):
             i += 1
+        added[(kind, f"/ZRed{i}")] = obj
+        return Name(f"/ZRed{i}")
+
+    # -- patterns and soft masks --
+    @staticmethod
+    def _seen(page):
+        """The part of the page that is seen, or None when that doesn't matter."""
+        with contextlib.suppress(pikepdf.PdfError, AttributeError, KeyError, TypeError, ValueError):
+            x0, y0, x1, y1 = (_num(v) for v in page.cropbox)
+            return _bbox([(x0, y0), (x1, y1)])
+        return None
+
+    def _cannot(self, why):
+        """Something stays that has a part that ought to go."""
+        raise Unsupported(why)
+
+    def _all_goes(self, box):
+        """Whether nothing in ``box`` stays."""
+        return any(_inside(box, area) for area in self.areas)
+
+    @staticmethod
+    def _clipped(state, path):
+        """Nothing shows outside of ``path`` from now on."""
+        points = [p for item in path for p in item[1]]
+        if points:
+            box, whole = _bbox(points), redactshapes.rectangle(points) is not None
+            if state.clip is not None:
+                box, whole = _common(box, state.clip[0]), whole and state.clip[1]
+            state.clip = box, whole
+
+    def _painted(self, state, points, op="f"):
+        """Take down where a pattern shows that is the colour now."""
+        if not points:
+            return
+        box, whole = _bbox(points), redactshapes.rectangle(points) is not None
+        if self.shown is not None:
+            box = _common(box, self.shown)
+        if state.clip is not None:
+            box, whole = _common(box, state.clip[0]), whole and state.clip[1]
+        if box[0] > box[2] or box[1] > box[3]:
+            return
+        if state.fill is not None and op not in ("S", "s"):
+            state.fill.places.append((box, whole))
+        if state.stroke is not None and (op in _STROKES or op == "text"):
+            grow = state.lw / 2 * max(abs(v) for v in state.ctm[:4]) * 1.5
+            state.stroke.places.append(((box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow), False))
+
+    def _tiles(self, use, resources, base):
+        """What becomes of a tiling pattern: None (it stays as it is), "drop"
+        or the pattern to paint with instead. A tile that shows once is a
+        drawing like others. Of one that shows several times nothing is hidden
+        when it can be seen whole somewhere."""
+        away = all(self._untouched(box) for box, _ in use.places)
+        if use.places and all(self._all_goes(box) for box, _ in use.places):
+            return "drop"
+        pattern = use.pattern
+        matrix, bbox = pattern.get("/Matrix"), pattern.get("/BBox")
+        matrix = tuple(_num(v) for v in matrix) if isinstance(matrix, pikepdf.Array) and len(matrix) == 6 else IDENTITY
+        placed = _mul(matrix, base)
+        inverse = _invert(placed)
+        if inverse is None or not isinstance(bbox, pikepdf.Array) or len(bbox) != 4:
+            if away:
+                return None
+            raise Unsupported("a pattern is damaged")
+        x0, y0, x1, y1 = _bbox([(_num(bbox[0]), _num(bbox[1])), (_num(bbox[2]), _num(bbox[3]))])
+        wide, high = abs(_num(pattern.get("/XStep"))) or x1 - x0, abs(_num(pattern.get("/YStep"))) or y1 - y0
+        if wide <= 0 or high <= 0:
+            if away:
+                return None
+            raise Unsupported("a pattern is damaged")
+        cells, whole_somewhere = set(), False
+        for box, whole in use.places:
+            u0, v0, u1, v1 = _bbox([_apply(inverse, x, y) for x, y in
+                                    ((box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3]))])
+            across = range(math.floor((u0 - x1) / wide + 1e-4) + 1, math.ceil((u1 - x0) / wide - 1e-4))
+            along = range(math.floor((v0 - y1) / high + 1e-4) + 1, math.ceil((v1 - y0) / high - 1e-4))
+            for n, (i, j) in enumerate((i, j) for i in across for j in along):
+                if n >= MAX_CELLS or whole_somewhere:
+                    break
+                cells.add((i, j))
+                if whole:
+                    tile = _bbox([_apply(placed, x + i * wide, y + j * high) for x, y in
+                                  ((x0, y0), (x1, y0), (x1, y1), (x0, y1))])
+                    whole_somewhere = _inside(tile, box) and self._untouched(tile)
+        if whole_somewhere or not cells:
+            return None
+        if len(cells) == 1:
+            i, j = cells.pop()
+            ctm = _mul((1, 0, 0, 1, i * wide, j * high), placed)
+            return self._if_it_tells(pattern, resources, lambda: self._edited(pattern, ctm, _State(ctm), resources))
+        if not away and self._tells(pattern, resources):
+            self._cannot(self.PATTERN)
+        return None
+
+    PATTERN = "a pattern with a picture or words lies across a redacted area"
+
+    def _if_it_tells(self, drawing, resources, edit):
+        """What ``edit`` makes of a drawing; when it can't, that only matters if there's more in it than lines."""
+        try:
+            return edit()
+        except Unsupported as exc:
+            if self._tells(drawing, resources):
+                self._cannot(str(exc))
+            return None
+
+    def _tells(self, drawing, resources, depth=0):
+        """Whether there is a picture in a form or pattern, or words, and not only lines and areas."""
+        own = drawing.get("/Resources")
+        resources = own if isinstance(own, pikepdf.Dictionary) else resources
+        for ins in pikepdf.parse_content_stream(drawing):
+            if isinstance(ins, pikepdf.ContentStreamInlineImage) or str(ins.operator) in _TEXT_OPS:
+                return True
+            if str(ins.operator) == "Do" and ins.operands:
+                form = _resource(resources, "/XObject", ins.operands[0])
+                if isinstance(form, pikepdf.Stream) and (
+                        form.get("/Subtype") != Name.Form or depth >= MAX_DEPTH or self._tells(form, resources, depth + 1)):
+                    return True
+        return False
+
+    def _masked(self, gstate, state, resources):
+        """A copy of a graphics state whose soft mask has nothing left of what goes, or None."""
+        mask = gstate.get("/SMask") if isinstance(gstate, pikepdf.Dictionary) else None
+        group = mask.get("/G") if isinstance(mask, pikepdf.Dictionary) else None
+        if not isinstance(group, pikepdf.Stream):
+            return None
+        key = (gstate.objgen if gstate.is_indirect else gstate.unparse(), tuple(round(v, 3) for v in state.ctm))
+        if key not in self.masks:
+            new = self._if_it_tells(group, resources, lambda: self._form(group, _State(state.ctm), resources))
+            if new is not None:
+                self.gone.add(group.objgen)
+                if new == "drop":  # (a mask of nothing, which isn't the same as no mask)
+                    new = self._with_content(group, b"", pikepdf.Dictionary())
+                kept = pikepdf.Dictionary({k: v for k, v in mask.items()})
+                kept.G = new
+                new = pikepdf.Dictionary({k: v for k, v in gstate.items()})
+                new.SMask = kept
+                new = self.pdf.make_indirect(new)
+            self.masks[key] = new
+        return self.masks[key]
 
     # -- drawings --
     @staticmethod
@@ -1214,6 +1412,8 @@ class Scrubber:
             return False
         subtype = xobject.get("/Subtype")
         if subtype == Name.Image:
+            if state.fill and xobject.get("/ImageMask") is True:
+                self._painted(state, [_apply(state.ctm, x, y) for x, y in _CORNERS])
             new = self._picture(xobject, state.ctm, resources)
         elif subtype == Name.Form:
             new = self._form(xobject, state, resources)
@@ -1221,11 +1421,10 @@ class Scrubber:
             return False
         if new is None:
             return False
+        self.gone.add(xobject.objgen)
         self._touch(marked)
         if new != "drop":
-            fresh = self._new_name(resources, added)
-            added[fresh] = new
-            out.append(_op([Name(fresh)], "Do"))
+            out.append(_op([self._add("/XObject", new, resources, added)], "Do"))
         return True
 
     def _inline(self, ins, state, resources, out, added, marked):
@@ -1243,15 +1442,15 @@ class Scrubber:
                     stream[Name(key)] = value
         except (pikepdf.PdfError, AttributeError, ValueError, TypeError):
             raise Unsupported("a picture is damaged") from None
+        if state.fill and stream.get("/ImageMask", stream.get("/IM")) is True:
+            self._painted(state, [_apply(state.ctm, x, y) for x, y in _CORNERS])
         new = self._picture(stream, state.ctm, resources)
         if new is None:
             out.append(ins)
             return
         self._touch(marked)
         if new != "drop":
-            fresh = self._new_name(resources, added)
-            added[fresh] = new
-            out.append(_op([Name(fresh)], "Do"))
+            out.append(_op([self._add("/XObject", new, resources, added)], "Do"))
 
     def _form(self, form, state, resources):
         """A copy of a form XObject without what's under the boxes, or None."""
@@ -1264,7 +1463,14 @@ class Scrubber:
             x0, y0, x1, y1 = (_num(v) for v in bbox)
             box = _bbox([_apply(ctm, x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))])
             if self._untouched(box):
+                self._painted(state, [(box[0], box[1]), (box[2], box[3])], "text")  # (perhaps)
                 return None
+            state = state.copy()
+            state.clip = (box, False) if state.clip is None else (_common(box, state.clip[0]), False)
+        return self._edited(form, ctm, state, resources)
+
+    def _edited(self, form, ctm, state, resources):
+        """A copy of a form or a pattern without what goes, or None when that is all of it."""
         if len(self.active) >= MAX_DEPTH or form.objgen in self.active:
             raise Unsupported("its drawings refer to themselves")
         own = form.get("/Resources")
@@ -1274,24 +1480,40 @@ class Scrubber:
         except pikepdf.PdfError:
             raise Unsupported("its content is damaged") from None
         before = self.changed
-        self.changed = False
+        self.changed = changed = False
         self.active.append(form.objgen)
         try:
             out, new_resources, _ = self._run(instructions, form_resources, ctm, state)
+            changed = self.changed
         finally:
             self.active.pop()
-        changed, self.changed = self.changed, before or self.changed
+            self.changed = before or changed
         if not changed:
             return None
+        return self._with_content(form, pikepdf.unparse_content_stream(out), new_resources)
+
+    def _with_content(self, form, content, resources):
+        """A copy of a form or a pattern with other content."""
         new = pikepdf.Stream(self.pdf, b"")
-        new.write(zlib.compress(pikepdf.unparse_content_stream(out), 6), filter=Name.FlateDecode)
+        new.write(zlib.compress(content, 6), filter=Name.FlateDecode)
         for key, value in form.items():
             if key not in ("/Length", "/Filter", "/DecodeParms", "/Metadata", "/PieceInfo",
                            "/LastModified", "/Resources"):
                 new[Name(key)] = value
-        if isinstance(new_resources, pikepdf.Dictionary):
-            new.Resources = new_resources
+        if isinstance(resources, pikepdf.Dictionary):
+            new.Resources = resources
         return self.pdf.make_indirect(new)
+
+
+def only_drawn(path, password, areas):
+    """The file (a buffer) without what the pages of ``areas`` have on their
+    lists and don't draw: see resourcelists.py. None when there's nothing like that."""
+    with core.open_pikepdf(path, password) as pdf:
+        if not resourcelists.only_drawn(pdf, resourcelists.on_lists_of(pdf, areas)):
+            return None
+        buf = io.BytesIO()
+        pdf.save(buf)
+    return buf
 
 
 # -- the document --------------------------------------------------------------------------------
@@ -1301,8 +1523,9 @@ def remove(path, password, areas, regexes=()):
     in PDF points) and draw the black boxes. Returns (PDF bytes, {page:
     reason} for pages this couldn't do, {page: text that was removed})."""
     pdf = core.open_pikepdf(path, password)
-    failed, loose = {}, set()
+    failed, loose, gone = {}, set(), set()
     with pdf:
+        theirs = resourcelists.on_lists_of(pdf, areas)
         for n, (number, boxes) in enumerate(sorted(areas.items())):
             progress.report(n, len(areas), "removing what's under the boxes")
             scrubber = Scrubber(pdf, boxes)
@@ -1315,6 +1538,8 @@ def remove(path, password, areas, regexes=()):
                 failed[number] = "its content couldn't be read"
             if scrubber.alt_text_dropped:
                 loose.add(number)
+            gone |= scrubber.gone
+        resourcelists.only_drawn(pdf, theirs, gone)
         buf = io.BytesIO()
         pdf.save(buf)
     data = buf.getvalue()

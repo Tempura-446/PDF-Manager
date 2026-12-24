@@ -226,10 +226,7 @@ def split_sheets(path, out_dir, region=None, password=None) -> list[dict]:
         fname = f"{base}.pdf" if count == 1 else f"{base} ({count}).pdf"
         out_path = dest / fname
 
-        from pypdf import PdfWriter
-        writer = PdfWriter()
-        writer.add_page(reader.pages[s["page"] - 1])
-        core._write(writer, out_path)
+        core._write(core._writer_from_pages(reader, [s["page"] - 1]), out_path)
         outputs.append({**s, "output": out_path})
     return outputs
 

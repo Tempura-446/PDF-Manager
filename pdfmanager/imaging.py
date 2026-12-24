@@ -843,6 +843,8 @@ def _icc_transform(profile_path, target):
 
 def _convert_image(image, target, transform):
     image = _flatten(image)
+    if image.mode == "CMYK" and target == "cmyk":
+        return image  # its inks are as they were meant: pure black text stays so
     if transform is not None:
         if image.mode != "RGB":
             image = to_rgb(image)

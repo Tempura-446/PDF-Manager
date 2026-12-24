@@ -99,13 +99,15 @@ def _op_resize(ctx: FileOpContext):
 def _op_crop(ctx: FileOpContext):
     mm = [_num(ctx.opts.get(k), float, 0) * core.POINTS_PER_MM for k in ("left", "bottom", "right", "top")]
     pages = _pages(ctx.opts)
-    core.crop(ctx.src, ctx.out, mm, pages, ctx.password)
-    if _bool(ctx.opts.get("remove")):
-        from pdfmanager import crop
+    if not _bool(ctx.opts.get("remove")):
+        core.crop(ctx.src, ctx.out, mm, pages, ctx.password)
+    else:
+        from pdfmanager import crop, pageranges
 
-        total = len(core.open_pdf(ctx.out).pages)
-        left = crop.remove_outside(ctx.out, ctx.out, sorted({n + 1 for n in core.parse_page_ranges(pages, total)})
-                                   if pages else None)
+        total = len(core.open_pdf(ctx.src, ctx.password).pages)
+        _, left = crop.crop_and_remove(
+            lambda cropped: core.crop(ctx.src, cropped, mm, pages, ctx.password), ctx.out,
+            sorted({n + 1 for n in pageranges.parse_page_ranges(pages, total)}) if pages else None)
         ctx.notes.append(f"{ctx.src.name}: " + (crop.left_words(left) or "what was cut off is no longer in the file"))
 
 

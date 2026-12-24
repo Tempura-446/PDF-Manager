@@ -4,6 +4,31 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.7.2
+
+A second review, this time of 3.7.1, found 11 bugs; fixing them brought up four more. All are fixed here.
+
+**Four things to look at if you used an earlier version and gave the files to others.** In each case no reader shows what stayed, but it could be dug out of the file. Do it again from the original:
+
+- **Redact and Crop with removal could leave the whole photo in the file (`resourcelists.py`)** when several pages of a document share one list of pictures, as some programs write it. The check at the end said "clean". None of the 174 files of our test set is written that way.
+- **Photos and words inside a fill pattern or a transparency mask (`redactcontent.py`, `trimcontent.py`)** stayed whole too. They are blackened or cut now. A repeating pattern that can't be cut turns the page into a picture (Redact), or ZPDF tells you that it is still there (Crop).
+- **Deleting, extracting, splitting or merging pages (`core/io.py`)** left a removed page in the file if a button of a form on another page leads to it. Splitting a set of drawings into sheets did the same with sheets that link to each other (`sheetsets.py`).
+- **"Make safe" and the safety check didn't see a program attached to a picture, a comment or a part of the text (`risks.py`)**, only those attached to the document or a page. Redact's check looks into such files as well now.
+
+Crop:
+
+- **By margins (`core/geometry.py`)**: a password-protected file couldn't be cropped, and on a page that is turned the margins came off the wrong sides.
+- **With removal**: choosing pages in the app always failed. When something goes wrong no file stays behind that looks cropped but still has everything in it (`crop.py`), and form fields that aren't seen on the page, which a form may reckon with, are kept.
+
+And:
+
+- **Redact** could make a picture disappear in a second place on the same page (`redactcontent.py`).
+- **Print fixes**: a cropped page that was made the usual size showed again what had been cropped away (`preflight.py`).
+- **Convert to CMYK with a colour profile** left pure black in pictures no longer pure (`imaging.py`).
+- **Translate side by side**: layers that are switched off showed in the translated half (`pipeline.py`).
+- **Make fillable** skipped lines to sign on whose caption begins with a star or a number, "*Signature of applicant" (`formdetect.py`).
+- **Justified lines of two long words** near the top of a page fell apart in Word, web pages and e-books (`layout.py`).
+
 ## 3.7.1
 
 A review of 3.7.0 found 17 bugs, all fixed here.

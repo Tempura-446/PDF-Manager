@@ -16,6 +16,8 @@ from pypdf.generic import ArrayObject, DictionaryObject, RectangleObject
 from pdfmanager import core, trimcontent
 from pdfmanager.core.geometry import _visible_box
 
+HIDDEN = 2 | 32  # the marks (/F) of a comment or form field that isn't seen on a page
+
 
 class Cropped(list):
     """The numbers of the cropped pages; ``left``: {number: why something
@@ -116,11 +118,18 @@ def crop_pages(
     if not trim_permanently:
         core._write(writer, output_path)
         return Cropped(targets)
-    # (Should removing fail, no file is left that looks finished and isn't.)
+    return Cropped(targets, crop_and_remove(lambda cropped: core._write(writer, cropped), output_path, targets)[1])
+
+
+def crop_and_remove(crop, output, pages=None):
+    """Write to ``output`` what ``crop`` writes to the path it is given,
+    without what the pages (numbers; None: all) have outside of what they
+    show. Returns (what ``crop`` returned, see remove_outside). Should
+    removing fail, no file is left that looks finished and isn't."""
     with tempfile.TemporaryDirectory(prefix="pdfm-crop-") as folder:
         cropped = Path(folder) / "cropped.pdf"
-        core._write(writer, cropped)
-        return Cropped(targets, remove_outside(cropped, output_path, targets))
+        result = crop(cropped)
+        return result, remove_outside(cropped, output, pages)
 
 
 def remove_outside(path, output, pages=None, password=None):
@@ -141,13 +150,22 @@ def remove_outside(path, output, pages=None, password=None):
         for name in ("/TrimBox", "/BleedBox", "/ArtBox"):
             if name in page:
                 del page[name]
-        widgets |= _drop_annotations(page, lambda box: box[2] <= x0 or box[0] >= x1 or box[3] <= y0 or box[1] >= y1)
+        widgets |= _drop_annotations(page, lambda box, annot: not _shows_nothing(box, annot) and (
+            box[2] <= x0 or box[0] >= x1 or box[3] <= y0 or box[1] >= y1))
         if number not in left and any(_over_the_edge(ref.get_object(), frame) for ref in page.get("/Annots") or ()):
             left[number] = "a comment or a form field crosses the edge"
     _prune_fields(writer, widgets)
     _forget_descriptions(writer, emptied)
     core._write(writer, output)
     return {number + 1: why for number, why in sorted(left.items())}
+
+
+def _shows_nothing(box, annot):
+    """Whether this is a form field that isn't seen on the page (a signature
+    without a picture, a value the form reckons with): where it lies says
+    nothing, and the form needs it."""
+    return annot.get("/Subtype") == "/Widget" and (
+        box[2] <= box[0] or box[3] <= box[1] or bool(int(annot.get("/F", 0)) & HIDDEN))
 
 
 def _over_the_edge(annot, frame):
@@ -158,6 +176,8 @@ def _over_the_edge(annot, frame):
     try:
         x0, y0, x1, y1 = (float(v) for v in annot["/Rect"])
     except (KeyError, TypeError, ValueError):
+        return False
+    if x0 == x1 or y0 == y1:
         return False
     return min(x0, x1) < frame[0] - 1 or min(y0, y1) < frame[1] - 1 or max(x0, x1) > frame[2] + 1 or max(y0, y1) > frame[3] + 1
 

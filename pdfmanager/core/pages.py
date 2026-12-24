@@ -15,7 +15,7 @@ from pdfmanager.pageranges import parse_page_ranges
 from pdfmanager.core.security import _Bytes
 from pdfmanager.core.carry import carry_over
 from pdfmanager.core.io import (
-    _reorder_pages, _write, _writer_from_pages, clone_document, open_pdf,
+    _reorder_pages, _write, _writer_from_pages, clone_document, drop_unseen_pages, open_pdf,
 )
 
 # --------------------------------------------------------------------------
@@ -40,6 +40,7 @@ def merge(inputs, output, bookmarks=True, password=None):
                       import_outline=bookmarks)
         order += [(reader, index) for index in indices]
     carry_over(writer, order)
+    drop_unseen_pages(writer)  # (those left out that a form's button goes to)
     return _write(writer, output)
 
 

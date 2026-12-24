@@ -550,7 +550,7 @@ def translate_pdf(
                         spread.merge_transformed_page(right_page, Transformation().translate(w, 0))
                 spread_of = {idx: n for n, idx in enumerate(selected_indices)}
                 _resolve_links(writer, spread_of)
-                carry.keep_layers(writer, left)
+                carry.keep_layers(writer, left, right)
                 translated_bookmarks = carry.copy_bookmarks(writer, reader, spread_of, in_other_language)
                 carry.copy_title(writer, reader)
                 core._write(writer, dst)

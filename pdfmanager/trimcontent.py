@@ -13,7 +13,7 @@ import math
 
 import pikepdf
 
-from pdfmanager import core, engines, looks, progress, redactshapes
+from pdfmanager import core, engines, looks, progress, redactshapes, resourcelists
 from pdfmanager.redactcontent import (_FILL_OF, _STROKE_OF, _STROKES, _TEXT_OPS, Scrubber, Unsupported, _bbox, _chars,
                                       _hits, _n, _num, _op, _overlaps, _resource)
 from pdfmanager.redactshapes import SLACK
@@ -36,6 +36,18 @@ class Trimmer(Scrubber):
 
     def _boxes(self):
         return b""
+
+    PATTERN = "a pattern with a picture or words crosses the edge"
+
+    def _cannot(self, why):
+        self.left = why
+
+    @staticmethod
+    def _seen(page):
+        return None  # the frame says that
+
+    def _all_goes(self, box):
+        return not _overlaps(box, self.frame)
 
     def _goes(self, quad):
         box = _bbox(quad)
@@ -323,6 +335,7 @@ def trim(path, password, frames):
     def attempt(skip=()):
         left.clear(), emptied.clear(), slivers.clear()
         with core.open_pikepdf(path, password) as pdf:
+            theirs, gone = resourcelists.on_lists_of(pdf, frames), set()
             for at, (number, frame) in enumerate(sorted(frames.items())):
                 progress.report(at, len(frames), "removing what's cut off")
                 if number in skip:
@@ -343,9 +356,11 @@ def trim(path, password, frames):
                         elif key in page.obj:
                             del page.obj[key]
                     continue
+                gone |= trimmer.gone
                 slivers[number] = trimmer.slivers
                 if trimmer.left:
                     left[number] = trimmer.left
+            resourcelists.only_drawn(pdf, theirs, gone)
             buffer = io.BytesIO()
             pdf.save(buffer)
         return buffer.getvalue()
