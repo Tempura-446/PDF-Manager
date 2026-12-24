@@ -589,7 +589,6 @@ def translate_manga_batch(
     dst_lang="en",
     export_format="cbz",
     manga_ai=True,
-    engine="auto",
     dpi=180,
     quality=85,
     image_format="webp",
@@ -695,7 +694,6 @@ def translate_manga_batch(
                     src_lang=src_lang,
                     dst_lang=dst_lang,
                     mode="manga",
-                    engine=engine,
                     manga_ai=bool(manga_ai),
                     password=password if ext == ".pdf" else None,
                 )

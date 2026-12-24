@@ -13,6 +13,7 @@ logging.getLogger("pypdf.generic._link").addFilter(
     lambda record: "Annotation sizes differ" not in record.getMessage())
 
 from pdfmanager import progress
+from pdfmanager.core.carry import carry_over
 from pdfmanager.engines import _mended, atomic_write_file, keep_size, open_pdf, open_pikepdf  # noqa: F401
 from pdfmanager.errors import PdfCorruptError, PdfManagerError, PdfPasswordError  # noqa: F401
 from pdfmanager.pageranges import parse_page_ranges
@@ -96,10 +97,12 @@ def _used_objects(writer):
     return used
 
 
-def _writer_from_pages(reader, indices):
+def _writer_from_pages(reader, indices, whole=False):
     """A writer with the reader's pages ``indices``, in that order.
 
-    Bookmarks, form fields and links between the kept pages come along;
+    What belongs to the kept pages comes along: bookmarks, form fields and
+    links between them, and what carry.py takes over (``whole``: this is
+    still the same document, so its attached files stay too);
     links to pages left out are dropped. (pypdf's add_page would copy a
     page's links as they are, and with them, unseen, every page they point
     to: "Delete pages" would then leave the deleted page in the file.)"""
@@ -111,6 +114,7 @@ def _writer_from_pages(reader, indices):
         _reorder_pages(writer, [unique.index(i) for i in indices])  # the copies
     if reader.metadata:
         writer.add_metadata({k: v for k, v in reader.metadata.items() if isinstance(v, str)})
+    carry_over(writer, [(reader, i) for i in indices], reader if whole else None)
     return writer
 
 

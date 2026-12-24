@@ -668,7 +668,7 @@ def _signing_time(data, field_name, password):
 
         for fq_name, value, _ in enumerate_sig_fields(reader, filled_status=True,
                                                        with_name=field_name):
-            from pyhanko.pdf_utils.misc import parse_pdf_date
+            from pyhanko.pdf_utils.generic import parse_pdf_date
 
             return parse_pdf_date(str(value.get_object()["/M"]))
     except Exception as _exc:

@@ -392,14 +392,12 @@ def correct_words(path, output, edits, password=None):
     ``{"page": 1, "id": 12, "accept": True}`` (keeps the text, clears unsure).
     """
     from pathlib import Path
-    from pypdf import PdfWriter
     from pypdf.generic import ByteStringObject, ContentStream, FloatObject
 
     from pdfmanager import core
 
     reader = core.open_pdf(path, password)
-    writer = PdfWriter()
-    writer.clone_document_from_reader(reader)
+    writer = core.clone_document(reader)
 
     by_page = {}
     for edit in edits or ():
@@ -459,8 +457,7 @@ def correct_words(path, output, edits, password=None):
 
     out = Path(output)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with open(out, "wb") as f:
-        writer.write(f)
+    core._write(writer, out)
     return out
 
 
@@ -565,7 +562,6 @@ def replace_ocr_text(path, output, find_text, replace_text, password=None, case_
     """
     import re
     from pathlib import Path
-    from pypdf import PdfWriter
     from pypdf.generic import ByteStringObject, ContentStream, FloatObject
 
     from pdfmanager import core
@@ -579,8 +575,7 @@ def replace_ocr_text(path, output, find_text, replace_text, password=None, case_
     pattern = re.compile(re.escape(needle), flags)
 
     reader = core.open_pdf(path, password)
-    writer = PdfWriter()
-    writer.clone_document_from_reader(reader)
+    writer = core.clone_document(reader)
     font_name = NameObject(GLYPHLESS_FONT_RESOURCE)
 
     replaced = 0
@@ -639,7 +634,6 @@ def replace_ocr_text(path, output, find_text, replace_text, password=None, case_
 
     out = Path(output)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with open(out, "wb") as f:
-        writer.write(f)
+    core._write(writer, out)
     return {"replaced": replaced, "pages": touched_pages}
 

@@ -13,6 +13,7 @@ from pdfmanager import progress
 from pdfmanager.errors import PdfManagerError
 from pdfmanager.pageranges import parse_page_ranges
 from pdfmanager.core.security import _Bytes
+from pdfmanager.core.carry import carry_over
 from pdfmanager.core.io import (
     _reorder_pages, _write, _writer_from_pages, clone_document, open_pdf,
 )
@@ -26,7 +27,7 @@ def merge(inputs, output, bookmarks=True, password=None):
     ``(path, page_range)`` tuple to include only some pages."""
     if not inputs:
         raise PdfManagerError("nothing to merge")
-    writer = PdfWriter()
+    writer, order = PdfWriter(), []
     for item in inputs:
         path, spec = item if isinstance(item, tuple) else (item, None)
         reader = open_pdf(path, password)
@@ -37,6 +38,8 @@ def merge(inputs, output, bookmarks=True, password=None):
         # form fields and links between its kept pages come along too.
         writer.append(reader, outline_item=Path(path).stem if bookmarks else None, pages=indices,
                       import_outline=bookmarks)
+        order += [(reader, index) for index in indices]
+    carry_over(writer, order)
     return _write(writer, output)
 
 
@@ -238,7 +241,8 @@ def select_pages(path, output, pages, password=None):
     Used for extracting, reordering and duplicating pages."""
     reader = open_pdf(path, password)
     indices = parse_page_ranges(pages, len(reader.pages))
-    return _write(_writer_from_pages(reader, indices), output)
+    every = set(indices) == set(range(len(reader.pages)))  # (put in another order)
+    return _write(_writer_from_pages(reader, indices, whole=every), output)
 
 
 def delete_pages(path, output, pages, password=None):
@@ -248,12 +252,12 @@ def delete_pages(path, output, pages, password=None):
     keep = [i for i in range(total) if i not in remove]
     if not keep:
         raise PdfManagerError("cannot delete every page")
-    return _write(_writer_from_pages(reader, keep), output)
+    return _write(_writer_from_pages(reader, keep, whole=True), output)
 
 
 def reverse(path, output, password=None):
     reader = open_pdf(path, password)
-    return _write(_writer_from_pages(reader, reversed(range(len(reader.pages)))), output)
+    return _write(_writer_from_pages(reader, reversed(range(len(reader.pages))), whole=True), output)
 
 
 def interleave(front, back, output, reverse_back=True, password=None):
@@ -274,4 +278,5 @@ def interleave(front, back, output, reverse_back=True, password=None):
         if i < len(backs):
             order.append(fronts + backs[i])
     _reorder_pages(writer, order)
+    carry_over(writer, [(fr, i) if i < fronts else (br, i - fronts) for i in order])
     return _write(writer, output)

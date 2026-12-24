@@ -75,9 +75,9 @@ def run_crop(a, src, out, pw):
     else:
         core.crop(src, out, _crop_margins(a.margins), a.pages, pw)
     if a.remove:
-        from pdfmanager import crop
+        from pdfmanager import crop, pageranges
 
-        pages = core.parse_page_ranges(a.pages, len(core.open_pdf(out).pages)) if a.pages else None
+        pages = pageranges.parse_page_ranges(a.pages, len(core.open_pdf(out).pages)) if a.pages else None
         left = crop.remove_outside(out, out, pages and sorted({n + 1 for n in pages}))
         said.append(crop.left_words(left) or "what was cut off is no longer in the file")
     return f"{out}  ({'; '.join(said)})" if said else out

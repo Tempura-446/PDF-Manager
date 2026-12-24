@@ -1009,7 +1009,7 @@ def apply_manga_page_bubbles(
 ):
     """Permanently burn edited Manga Lens bubble overlays onto a single PDF page."""
     from pathlib import Path
-    from pypdf import PdfReader, PdfWriter
+    from pypdf import PdfReader
     from pdfmanager import core
 
     src = Path(pdf_path)
@@ -1075,19 +1075,15 @@ def apply_manga_page_bubbles(
         })
         texts.append(txt)
 
-    writer = PdfWriter()
-    for i, page in enumerate(reader.pages):
-        out_page = writer.add_page(page)
-        if i == p_idx and norm_bubbles:
-            overlay = make_manga_overlay(
-                width, height, img_w, img_h, norm_bubbles, texts, dst_lang,
-                comic_caps=comic_caps, pil_img=pil_img, use_ai=use_ai,
-            )
-            out_page.merge_page(overlay)
+    writer = core.clone_document(reader)
+    if norm_bubbles:
+        writer.pages[p_idx].merge_page(make_manga_overlay(
+            width, height, img_w, img_h, norm_bubbles, texts, dst_lang,
+            comic_caps=comic_caps, pil_img=pil_img, use_ai=use_ai,
+        ))
 
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with open(dst, "wb") as fh:
-        writer.write(fh)
+    core._write(writer, dst)
     return {"page": p_idx + 1, "bubbles_applied": len(norm_bubbles), "output": str(dst)}
 
 

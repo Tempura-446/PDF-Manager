@@ -27,10 +27,12 @@ from pathlib import Path
 from pypdf import PageObject, PdfWriter, Transformation
 from pypdf.generic import (
     ArrayObject, BooleanObject, ContentStream, DecodedStreamObject,
-    DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject,
+    DictionaryObject, FloatObject, NameObject, NumberObject, RectangleObject, TextStringObject,
 )
 
 from pdfmanager import core
+from pdfmanager.core.geometry import _transform_annotations
+from pdfmanager.core.io import _own_contents
 
 PT_PER_MM = 72.0 / 25.4
 PROFILES = ("standard", "pdfx-1a", "pdfx-4")
@@ -1252,7 +1254,8 @@ def fix(
     src = Path(input_path)
     dst = Path(output_path)
     reader = core.open_pdf(src, password=password)
-    writer = PdfWriter()
+    writer = core.clone_document(reader)
+    shared = core._shared_objects(writer)
 
     bleed_mm = float(add_bleed_mm or 0.0)
     if add_crop_marks and bleed_mm <= 0.0:
@@ -1269,19 +1272,26 @@ def fix(
         or float(fix_hairlines or 0.0) > 0.0 or convert_rgb_to_cmyk
     )
 
-    for page in reader.pages:
-        w = float(page.mediabox.width)
-        h = float(page.mediabox.height)
+    for out_page in writer.pages:
+        _own_contents(out_page, shared)
+        old = out_page.mediabox
+        w, h = float(old.width), float(old.height)
         if target_size and (abs(w - target_size[0]) > 1.0 or abs(h - target_size[1]) > 1.0):
+            # In the middle of a page of the usual size, showing what it showed before.
             tw, th = target_size
-            blank = PageObject.create_blank_page(width=tw, height=th)
-            dx = (tw - w) / 2.0
-            dy = (th - h) / 2.0
-            blank.merge_transformed_page(page, Transformation().translate(dx, dy))
-            page = blank
-            w, h = tw, th
+            corner = f"{float(old.left)} {float(old.bottom)} {w} {h} re W n\n".encode("ascii")
+            move = Transformation().translate((tw - w) / 2.0 - float(old.left), (th - h) / 2.0 - float(old.bottom))
+            content = out_page.get_contents()
+            clipped = DecodedStreamObject()
+            clipped.set_data(corner + (content.get_data() if content is not None else b""))
+            out_page[NameObject("/Contents")] = writer._add_object(clipped)
+            out_page.add_transformation(move)
+            _transform_annotations(out_page, move)
+            out_page.mediabox = RectangleObject([0, 0, tw, th])
+            for name in ("/CropBox", "/TrimBox", "/BleedBox", "/ArtBox"):
+                if name in out_page:
+                    del out_page[name]
 
-        out_page = writer.add_page(page)
         if any_stream_fix:
             res = out_page.get("/Resources")
             if hasattr(res, "get_object"):
@@ -1325,8 +1335,7 @@ def fix(
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             mid = Path(tmp) / "mid.pdf"
-            with open(mid, "wb") as fh:
-                writer.write(fh)
+            core._write(writer, mid)
             cmd = [gs, "-dBATCH", "-dNOPAUSE", "-dSAFER", "-sDEVICE=pdfwrite", f"-sOutputFile={dst}"]
             if flatten_transparency:
                 cmd.append("-dCompatibilityLevel=1.3")
@@ -1339,8 +1348,7 @@ def fix(
             if proc.returncode != 0:
                 raise core.PdfManagerError(f"Ghostscript failed: {(proc.stderr or proc.stdout).strip()[:200]}")
     else:
-        with open(dst, "wb") as fh:
-            writer.write(fh)
+        core._write(writer, dst)
 
     return dst
 

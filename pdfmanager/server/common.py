@@ -568,6 +568,14 @@ def _safe_name(name):
     return re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).strip(" .") or "file"
 
 
+def _keep_protected(src, out, password):
+    """What is made from a password-protected file gets the same password."""
+    from pdfmanager import core
+
+    if password and core.open_pdf(src, password).is_encrypted:
+        core.encrypt(out, out, password)
+
+
 def _download_headers(name):
     """Content-Disposition and X-Pdfm-Filename for a file called ``name``.
     HTTP headers only carry latin-1, and names like "John’s report.pdf"

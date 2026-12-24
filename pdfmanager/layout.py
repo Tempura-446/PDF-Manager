@@ -1704,8 +1704,10 @@ def encode(image, quality=85):
     """(bytes, "png" or "jpeg"): whichever is smaller."""
     jpeg = saved(image.convert("RGB"), "JPEG", quality=quality, optimize=True)
     quick = len(saved(image, "PNG", compress_level=1))
-    if quick > 4 * len(jpeg) and quick > 0.25 * image.width * image.height * len(image.getbands()):
-        return jpeg, "jpeg"  # a photo: no need to pack it as well as can be
+    # Packing it as well as can be is slow and makes a PNG half as large at best; but how
+    # well the quick way packs flat colours differs between systems.
+    if quick > 3 * len(jpeg) and quick > 0.05 * image.width * image.height * len(image.getbands()):
+        return jpeg, "jpeg"
     png = saved(image, "PNG", optimize=True)
     return (jpeg, "jpeg") if len(jpeg) < len(png) else (png, "png")
 

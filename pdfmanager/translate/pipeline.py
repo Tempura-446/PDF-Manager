@@ -6,18 +6,63 @@ import sys
 from pathlib import Path
 
 from pypdf import PdfWriter, Transformation
-from pypdf.generic import NameObject
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
 
 from pdfmanager import core, i18n, progress
+from pdfmanager.core import carry
+from pdfmanager.core.geometry import _resolve_links, _source_of_pages
+from pdfmanager.fieldlooks import _appearance
 from pdfmanager.translate.engines import _extract_paragraphs, _load_offline_translator
 from pdfmanager.translate.layout import (
-    _clone_and_remap_outlines, _detect_running_margin_texts, _extract_layout_blocks,
+    _detect_running_margin_texts, _extract_layout_blocks,
     _is_code_or_math_block, _is_running_margin_block, _make_bilingual_pages,
     _make_layout_overlay, _make_text_page, _page_crop_origin, _render_page_bg,
     _shape_rtl, _strip_text_from_pdf, _translate_annotations_and_fields, _translate_outlines,
 )
 from pdfmanager.translate.models import detect_language
 from pdfmanager.translate.text import MODES, translate_texts
+
+def _second_page(writer, place, base):
+    """Another page like the one at ``place``, with the content of ``base``
+    (it without its text). Its links work here too; of form fields and
+    comments, which can only be on one page, it has the look."""
+    from pypdf import PageObject
+
+    page = PageObject(writer)
+    for key, value in writer.pages[place].items():
+        if key in ("/Type", "/MediaBox", "/CropBox", "/Rotate"):
+            page[NameObject(key)] = value.clone(writer)
+    for key in ("/Contents", "/Resources"):
+        if key in base:
+            page[NameObject(key)] = base.raw_get(key).clone(writer)
+    notes = ArrayObject()
+    for ref in writer.pages[place].get("/Annots") or ():
+        note = ref.get_object()
+        if not isinstance(note, DictionaryObject):
+            continue
+        if note.get("/Subtype") == "/Link":
+            notes.append(ref)
+            continue
+        look = _appearance(note)
+        if look is not None and "/Rect" in note and not int(note.get("/F", 0)) & 2:
+            notes.append(writer._add_object(DictionaryObject({
+                NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Stamp"),
+                NameObject("/Rect"): note["/Rect"].clone(writer), NameObject("/F"): NumberObject(4 | 64),
+                NameObject("/AP"): DictionaryObject({NameObject("/N"): look.indirect_reference})})))
+    if notes:
+        page[NameObject("/Annots")] = notes
+    return writer.add_page(page)
+
+
+def _forget_tags(writer, language):
+    """The tags for screen readers are about the words that were there."""
+    root = writer._root_object
+    for key in ("/StructTreeRoot", "/MarkInfo"):
+        if key in root:
+            del root[key]
+    if language:
+        root[NameObject("/Lang")] = TextStringObject(language)
+
 
 def translate_pdf(
     input_path,
@@ -203,7 +248,7 @@ def translate_pdf(
                     for b_i, tr_txt in zip(page_bubble_idxs.get(idx, ()), tr_list):
                         page_trans[idx][b_i] = tr_txt
 
-            writer = PdfWriter()
+            writer = core._writer_from_pages(reader, selected_indices, whole=len(selected_indices) == total_doc_pages)
             for step_i, idx in enumerate(selected_indices):
                 progress.check()
                 progress.report(
@@ -211,7 +256,6 @@ def translate_pdf(
                     fraction_in_part=0.75 + 0.22 * ((step_i + 1) / total_sel),
                 )
                 orig_page = reader.pages[idx]
-                page_out = writer.add_page(orig_page)
                 bubbles = page_bubbles.get(idx) or []
                 if bubbles and any(page_trans[idx]):
                     w = float(orig_page.mediabox.width)
@@ -221,10 +265,9 @@ def translate_pdf(
                         w, h, img_w, img_h, bubbles, page_trans[idx], dst_lang,
                         pil_img=page_inpaint_imgs.get(idx),
                     )
-                    page_out.merge_page(overlay)
+                    writer.pages[step_i].merge_page(overlay)
 
-            with open(dst, "wb") as fh:
-                writer.write(fh)
+            core._write(writer, dst)
             return {
                 "mode": mode,
                 "pages": len(selected_indices),
@@ -319,9 +362,13 @@ def translate_pdf(
         for (page_idx, b_idx), tr_text in zip(block_positions, translated_flat):
             pages_trans_blocks[page_idx][b_idx] = tr_text
 
+        def in_other_language(titles):
+            return translate_texts(titles, resolved_src, dst_lang, translator=fn)
+
         # Bilingual stacked mode: book-styled reflowed pages with original + translation underneath
         if mode == "bilingual":
             writer = PdfWriter()
+            first_page = {}  # page -> where it begins in the new document
             empty_pages = 0
             pages_heights = [float(reader.pages[i].mediabox.height) for i in selected_indices]
             repeated_margins = _detect_running_margin_texts(
@@ -335,6 +382,7 @@ def translate_pdf(
                     fraction_in_part=0.84 + 0.14 * ((step_i + 1) / max(1, len(selected_indices))),
                 )
                 orig_page = reader.pages[idx]
+                first_page[idx] = len(writer.pages)
                 w = float(orig_page.mediabox.width)
                 h = float(orig_page.mediabox.height)
                 blks = pages_blocks[idx]
@@ -362,8 +410,9 @@ def translate_pdf(
                     trans_blks = translate_texts(paras, resolved_src, dst_lang, translator=fn)
                 for bpage in _make_bilingual_pages(w, h, blks, trans_blks, dst_lang, page_num=idx + 1):
                     writer.add_page(bpage)
-            with open(dst, "wb") as fh:
-                writer.write(fh)
+            carry.copy_bookmarks(writer, reader, first_page, in_other_language)
+            carry.copy_title(writer, reader)
+            core._write(writer, dst)
             return {
                 "mode": mode,
                 "pages": len(selected_indices),
@@ -390,10 +439,10 @@ def translate_pdf(
 
         empty_pages = 0
         try:
-            writer = PdfWriter()
             if mode == "bilingual-pages":
                 total_sel = max(1, len(selected_indices))
-                orig_page_map = {}
+                writer = core._writer_from_pages(reader, selected_indices)
+                order = []  # the pages as they come out: (the original's page or None, its place in the writer)
                 for step_i, idx in enumerate(selected_indices):
                     progress.check()
                     progress.report(
@@ -406,8 +455,7 @@ def translate_pdf(
                     w = float(orig_page.mediabox.width)
                     h = float(orig_page.mediabox.height)
                     cx0, cy0 = _page_crop_origin(orig_page)
-                    orig_page_map[idx] = len(writer.pages)
-                    writer.add_page(orig_page)
+                    order.append((idx, step_i))
                     if blks:
                         bg_img = _render_page_bg(pdfium_doc, idx)
                         overlay = _make_layout_overlay(
@@ -415,13 +463,9 @@ def translate_pdf(
                             bg_image=bg_img, draw_bg=not use_stripped,
                             crop_x0=cx0, crop_y0=cy0, dst_lang=dst_lang,
                         )
-                        if use_stripped:
-                            tr_page = writer.add_page(stripped_reader.pages[idx])
-                            tr_page.merge_page(overlay)
-                        else:
-                            tr_page = writer.add_blank_page(width=w, height=h)
-                            tr_page.merge_page(orig_page)
-                            tr_page.merge_page(overlay)
+                        order.append((None, len(writer.pages)))
+                        base = stripped_reader.pages[idx] if use_stripped else orig_page
+                        _second_page(writer, step_i, base).merge_page(overlay)
                     else:
                         raw_txt = (orig_page.extract_text() or "").strip()
                         if not raw_txt:
@@ -431,12 +475,12 @@ def translate_pdf(
                             fallback = "\n\n".join(
                                 translate_texts(_extract_paragraphs(raw_txt), resolved_src, dst_lang, translator=fn)
                             )
+                            order.append((None, len(writer.pages)))
                             writer.add_page(_make_text_page(w, h, _shape_rtl(fallback, dst_lang)))
-                translated_bookmarks = _clone_and_remap_outlines(
-                    reader, writer, orig_page_map, resolved_src, dst_lang, fn,
-                )
-                with open(dst, "wb") as fh:
-                    writer.write(fh)
+                core._reorder_pages(writer, [place for _, place in order])
+                carry.number_pages(writer, [(reader if idx is not None else None, idx) for idx, _ in order], reader)
+                translated_bookmarks = _translate_outlines(writer, resolved_src, dst_lang, fn)
+                core._write(writer, dst)
                 return {
                     "mode": mode,
                     "pages": len(selected_indices),
@@ -449,6 +493,8 @@ def translate_pdf(
 
             if mode == "side-by-side":
                 total_sel = max(1, len(selected_indices))
+                writer = PdfWriter()
+                left, right = _source_of_pages(reader), _source_of_pages(stripped_reader if use_stripped else reader)
                 for step_i, idx in enumerate(selected_indices):
                     progress.check()
                     progress.report(
@@ -462,7 +508,7 @@ def translate_pdf(
                     h = float(orig_page.mediabox.height)
                     cx0, cy0 = _page_crop_origin(orig_page)
                     spread = writer.add_blank_page(width=w * 2, height=h)
-                    spread.merge_page(orig_page)
+                    spread.merge_page(left.pages[idx])
                     if blks:
                         bg_img = _render_page_bg(pdfium_doc, idx)
                         overlay = _make_layout_overlay(
@@ -470,9 +516,8 @@ def translate_pdf(
                             bg_image=bg_img, draw_bg=not use_stripped,
                             crop_x0=cx0, crop_y0=cy0, dst_lang=dst_lang,
                         )
-                        base_right = stripped_reader.pages[idx] if use_stripped else orig_page
                         shift = Transformation().translate(w, 0)
-                        spread.merge_transformed_page(base_right, shift)
+                        spread.merge_transformed_page(right.pages[idx], shift)
                         spread.merge_transformed_page(overlay, shift)
                     else:
                         raw_txt = (orig_page.extract_text() or "").strip()
@@ -483,24 +528,27 @@ def translate_pdf(
                         ) if raw_txt else "(no selectable text on page)"
                         right_page = _make_text_page(w, h, _shape_rtl(fallback, dst_lang))
                         spread.merge_transformed_page(right_page, Transformation().translate(w, 0))
-                with open(dst, "wb") as fh:
-                    writer.write(fh)
+                spread_of = {idx: n for n, idx in enumerate(selected_indices)}
+                _resolve_links(writer, spread_of)
+                carry.keep_layers(writer, left)
+                translated_bookmarks = carry.copy_bookmarks(writer, reader, spread_of, in_other_language)
+                carry.copy_title(writer, reader)
+                core._write(writer, dst)
                 return {
                     "mode": mode,
                     "pages": len(selected_indices),
                     "src_lang": resolved_src,
                     "empty_pages": empty_pages,
+                    "bookmarks_translated": translated_bookmarks,
                     "ocr_applied": ocr_applied,
                     "output": str(dst),
                 }
 
             # in-place mode: overlay translated blocks onto text-stripped original pages
             # (unselected pages when ``pages`` is specified are kept untouched)
-            for idx in range(total_doc_pages):
-                orig_page = reader.pages[idx]
-                if idx not in selected_set:
-                    writer.add_page(orig_page)
-                    continue
+            writer = core.clone_document(stripped_reader if use_stripped else reader)
+            for idx in selected_indices:
+                orig_page, page = reader.pages[idx], writer.pages[idx]
                 progress.check()
                 progress.report(
                     message=f"Rendering page {idx + 1}/{total_doc_pages}…",
@@ -518,37 +566,26 @@ def translate_pdf(
                         bg_image=bg_img, draw_bg=not use_stripped,
                         crop_x0=cx0, crop_y0=cy0, dst_lang=dst_lang,
                     )
-                    base_page = stripped_reader.pages[idx] if use_stripped else orig_page
-                    attached = writer.add_page(base_page)
-                    attached.merge_page(overlay)
+                    page.merge_page(overlay)
                 else:
                     raw_txt = (orig_page.extract_text() or "").strip()
                     if not raw_txt:
                         empty_pages += 1
-                        writer.add_page(orig_page)
                     else:
                         fallback = "\n\n".join(
                             translate_texts(_extract_paragraphs(raw_txt), resolved_src, dst_lang, translator=fn)
                         )
                         new_page = _make_text_page(w, h, _shape_rtl(fallback, dst_lang))
-                        if "/Annots" in orig_page:
-                            new_page[NameObject("/Annots")] = orig_page["/Annots"]
-                        writer.add_page(new_page)
-            # Copy & translate document bookmarks (/Outlines) when present
-            if "/Outlines" in reader.root_object:
-                try:
-                    writer.clone_document_from_reader  # check pypdf capability
-                    outlines_ref = reader.root_object.get("/Outlines")
-                    if outlines_ref is not None:
-                        writer._root_object[NameObject("/Outlines")] = outlines_ref.clone(writer)
-                except Exception as _exc:  # noqa: BLE001
-                    logging.getLogger("zpdf").debug("pipeline.translate_pdf: %s", _exc)
+                        for key in ("/Contents", "/Resources"):
+                            page[NameObject(key)] = new_page.raw_get(key).clone(writer)
+            _forget_tags(writer, dst_lang if len(selected_indices) == total_doc_pages else None)
             updated_items = _translate_annotations_and_fields(
                 writer, resolved_src, dst_lang, fn, selected_pages=selected_set
             )
+            if updated_items:
+                carry.show_new_values(writer)
             translated_bookmarks = _translate_outlines(writer, resolved_src, dst_lang, fn)
-            with open(dst, "wb") as fh:
-                writer.write(fh)
+            core._write(writer, dst)
             return {
                 "mode": mode,
                 "pages": len(selected_indices),

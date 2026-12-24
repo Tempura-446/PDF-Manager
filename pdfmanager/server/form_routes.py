@@ -7,9 +7,8 @@ from http import HTTPStatus
 from pathlib import Path
 
 from pdfmanager import filefacts
-from pdfmanager.server.common import UserError, _bool, _parse_multipart, _safe_name, lazy_module
+from pdfmanager.server.common import UserError, _bool, _keep_protected, _parse_multipart, _safe_name, lazy_module
 
-core = lazy_module("pdfmanager.core")
 formdetect = lazy_module("pdfmanager.formdetect")
 forms = lazy_module("pdfmanager.forms")
 
@@ -83,8 +82,7 @@ class FormRoutesMixin:
                                 "fill in. Add form fields lets you draw them")
             forms.add_fields(src, out, [{**f, "page": page} for page, items in found.items()
                                         for f in items], password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)  # stays protected
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         places = sum(len(items) for items in found.values())  # (a radio group: each button)
         return self._send(HTTPStatus.OK, data, "application/pdf", {"X-Pdfm-Fields": str(places)})
@@ -103,8 +101,7 @@ class FormRoutesMixin:
             src, out = Path(tmp) / "file.pdf", Path(tmp) / "added.pdf"
             src.write_bytes(uploads[0][2])
             names = forms.add_fields(src, out, items, password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Names": json.dumps(names, ensure_ascii=True)})
@@ -123,8 +120,7 @@ class FormRoutesMixin:
             src, out = Path(tmp) / "file.pdf", Path(tmp) / "edited.pdf"
             src.write_bytes(uploads[0][2])
             result = forms.edit_fields(src, out, changes, password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Result": json.dumps(result, ensure_ascii=True)})
@@ -142,8 +138,7 @@ class FormRoutesMixin:
             names = forms.copy_to_pages(
                 src, out, int(fields.get("page", 1)), int(fields.get("index", 0)),
                 fields.get("pages", "all"), same_name=same_name, password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Names": json.dumps(names, ensure_ascii=True)})
@@ -162,8 +157,7 @@ class FormRoutesMixin:
                 int(fields.get("rows", 2)), int(fields.get("cols", 2)),
                 float(fields.get("row_gap", 4)), float(fields.get("col_gap", 4)),
                 password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Names": json.dumps(names, ensure_ascii=True)})
@@ -181,8 +175,7 @@ class FormRoutesMixin:
             src.write_bytes(uploads[0][2])
             names = forms.reorder_fields(
                 src, out, int(fields.get("page", 1)), order=order, mode=mode, password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Names": json.dumps(names, ensure_ascii=True)})
@@ -197,8 +190,7 @@ class FormRoutesMixin:
             src, out = Path(tmp) / "file.pdf", Path(tmp) / "defaults.pdf"
             src.write_bytes(uploads[0][2])
             count = forms.keep_defaults(src, out, password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Fields": str(count)})
@@ -225,8 +217,7 @@ class FormRoutesMixin:
             src, out = Path(tmp) / "file.pdf", Path(tmp) / "cleared.pdf"
             src.write_bytes(uploads[0][2])
             count = forms.clear_form(src, out, password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Fields": str(count)})
@@ -269,8 +260,7 @@ class FormRoutesMixin:
             src.write_bytes(pdf_up[2])
             dpath.write_bytes(data_up[2])
             count = forms.import_data(src, dpath, out, password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Fields": str(count)})
