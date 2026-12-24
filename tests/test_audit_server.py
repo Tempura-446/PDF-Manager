@@ -20,7 +20,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
 from faketime import FakeTime
-from pdfmanager import core, gui, progress
+from pdfmanager import applog, core, gui, progress
 
 
 def text_pdf(path, pages=("Hello world",)):
@@ -486,7 +486,9 @@ def test_a_reader_that_went_away_leaves_no_traceback(app, tmp_path, monkeypatch,
     def broken(self, result):
         raise ValueError("a real fault")
 
+    logged = []
+    monkeypatch.setattr(applog.log, "error", lambda text, *args, **_: logged.append(text % args))
     monkeypatch.setattr(handler, "_send_result", broken)
     status, _headers, body = call(base, token, f"/api/job/{job}/result")
     assert status == 500 and b"a real fault" not in body, "the page is told, not left without an answer"
-    assert "ValueError: a real fault" in capsys.readouterr().err, "real faults are still reported"
+    assert len(logged) == 1 and "ValueError: a real fault" in logged[0], "real faults are still reported"

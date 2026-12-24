@@ -385,7 +385,8 @@ class Handler(
             return self._do_get()
         except ConnectionError:  # the page went away meanwhile (see handle_error)
             raise
-        except EXPECTED_ERRORS as exc:
+        # (Not every ValueError, as for a tool's settings: a GET brings nothing typed by the user.)
+        except (UserError, core.PdfManagerError, FileNotFoundError, NotADirectoryError) as exc:
             return self._error(HTTPStatus.BAD_REQUEST, str(exc))
         except Exception as exc:  # report, don't drop the connection
             return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, applog.unexpected(exc))
