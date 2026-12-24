@@ -9,7 +9,6 @@ import urllib.request
 import uuid
 import zipfile
 
-import docx
 import pytest
 from PIL import Image
 
@@ -28,9 +27,16 @@ def make(folder, kind):
     elif kind == "png":
         Image.new("RGB", (300, 200), "red").save(path)
     elif kind == "docx":
-        doc = docx.Document()
-        doc.add_paragraph("Some text")
-        doc.save(path)
+        office = "http://schemas.openxmlformats.org"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("[Content_Types].xml", f'<Types xmlns="{office}/package/2006/content-types">'
+                       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                       '<Override PartName="/word/document.xml" ContentType='
+                       '"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+            z.writestr("_rels/.rels", f'<Relationships xmlns="{office}/package/2006/relationships"><Relationship Id="r1" '
+                       f'Type="{office}/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+            z.writestr("word/document.xml", f'<w:document xmlns:w="{office}/wordprocessingml/2006/main"><w:body><w:p><w:r>'
+                       "<w:t>Some text</w:t></w:r></w:p></w:body></w:document>")
     elif kind == "fb2":
         path.write_text('<?xml version="1.0"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
                         "<body><section><title><p>One</p></title><p>Some text</p></section></body></FictionBook>")

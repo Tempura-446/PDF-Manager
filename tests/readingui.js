@@ -66,6 +66,14 @@ const { chromium } = require("playwright");
       const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
       return r.width > 0 && r.right <= innerWidth && !!top?.closest("button[data-measure='circle']");
     });
+    // The magnet's choices can be clicked, wherever its button is.
+    const magnet = page.locator("button[aria-haspopup='true']", { hasText: "Snap" });
+    if (!await magnet.isVisible()) await more.click();
+    await magnet.click();
+    seen.magnet = await page.evaluate(() => {
+      const box = document.querySelector(".rd-snapmenu .rd-snapmaster input"), r = box.getBoundingClientRect();
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === box;
+    });
     await page.evaluate(() => { reader.toggleScaleBar(false); reader.useTool("SHAPES"); reader._setEditMode("SQUARE", true); });
     await page.waitForTimeout(250);
     seen.shapes = await measure(".rd-annotbar");

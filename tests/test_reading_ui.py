@@ -79,6 +79,7 @@ def test_bars_book_view_and_bookshelf(tmp_path, monkeypatch):
     for width, bar in seen["bars"].items():
         assert bar["measuring"]["close"] and (bar["measuring"]["over"] <= 1 or int(width) < 700), (width, bar)
         assert bar["circle"], (width, "Circle can be reached", bar)
+        assert bar["magnet"], (width, "the magnet's choices can be clicked", bar)
         assert bar["shapes"]["close"] and (bar["shapes"]["over"] <= 1 or int(width) < 800), (width, bar)
         assert bar["toolbar"]["reach"] and not bar["toolbar"]["cut"], (width, bar)
         assert bar["toolbar"]["over"] <= 1 or int(width) < 700, (width, bar)

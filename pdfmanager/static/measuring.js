@@ -103,7 +103,7 @@ export const Measuring = (Base) => class extends Base {
       rare: [this.calibrateBtn, this.compareBtn, this.clearMeasuresBtn, this.snapBtn, this.curvesBtn, this.straightBtn,
         this.cutoutBtn, this.angleBtn, this.circleBtn, this.countBtn, this.rectBtn, zoomTo, this.pathBtn],
       tools: [this.cutoutBtn, this.angleBtn, this.circleBtn, this.countBtn, this.rectBtn, this.pathBtn],
-      stays: [this.snapBtn, this.curvesBtn, this.straightBtn], name: "More measuring tools" });
+      stays: [this.curvesBtn, this.straightBtn], name: "More measuring tools" });
     this.listBtn.before(this.scaleRoom.button);
     this.sheetScaleSelect.addEventListener("change", () => this.#pickSheetScale(this.sheetScaleSelect.value));
     this.fromDimensionBtn.addEventListener("click", () => this.measureTool(this.measureMode === "calibrate" ? null : "calibrate"));
@@ -188,9 +188,20 @@ export const Measuring = (Base) => class extends Base {
     this.snapMenu.hidden = !open;
     this.snapBtn.setAttribute("aria-expanded", String(open));
     if (open) {
-      const r = this.snapBtn.getBoundingClientRect();
+      // (From the panel behind "More" it takes that panel's place.)
+      const from = this.scaleRoom.panel.contains(this.snapBtn) ? this.scaleRoom.button : this.snapBtn;
+      const r = from.getBoundingClientRect();
+      this.scaleRoom.close();
       this.snapMenu.style.top = `${Math.round(Math.max(8, Math.min(r.bottom + 4, window.innerHeight - this.snapMenu.offsetHeight - 8)))}px`;
-      this.snapMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - 230, Math.round(r.left)))}px`;
+      this.snapMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - this.snapMenu.offsetWidth - 8, Math.round(r.left)))}px`;
+      this.snapMenu.querySelector("input").focus();
+      this.snapMenu.onkeydown = (e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.#toggleSnapMenu(false);
+        from.focus();
+      };
     }
   }
 
