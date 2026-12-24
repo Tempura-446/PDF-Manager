@@ -12,6 +12,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
@@ -145,13 +146,26 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         }
 
     private val createToolOutputLauncher =
-        registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { destUri ->
-            val action = pendingToolAction
-            pendingToolAction = null
-            if (destUri != null && action != null) {
-                action(destUri)
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf"), ::toolOutputChosen)
+
+    internal fun toolOutputChosen(destUri: Uri?) {
+        val action = pendingToolAction
+        pendingToolAction = null
+        if (destUri == null) return
+        if (action != null) {
+            action(destUri)
+            return
+        }
+        // Android closed the app while the file picker was in front, and the work to do with it.
+        Toast.makeText(this, "Android closed ZPDF in the meantime, so no PDF was made. Please start again.", Toast.LENGTH_LONG).show()
+        bgExecutor.execute {
+            try {
+                val empty = contentResolver.openInputStream(destUri)?.use { it.read() } == -1
+                if (empty) DocumentsContract.deleteDocument(contentResolver, destUri)
+            } catch (_: Exception) {
             }
         }
+    }
 
     private val takePhotoLauncher =
         registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->

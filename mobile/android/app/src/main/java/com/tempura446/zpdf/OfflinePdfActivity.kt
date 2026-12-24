@@ -30,6 +30,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -37,6 +38,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -99,6 +102,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
     private var keepScreenOn = false
     private var barsVisible = true
     private var annotateMode = false
+    private var resumeAnnotating = false  // (after Android closed and reopened this screen)
     private var userScrubbing = false
 
     private var verticalAdapter: VerticalPageAdapter? = null
@@ -150,8 +154,8 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         inkOverlay.clearAll()
                         setAnnotateMode(false)
-                        Toast.makeText(this, "Saved $count annotation(s) into PDF!", Toast.LENGTH_LONG).show()
-                        openDocumentUri(destUri)
+                        Toast.makeText(this, "Saved $count annotation(s) into PDF!" + stillProtected(pw), Toast.LENGTH_LONG).show()
+                        openDocumentUri(destUri, pw)
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
@@ -205,8 +209,8 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                     val count = MobilePdfTools.organizePages(this, srcUri, destUri, ops, pw)
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "Saved organized PDF ($count pages)!", Toast.LENGTH_LONG).show()
-                        openDocumentUri(destUri)
+                        Toast.makeText(this, "Saved organized PDF ($count pages)!" + stillProtected(pw), Toast.LENGTH_LONG).show()
+                        openDocumentUri(destUri, pw)
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
@@ -236,10 +240,10 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(
                             this,
-                            "Saved $count filled field(s)${if (flatten) " (flattened)" else ""}!",
+                            "Saved $count filled field(s)${if (flatten) " (flattened)" else ""}!" + stillProtected(pw),
                             Toast.LENGTH_LONG
                         ).show()
-                        openDocumentUri(destUri)
+                        openDocumentUri(destUri, pw)
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
@@ -330,7 +334,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         }
         val backBtn = UiTokens.iconButton(
             this, R.drawable.ic_zpdf_back, "Back to Library", fillHex = UiTokens.SURFACE_CARD
-        ) { finish() }
+        ) { leave() }
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -525,7 +529,12 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         applyReadingModeUi()
         applyReadingTheme()
 
-        val uriStr = intent?.getStringExtra(EXTRA_PDF_URI)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = leave()
+        })
+        restoreUnsaved(savedInstanceState)
+
+        val uriStr = savedInstanceState?.getString(STATE_URI) ?: intent?.getStringExtra(EXTRA_PDF_URI)
         if (!uriStr.isNullOrBlank()) {
             openDocumentUri(Uri.parse(uriStr))
         } else if (intent?.data != null) {
@@ -533,6 +542,70 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         } else {
             openDocLauncher.launch(SUPPORTED_MIMES)
         }
+    }
+
+    /** Close the document, but not over marks that aren't in a PDF yet. */
+    private fun leave() {
+        if (!inkOverlay.hasAnyStrokes()) {
+            if (annotateMode) setAnnotateMode(false) else finish()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Save your marks?")
+            .setMessage("What you drew, typed or covered isn't saved in a PDF yet.")
+            .setPositiveButton("Save PDF") { _, _ -> saveMarks() }
+            .setNeutralButton("Keep working", null)
+            .setNegativeButton("Throw away") { _, _ ->
+                inkOverlay.clearAll()
+                finish()
+            }
+            .show()
+    }
+
+    private fun stillProtected(password: String?) =
+        if (password.isNullOrEmpty()) "" else " It has the same password."
+
+    private fun saveMarks() {
+        val base = titleView.text.toString().removeSuffix(".pdf").ifBlank { "document" }
+        saveAnnotatedLauncher.launch("${base}_signed.pdf")
+    }
+
+    private fun unsavedMarksFile() = File(cacheDir, "unsaved_marks.json")
+
+    /** Android may close the app while another one (the file picker) is in front. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        currentDocUri?.let { outState.putString(STATE_URI, it.toString()) }
+        if (inkOverlay.hasAnyStrokes()) {
+            // (in a file: many strokes are too much for the state itself)
+            try {
+                unsavedMarksFile().writeText(inkOverlay.marks().toJson())
+                outState.putBoolean(STATE_MARKS, true)
+                outState.putBoolean(STATE_ANNOTATING, annotateMode)
+            } catch (_: IOException) {
+            }
+        }
+        pendingOrganizeOps?.let { ops ->
+            outState.putIntArray(STATE_ORGANIZE, ops.flatMap { listOf(it.sourcePageIndex, it.extraRotationDeg) }.toIntArray())
+        }
+        pendingFormValues?.let { values ->
+            outState.putStringArray(STATE_FORM, values.flatMap { listOf(it.key, it.value) }.toTypedArray())
+            outState.putBoolean(STATE_FLATTEN, pendingFormFlatten)
+        }
+    }
+
+    private fun restoreUnsaved(state: Bundle?) {
+        if (state?.getBoolean(STATE_MARKS) == true) {
+            val marks = try { InkMarks.fromJson(unsavedMarksFile().readText()) } catch (_: IOException) { null }
+            if (marks != null) {
+                inkOverlay.restore(marks)
+                resumeAnnotating = state.getBoolean(STATE_ANNOTATING)
+            }
+        }
+        unsavedMarksFile().delete()
+        pendingOrganizeOps = state?.getIntArray(STATE_ORGANIZE)?.toList()?.chunked(2)?.map { (page, turn) -> PageOrganizeOp(page, turn) }
+        pendingFormValues = state?.getStringArray(STATE_FORM)?.toList()?.chunked(2)?.associate { (name, value) -> name to value }
+        pendingFormFlatten = state?.getBoolean(STATE_FLATTEN) == true
     }
 
     private fun readerPrefs() = getSharedPreferences("zpdf_reader_prefs", MODE_PRIVATE)
@@ -583,6 +656,8 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                     verticalRecycler.adapter = verticalAdapter
                     applyReadingModeUi()
                     goToPage(startIdx)
+                    if (resumeAnnotating) setAnnotateMode(true)
+                    resumeAnnotating = false
                 }
 
                 // Defer cover thumbnail generation so initial page paints immediately
@@ -1190,12 +1265,16 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                 if (!inkOverlay.hasAnyStrokes()) {
                     Toast.makeText(this@OfflinePdfActivity, "Draw a highlight, signature, or text stamp first.", Toast.LENGTH_SHORT).show()
                 } else {
-                    val base = titleView.text.toString().removeSuffix(".pdf").ifBlank { "document" }
-                    saveAnnotatedLauncher.launch("${base}_signed.pdf")
+                    saveMarks()
                 }
             }
         })
-        row2.addView(makeMiniPill("Done") { setAnnotateMode(false) })
+        row2.addView(makeMiniPill("Done") {
+            setAnnotateMode(false)
+            if (inkOverlay.hasAnyStrokes()) {
+                Toast.makeText(this, "Your marks are kept, but not saved in the PDF yet.", Toast.LENGTH_LONG).show()
+            }
+        })
 
         val row1Scroll = android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -1514,6 +1593,12 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
 
     companion object {
         const val EXTRA_PDF_URI = "zpdf_offline_pdf_uri"
+        private const val STATE_URI = "uri"
+        private const val STATE_MARKS = "marks"
+        private const val STATE_ANNOTATING = "annotating"
+        private const val STATE_ORGANIZE = "organize"
+        private const val STATE_FORM = "form"
+        private const val STATE_FLATTEN = "flatten"
         const val MODE_VERTICAL = 0
         const val MODE_FLIP_LTR = 1
         const val MODE_MANGA_RTL = 2

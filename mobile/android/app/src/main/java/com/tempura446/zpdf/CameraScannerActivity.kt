@@ -2,6 +2,7 @@
 package com.tempura446.zpdf
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,6 +30,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.Camera
@@ -115,7 +117,8 @@ class CameraScannerActivity : AppCompatActivity() {
     private var lastFrameMs = 0L
 
     // Captured & processed multi-page scan session
-    private val processedPageUris = mutableListOf<Uri>()
+    internal val processedPageUris = mutableListOf<Uri>()
+    private var savingPdf = false
     private var rawCapturedBitmap: Bitmap? = null
     private var reviewPreviewBase: Bitmap? = null
     private val filterRequestGen = AtomicLong(0L)
@@ -139,9 +142,11 @@ class CameraScannerActivity : AppCompatActivity() {
             if (destUri == null || processedPageUris.isEmpty()) return@registerForActivityResult
             val pages = processedPageUris.toList()
             Toast.makeText(this, "Building ${pages.size}-page scanned PDF…", Toast.LENGTH_SHORT).show()
+            savingPdf = true
             workerExecutor.execute {
                 try {
                     val count = MobilePdfTools.imagesToPdf(this, pages, destUri, enhanceScan = false)
+                    deletePages(pages)
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "Saved $count-page scanned PDF!", Toast.LENGTH_LONG).show()
@@ -150,6 +155,7 @@ class CameraScannerActivity : AppCompatActivity() {
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
+                        savingPdf = false
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(this, "Failed to save PDF: ${e.message}", Toast.LENGTH_LONG).show()
                     }
@@ -224,7 +230,7 @@ class CameraScannerActivity : AppCompatActivity() {
         }
         val closeBtn = UiTokens.iconButton(
             this, R.drawable.ic_zpdf_back, "Close Scanner", fillHex = UiTokens.SURFACE_FLOATING, sizeDp = 44
-        ) { finish() }
+        ) { leave() }
         autoSnapPill = makeHudPill("Auto-Snap: ON", UiTokens.ACCENT_GREEN) {
             autoSnapEnabled = !autoSnapEnabled
             steadySinceMs = 0L
@@ -432,6 +438,12 @@ class CameraScannerActivity : AppCompatActivity() {
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = leave()
+        })
+        savedInstanceState?.getStringArray(STATE_PAGES)?.forEach { processedPageUris.add(Uri.parse(it)) }
+        updatePageCounterUi()
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera()
@@ -903,7 +915,7 @@ class CameraScannerActivity : AppCompatActivity() {
                 val dewarped = DocumentScannerEngine.perspectiveDewarp(bmpCopy, quad, maxDim = 2200)
                 val filtered = DocumentScannerEngine.applyScanFilter(dewarped, filter)
                 if (filtered !== dewarped) dewarped.recycle()
-                val scanDir = File(cacheDir, "pro_scans").apply { mkdirs() }
+                val scanDir = scanFolder().apply { mkdirs() }
                 val pageFile = File(scanDir, "page_${System.nanoTime()}.jpg")
                 FileOutputStream(pageFile).use { out ->
                     filtered.compress(Bitmap.CompressFormat.JPEG, 92, out)
@@ -939,6 +951,37 @@ class CameraScannerActivity : AppCompatActivity() {
                 if (!bmpCopy.isRecycled) bmpCopy.recycle()
             }
         }
+    }
+
+    /** Close the scanner, but not over pages that aren't in a PDF yet. */
+    private fun leave() {
+        val unsaved = processedPageUris.size + (if (inReviewMode && !currentPageCommitted) 1 else 0)
+        if (unsaved == 0 || savingPdf) {
+            finish()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (unsaved == 1) "Throw away the scanned page?" else "Throw away $unsaved scanned pages?")
+            .setMessage(if (unsaved == 1) "It isn't saved as a PDF yet." else "They aren't saved as a PDF yet.")
+            .setPositiveButton("Keep scanning", null)
+            .setNegativeButton("Throw away") { _, _ ->
+                deletePages(processedPageUris)
+                processedPageUris.clear()
+                finish()
+            }
+            .show()
+    }
+
+    private fun scanFolder() = File(cacheDir, "pro_scans")
+
+    private fun deletePages(pages: List<Uri>) {
+        for (page in pages) page.lastPathSegment?.let { File(scanFolder(), File(it).name).delete() }
+    }
+
+    /** Android may close the app while another one (the file picker) is in front. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArray(STATE_PAGES, processedPageUris.map { it.toString() }.toTypedArray())
     }
 
     private fun updatePageCounterUi() {
@@ -986,6 +1029,7 @@ class CameraScannerActivity : AppCompatActivity() {
 
     companion object {
         private const val AUTO_SNAP_HOLD_MS = 650L
+        private const val STATE_PAGES = "pages"
 
         fun launch(context: Context) {
             context.startActivity(Intent(context, CameraScannerActivity::class.java))
