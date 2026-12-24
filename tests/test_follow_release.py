@@ -2,10 +2,10 @@
 """Tests for packaging/follow_release.py: a release without its Mac files gets them."""
 import datetime
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("follow_release", ROOT / "packaging" / "follow_release.py")
@@ -88,12 +88,12 @@ def test_a_build_that_went_wrong_is_told_once_and_not_repeated(job):
 def test_the_workflow_and_the_build_fit_the_script():
     """The names of the jobs and files are those of the build, and it is run as often as it thinks."""
     text = (ROOT / ".github" / "workflows" / "build-app.yml").read_text(encoding="utf-8")
-    build = yaml.safe_load(text)["jobs"]
-    labels = {m["label"] for m in build["build"]["strategy"]["matrix"]["include"]} | {build["android"]["name"]}
+    labels = set(re.findall(r"^ +label: (\S+)$", text, re.M)) | {"android-apk"}  # (read as text: not every test machine has a YAML reader)
+    assert "\n  android:\n    name: android-apk\n" in text
     assert set(follow_release.FILES) == labels
     for part in ("-windows-standalone.zip", "zpdf_{ver}_*.deb", "ZPDF-{ver}-macos.dmg", "ZPDF-{ver}-{label}.zip"):
         assert part in text
-    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "follow-release.yml").read_text(encoding="utf-8"))
+    workflow = (ROOT / ".github" / "workflows" / "follow-release.yml").read_text(encoding="utf-8")
     hours = follow_release.EVERY.total_seconds() / 3600
-    assert workflow[True]["schedule"][0]["cron"].split()[1] == f"*/{hours:.0f}"
-    assert workflow["permissions"] == {"contents": "read", "actions": "write"}
+    assert re.findall(r'^    - cron: "\S+ (\S+) \* \* \*"', workflow, re.M) == [f"*/{hours:.0f}"]
+    assert re.search(r"^permissions:\n((?:  .*\n)+)", workflow, re.M)[1].split("#")[0].split() == ["contents:", "read", "actions:", "write"]
