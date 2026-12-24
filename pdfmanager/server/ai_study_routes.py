@@ -128,7 +128,7 @@ class AiStudyRoutesMixin:
             report["old_name"] = f"{old_stem}.pdf"
             report["new_name"] = f"{new_stem}.pdf"
             redline.export_redline_pdf(report, out_pdf)
-            _keep_protected(new_pdf, out_pdf, password)
+            _keep_protected((old_pdf, new_pdf), out_pdf, password)
             raw = out_pdf.read_bytes()
             s = report["summary"]
             note = (

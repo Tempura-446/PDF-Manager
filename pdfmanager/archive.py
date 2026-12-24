@@ -143,6 +143,17 @@ def _drop(obj, *keys):
     return removed
 
 
+def _files(value):
+    """Whether an /AF holds attached files: in a list of a page's fonts or
+    pictures it is one that happens to be called that."""
+    value = value.get_object() if value is not None else None
+    for item in value if isinstance(value, ArrayObject) else [value]:
+        item = item.get_object() if item is not None else None
+        if isinstance(item, DictionaryObject) and ("/EF" in item or item.get("/Type") in ("/Filespec", "/F")):
+            return True
+    return False
+
+
 SCRIPT_ACTIONS = ("/JavaScript", "/Launch")
 
 
@@ -231,7 +242,7 @@ def sanitize(path, output, metadata=True, javascript=True, attachments=True, com
             counts["attachments"] += _drop(names, "/EmbeddedFiles")
         counts["attachments"] += _drop(root, "/AF", "/Collection")
         for item in writer._objects:  # with a page, a picture, a comment...
-            if isinstance(item, DictionaryObject):
+            if isinstance(item, DictionaryObject) and _files(item.get("/AF")):
                 counts["attachments"] += _drop(item, "/AF")
 
     for page in writer.pages:

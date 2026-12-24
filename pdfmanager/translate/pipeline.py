@@ -6,11 +6,12 @@ import sys
 from pathlib import Path
 
 from pypdf import PdfWriter, Transformation
-from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, StreamObject, TextStringObject
 
 from pdfmanager import core, i18n, progress
 from pdfmanager.core import carry
-from pdfmanager.core.geometry import _resolve_links, _source_of_pages
+from pdfmanager.core.geometry import _resolve_links, _source_of_pages, _visible_box
+from pdfmanager.core.io import _content_refs, _own_contents
 from pdfmanager.fieldlooks import _appearance
 from pdfmanager.translate.engines import _extract_paragraphs, _load_offline_translator
 from pdfmanager.translate.layout import (
@@ -51,7 +52,26 @@ def _second_page(writer, place, base):
                 NameObject("/AP"): DictionaryObject({NameObject("/N"): look.indirect_reference})})))
     if notes:
         page[NameObject("/Annots")] = notes
-    return writer.add_page(page)
+    page = writer.add_page(page)
+    # What is drawn on it stays on it: not one content for two pages.
+    _own_contents(page, {ref.idnum for ref in _content_refs(writer.pages[place])})
+    return page
+
+
+def _only_text(writer, page, text):
+    """Put ``text`` on a page in place of what it shows, upright and in the
+    part of it that is seen; its links and fields stay where they are."""
+    x0, y0, x1, y1 = map(float, _visible_box(page))
+    turned = int(page.rotation or 0) % 360
+    wide, high = (y1 - y0, x1 - x0) if turned in (90, 270) else (x1 - x0, y1 - y0)
+    made = _make_text_page(wide, high, text)
+    place = {90: (0, 1, -1, 0, x1, y0), 180: (-1, 0, 0, -1, x1, y1), 270: (0, -1, 1, 0, x0, y1)}.get(
+        turned, (1, 0, 0, 1, x0, y0))
+    content = StreamObject()
+    content.set_data(b"q " + " ".join(f"{v:g}" if v == int(v) else f"{v:.4f}" for v in place).encode() + b" cm\n"
+                     + made.get_contents().get_data() + b"\nQ")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    page[NameObject("/Resources")] = made.raw_get("/Resources").clone(writer)
 
 
 def _forget_tags(writer, language):
@@ -575,9 +595,7 @@ def translate_pdf(
                         fallback = "\n\n".join(
                             translate_texts(_extract_paragraphs(raw_txt), resolved_src, dst_lang, translator=fn)
                         )
-                        new_page = _make_text_page(w, h, _shape_rtl(fallback, dst_lang))
-                        for key in ("/Contents", "/Resources"):
-                            page[NameObject(key)] = new_page.raw_get(key).clone(writer)
+                        _only_text(writer, page, _shape_rtl(fallback, dst_lang))
             _forget_tags(writer, dst_lang if len(selected_indices) == total_doc_pages else None)
             updated_items = _translate_annotations_and_fields(
                 writer, resolved_src, dst_lang, fn, selected_pages=selected_set

@@ -4,6 +4,28 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.7.1
+
+A review of 3.7.0 found 17 bugs, all fixed here.
+
+**Three things to look at if you used an earlier version:**
+
+- **"Make safe" could leave a program in the file (`risks.py`)** when more than one part of the document named it, although it said the program was gone. Make such files again.
+- **Crop with removal kept drawings that cross the edge whole (`trimcontent.py`)**, the part outside included, and said that everything was gone. They end at the edge now. What can't be cut (some dashed shapes, comments and form fields that lie across the edge) stays, and ZPDF tells you. If you cropped a drawing so that others can't see the rest, do it again from the original.
+- **PDF/A made by 3.7.0 could change letters (`pdfafonts.py`)**: accented letters into others in some fonts, and upright Japanese, Chinese and Korean text could be missing or lie on top of itself. None of the 174 files of our test set was affected. Look over what you converted before you delete an original.
+
+And:
+
+- **PDF/A** no longer refuses files with some ordinary fonts, and removes a print setting it doesn't allow wherever that is written (`pdfafix.py`).
+- **Crop with removal** no longer stops at tagged files that had parts deleted, and leaves no half-finished file behind when something goes wrong (`crop.py`).
+- **Remove hidden data** took away a font if it was called "AF", and with it the text (`archive.py`).
+- **A redline is protected** if either of the two files is; one with a protected original wasn't.
+- **Translate**: with the translation on a page of its own after each page, the original was drawn over too; and where only the text of a page could be translated, it could come out sideways or off the page (`pipeline.py`).
+- **Convert to CMYK** leaves colours alone that are CMYK already (`imaging.py`).
+- **Redact** handles very large fax scans (`redactcontent.py`), and **Make fillable** finds tinted boxes that run off the left edge of the page (`formdetect.py`).
+- **Web pages** keep the number of a list that begins with 0 (`webpage.py`).
+- A release whose build failed is always reported, even if GitHub checks late (`follow_release.py`).
+
 ## 3.7.0
 
 **Two things to look at if you used an earlier version:**

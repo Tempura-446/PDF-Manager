@@ -1180,7 +1180,7 @@ class _Writer:
             if self.list_kind != kind or (style and style != self.numbered[0]):
                 self._close_list()
                 attributes = f' type="{style}"' if style and style != "1" else ""
-                if number > 1:
+                if style and number != 1:
                     attributes += f' start="{number}"'
                 self.out.append(f"<{kind}{attributes}>")
                 self.list_kind = kind

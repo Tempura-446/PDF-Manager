@@ -768,11 +768,30 @@ def _own_table(font):
     return bool(flags & 4) or (font.get("/Subtype") == "/TrueType" and "/Encoding" not in font)
 
 
+def _own_descendants(pdf):
+    """Fonts that take their letters from one and the same font that isn't in
+    the file (the same one for level and for upright text) get one each: what
+    is embedded there holds the letters one of them shows, not the other's."""
+    import pikepdf
+
+    taken = set()
+    for font in list(pdf.objects):
+        if not isinstance(font, pikepdf.Dictionary) or font.get("/Subtype") != "/Type0" or embedded(font):
+            continue
+        kid = descendant(font)
+        if kid is None or not kid.is_indirect:
+            continue
+        if kid.objgen in taken:
+            font.DescendantFonts = pikepdf.Array([pdf.make_indirect(pikepdf.Dictionary({k: v for k, v in kid.items()}))])
+        taken.add(kid.objgen)
+
+
 def embed_missing(pdf, used, notes, reasons, level="2"):
     """Embed the fonts text is shown with that aren't in the file. A font
     that isn't seen to be used is left alone: the check afterwards objects
     if it is used after all (in a pattern, say)."""
     fitted, made = {}, {}
+    _own_descendants(pdf)
     for entry in used.values():
         font = entry.font
         kind = font.get("/Subtype")
@@ -1013,19 +1032,25 @@ def mend(pdf, used, level="2"):
 def _own_codes(pdf, entry, program):
     """A symbolic font's codes mean what its own table says. One that also
     names an encoding says it twice: that goes, as long as the table has
-    every letter shown (what the names say is kept, for copying text)."""
+    every letter shown, and the same one (what the names say is kept, for
+    copying text). Viewers go by the names where the font also has a table of
+    characters: its own may be in the Mac's order, where é is È."""
+    import pikepdf
+
     font = entry.font
     if font.get("/Subtype") != "/TrueType" or "/Encoding" not in font:
         return
     flags = int(descriptor_of(font).get("/Flags", 0))
     if not flags & 4:
         return
-    chars = code_chars(font)
-    if all(program.by_code().get(code) for code in entry.codes):
+    chars, own, by_char = code_chars(font), program.by_code(), program.by_char()
+    changed = isinstance(font.Encoding, pikepdf.Dictionary) and "/Differences" in font.Encoding
+    named = {} if changed else {code: by_char.get(ord(chars[code])) for code in entry.codes if len(chars.get(code) or "") == 1}
+    if all(own.get(code) and named.get(code) in (None, 0, own[code]) for code in entry.codes):
         if "/ToUnicode" not in font:
             font.ToUnicode = pdf.make_stream(to_unicode({c: t for c, t in chars.items() if c in entry.codes}))
         del font["/Encoding"]
-    elif program.by_char() and "/Differences" not in font.Encoding:
+    elif by_char and not changed:
         descriptor_of(font).Flags = flags & ~4 | 32  # an ordinary font that calls itself symbolic
 
 
@@ -1094,6 +1119,7 @@ def _no_zero(pdf, entry, program):
 
     font, holder = entry.font, descendant(entry.font)
     width = cid_widths(holder)(0)
+    down, hangs = _down(holder)
     other = None
     if not _blank_zero(font, program):
         if program is None or holder.get("/CIDToGIDMap", pikepdf.Name.Identity) != "/Identity" \
@@ -1112,13 +1138,36 @@ def _no_zero(pdf, entry, program):
         program.changed = True
         listed = list(holder.get("/W") or [])
         holder.W = pikepdf.Array(listed + [program.count - 1, pikepdf.Array([width])])
+        if 0 in hangs:
+            holder.W2 = pikepdf.Array(list(holder.W2) + [program.count - 1, pikepdf.Array(hangs[0])])
     for stream in entry.zero:
-        _rewrite(pdf, stream, font, width, other)
+        _rewrite(pdf, stream, font, down(0) if str(font.Encoding) == "/Identity-V" else width, other)
+
+
+def _down(cid_font):
+    """How far upright text goes on after a letter, in thousandths (down is
+    less than 0), and where the letter hangs, by CID: from /W2 and /DW2."""
+    import pikepdf
+
+    table, listed, at = {}, list(cid_font.get("/W2") or []), 0
+    while at + 1 < len(listed):
+        first, then = int(listed[at]), listed[at + 1]
+        if isinstance(then, pikepdf.Array):
+            values = [float(v) for v in then]
+            table.update({first + i: values[3 * i:3 * i + 3] for i in range(len(values) // 3)})
+            at += 2
+        elif at + 4 < len(listed):
+            table.update(dict.fromkeys(range(first, min(int(then), 65535) + 1), [float(v) for v in listed[at + 2:at + 5]]))
+            at += 5
+        else:
+            break
+    usual = [float(v) for v in cid_font.get("/DW2") or (880, -1000)]
+    return lambda cid: table[cid][0] if cid in table else usual[1], table
 
 
 def _rewrite(pdf, stream, font, width, other):
-    """Show ``other`` (two bytes; None: a gap ``width`` wide) for code 0 of
-    ``font`` in a page or form."""
+    """Show ``other`` (two bytes; None: a gap ``width`` wide, or for upright
+    text high) for code 0 of ``font`` in a page or form."""
     import pikepdf
 
     names = stream.get("/Resources").get("/Font")

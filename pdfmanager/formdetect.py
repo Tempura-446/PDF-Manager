@@ -731,7 +731,7 @@ def _shade_ends(arr, x0, x1, y, pt):
     the next one (a word processor tints a cell in pieces)."""
     import numpy as np
 
-    a, b, y, height = int(x0) + 2, int(x1) - 2, int(y + 0.5), arr.shape[0]
+    a, b, y, height = max(0, int(x0) + 2), min(arr.shape[1], int(x1) - 2), int(y + 0.5), arr.shape[0]
     if b <= a or y < 2 * pt or y + 2 * pt >= height:
         return True
     return abs(float(np.median(arr[y - 2 * pt, a:b])) - float(np.median(arr[y + 2 * pt, a:b]))) >= 3

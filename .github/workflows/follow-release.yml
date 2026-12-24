@@ -5,7 +5,7 @@ name: Follow the release
 # one), that build is asked for again (packaging/follow_release.py).
 on:
   schedule:
-    - cron: "23 */3 * * *"   # every 3 hours: as EVERY in follow_release.py
+    - cron: "23 */3 * * *"   # every 3 hours
   workflow_dispatch:
     inputs:
       dry_run:

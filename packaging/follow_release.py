@@ -7,7 +7,8 @@ without its Mac files. ``.github/workflows/follow-release.yml`` runs this
 every few hours: files missing because a job got no machine are asked for
 again, from the same build run, so only that job is repeated. A build that
 failed by itself isn't tried again, as it would fail the same way: this ends
-with an error, once, for which GitHub sends the owner a mail.
+with an error, for which GitHub sends the owner a mail, and is quiet about it
+from then on.
 
     python packaging/follow_release.py [--dry-run]
 
@@ -23,6 +24,7 @@ import sys
 
 RELEASES = "Tempura-446/ZPDF-releases"
 BUILD = "build-app.yml"
+FOLLOW = "follow-release.yml"  # the workflow that runs this
 # The job that makes a system's files, and those files.
 FILES = {
     "windows": ("ZPDF-{v}-windows-standalone.zip",),
@@ -30,7 +32,6 @@ FILES = {
     "macos": ("ZPDF-{v}-macos.dmg", "ZPDF-{v}-macos.zip"),
     "android-apk": ("ZPDF-{v}-android.apk",),
 }
-EVERY = datetime.timedelta(hours=3)  # how often the workflow runs
 
 
 def gh(path, method="GET", **fields):
@@ -56,9 +57,16 @@ def no_machine(job):
     return job["conclusion"] == "cancelled" and not job.get("runner_name") and not job.get("steps")
 
 
-def decide(lacks, run, jobs, now):
+def _when(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def decide(lacks, run, jobs, errors=()):
     """(what to do, why): "nothing", "again" (the jobs of the run that didn't
-    get through), "new" (a run of its own) or "fail" (someone has to look)."""
+    get through), "new" (a run of its own) or "fail" (someone has to look).
+    ``errors``: the runs of this that ended with an error. One since the
+    build ended has told of it. (Not by the clock: GitHub starts runs late,
+    and leaves some out.)"""
     if not lacks:
         return "nothing", "every file is there"
     files = ", ".join(f for names in lacks.values() for f in names)
@@ -70,25 +78,24 @@ def decide(lacks, run, jobs, now):
     broken = [name for name in lacks if name not in mine or not no_machine(mine[name])]
     if len(broken) < len(lacks):  # asking again repeats the broken ones too, which does no harm
         return "again", f"{files} missing: there was no free machine"
-    ended = datetime.datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))
-    if now - ended < EVERY:
-        return "fail", f"{files} missing: the build of {', '.join(broken)} went wrong, see {run.get('html_url', '')}"
-    return "nothing", f"{files} missing: the build of {', '.join(broken)} went wrong (already told)"
+    if any(_when(error["created_at"]) > _when(run["updated_at"]) for error in errors):
+        return "nothing", f"{files} missing: the build of {', '.join(broken)} went wrong (already told)"
+    return "fail", f"{files} missing: the build of {', '.join(broken)} went wrong, see {run.get('html_url', '')}"
 
 
-def follow(repo, call=gh, now=None, dry_run=False, say=print):
+def follow(repo, call=gh, dry_run=False, say=print):
     """Looks at the newest release and starts what is needed; returns what ``decide`` said."""
-    now = now or datetime.datetime.now(datetime.timezone.utc)
     release = call(f"repos/{RELEASES}/releases/latest")
     tag = release["tag_name"]
     lacks = missing(tag.lstrip("v"), {a["name"] for a in release["assets"]})
-    run, jobs = None, []
+    run, jobs, errors = None, [], []
     if lacks:
         runs = call(f"repos/{repo}/actions/workflows/{BUILD}/runs?branch={tag}&per_page=20")["workflow_runs"]
         run = max(runs, key=lambda r: r["created_at"], default=None)
         if run and run["status"] == "completed":
             jobs = call(f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=50")["jobs"]
-    todo, why = decide(lacks, run, jobs, now)
+            errors = call(f"repos/{repo}/actions/workflows/{FOLLOW}/runs?status=failure&per_page=20")["workflow_runs"]
+    todo, why = decide(lacks, run, jobs, errors)
     say(f"{tag}: {why}")
     if dry_run:
         return todo
