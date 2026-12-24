@@ -68,6 +68,7 @@ def main():
         "--collect-data", "reportlab",
         "--collect-all", "pikepdf",
         "--collect-data", "pdfminer",  # PDF → Excel: pdfplumber's text engine (its CMaps)
+        "--collect-submodules", "fontTools.ttLib",  # it picks a font's tables by name
         "--collect-all", "webview",
         # Digital ID signatures: pyHanko imports parts of itself as needed
         # and ships certificates (.pem) it reads at run time.

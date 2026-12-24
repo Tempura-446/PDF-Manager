@@ -182,7 +182,9 @@ def _image_stream(data):
         elif image.mode in ("L", "LA", "1"):
             rgb = image.convert("L")
         else:
-            rgb = image.convert("RGB")
+            from pdfmanager import imaging
+
+            rgb = imaging.to_rgb(image)
         stream._data = zlib.compress(rgb.tobytes(), 6)
         stream[NameObject("/Filter")] = NameObject("/FlateDecode")
         space = "/DeviceGray" if rgb.mode == "L" else "/DeviceRGB"

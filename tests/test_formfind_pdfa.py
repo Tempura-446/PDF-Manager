@@ -458,7 +458,7 @@ def test_check_pdfa_passes_a_good_file_and_says_what_a_plain_one_lacks(tmp_path)
     plain = pdfacheck.check(make_form(tmp_path / "form.pdf"), engine="builtin")
     assert not plain["passed"] and plain["level"] == "2b" and plain["claimed"] is None
     text = "\n".join(_messages(plain))
-    assert "[6.2.11.4] The font Helvetica isn't embedded." in text
+    assert "[6.2.11.4.1] The font Helvetica isn't embedded." in text
     assert "[6.6.4] The file has no XMP metadata" in text
     report = pdfacheck.report(plain, "form.pdf")
     assert "Result: FAILS" in report and "(page 1)" in report and "doesn't say it's PDF/A" in report

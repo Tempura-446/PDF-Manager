@@ -715,7 +715,13 @@ def _gray_from_rgb(r, g, b):
 
 
 def _rgb_from_cmyk(c, m, y, k):
-    return (1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)
+    """The colour the viewer shows; black ink alone is black or a plain grey
+    (the viewer's is a touch blue, and its black a dark grey)."""
+    from pdfmanager import cmyk
+
+    if max(c, m, y) <= 0:
+        return (0.0, 0.0, 0.0) if k >= 0.999 else (sum(cmyk.rgb(0, 0, 0, k)) / 3,) * 3
+    return cmyk.rgb(c, m, y, k)
 
 
 def _cmyk_from_rgb(r, g, b):
@@ -837,14 +843,23 @@ def _convert_image(image, target, transform):
     image = _flatten(image)
     if transform is not None:
         if image.mode != "RGB":
-            image = image.convert("RGB")
+            image = to_rgb(image)
         return transform.apply(image)
     mode = {"gray": "L", "rgb": "RGB", "cmyk": "CMYK"}[target]
     if image.mode == mode:
         return image
-    if image.mode == "CMYK" and mode == "L":
-        image = image.convert("RGB")
-    return image.convert(mode)
+    if image.mode == "CMYK":
+        image = to_rgb(image)
+    return image if image.mode == mode else image.convert(mode)
+
+
+def to_rgb(image):
+    """A picture in RGB; one in CMYK in the colours the viewer shows."""
+    if image.mode == "CMYK":
+        from pdfmanager import cmyk
+
+        return cmyk.to_rgb(image)
+    return image.convert("RGB")
 
 
 def _was_jpeg(obj):

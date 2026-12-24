@@ -148,7 +148,9 @@ def split(image, dpi, background_dpi, ink_dpi):
     resolution it is shown at; ``background_dpi`` and ``ink_dpi`` are the
     resolutions of those two layers."""
     if image.mode == "CMYK":
-        image = image.convert("RGB")
+        from pdfmanager import cmyk
+
+        image = cmyk.to_rgb(image)
     elif image.mode not in ("L", "RGB"):
         image = image.convert("RGB")
     if dpi > MASK_DPI:
