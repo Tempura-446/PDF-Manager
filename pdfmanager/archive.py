@@ -244,12 +244,14 @@ def sanitize(path, output, metadata=True, javascript=True, attachments=True, com
              password=None):
     """Remove hidden data. Returns a dict counting what was removed:
     metadata (document info and XMP), JavaScript and launch actions,
-    embedded files, and optionally comments (annotations other than links
-    and form fields)."""
+    embedded files, optionally comments (annotations other than links
+    and form fields), and, always, pages kept in the file that no reader
+    shows (counted as "pages")."""
     reader = core.open_pdf(path, password)
     writer = core.clone_document(reader)
     root = writer._root_object
-    counts = {"metadata": 0, "javascript": 0, "attachments": 0, "comments": 0}
+    counts = {"metadata": 0, "javascript": 0, "attachments": 0, "comments": 0,
+              "pages": core.drop_unseen_pages(writer)}
 
     if metadata:
         info = writer._info.get_object() if writer._info is not None else None
@@ -282,6 +284,9 @@ def sanitize(path, output, metadata=True, javascript=True, attachments=True, com
         if names is not None:
             counts["attachments"] += _drop(names, "/EmbeddedFiles")
         counts["attachments"] += _drop(root, "/AF", "/Collection")
+        for item in writer._objects:  # with a page, a picture, a comment...
+            if isinstance(item, DictionaryObject):
+                counts["attachments"] += _drop(item, "/AF")
 
     for page in writer.pages:
         if javascript:

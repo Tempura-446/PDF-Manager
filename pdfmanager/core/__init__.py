@@ -7,7 +7,7 @@ from pdfmanager.core.io import (
     DEFAULT_MAX_WORKERS, PAPER_SIZES, POINTS_PER_INCH, POINTS_PER_MM,
     _annot_refs, _content_refs, _mended, _own_contents, _own_info,
     _recount, _reorder_pages, _shared_objects, _write, _writer_from_pages,
-    batch_run, clone_document, default_workers, extract_text, info,
+    batch_run, clone_document, default_workers, drop_unseen_pages, extract_text, info,
     keep_size, open_pdf, open_pikepdf,
 )
 from pdfmanager.core.geometry import (

@@ -65,6 +65,9 @@ def _visible_box(page):
         )
     except (TypeError, ValueError, KeyError, IndexError, AttributeError):
         c_left, c_bottom, c_right, c_top = m_left, m_bottom, m_right, m_top
+    # (Any two opposite corners may be given.)
+    m_left, m_right, c_left, c_right = *sorted((m_left, m_right)), *sorted((c_left, c_right))
+    m_bottom, m_top, c_bottom, c_top = *sorted((m_bottom, m_top)), *sorted((c_bottom, c_top))
     left, bottom = max(m_left, c_left), max(m_bottom, c_bottom)
     right, top = min(m_right, c_right), min(m_top, c_top)
     if right <= left or top <= bottom:  # a crop box outside the page: ignore it

@@ -12,26 +12,28 @@ Like Acrobat, this module edits the page's own content instead:
   offsets, so everything else stays selectable and searchable;
 - pictures: the covered pixels are painted black in a copy of the picture
   (a picture that is covered completely is dropped);
-- drawings: shapes that lie completely under a box are dropped (lines that
-  only cross a box stay; the box covers them);
+- drawings: shapes that lie completely under a box are dropped; plain
+  rectangles (a tinted row, the page's background) and level or upright
+  lines are cut where a box begins (redactshapes.py);
 - form XObjects (reusable bits of page) get the same treatment, in a copy.
 
 Shared objects are never changed in place: anything edited is a new
 object, so other pages that use the original keep it. Pages using
 something this can't safely edit (Type3 fonts, vertical text, unusual
-font encodings, damaged content, JPEG 2000 or CMYK JPEG pictures) raise
+font encodings, damaged content, JPEG 2000 pictures) raise
 :class:`Unsupported`; :func:`remove` then leaves them to the picture
 method. After editing, :func:`remove` checks every page with pdfium: no
 letter may remain under a box, the searched words must be gone and the
 remaining letters must not have moved. Edited pictures are decoded again
 to check the covered pixels really are black.
 
-Not removed (covered by the black box only): drawings that reach outside
-a box keep their whole shape, shadings and pattern cells are left as they
-are, and a font keeps the shapes of all its letters (not which were used
+A page with any other shape that goes under a box is left to the picture
+method too. Not removed (covered by the black box only): shadings and
+pattern cells are left as they are, and a font keeps the shapes of all its letters (not which were used
 where).
 """
 
+import functools
 import io
 import math
 import re
@@ -40,7 +42,7 @@ import zlib
 import pikepdf
 from pikepdf import Name
 
-from pdfmanager import core, progress
+from pdfmanager import core, progress, redactshapes
 
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 MAX_DEPTH = 12  # forms inside forms
@@ -134,13 +136,14 @@ def _hits(quad, areas):
     ascent and descent), with the sides pulled in a little: letters seldom
     reach the edges of their box, and the padding around found words
     should not take the full stop after them."""
-    box = _bbox(quad)
-    whole = _area(quad)
-    cx = sum(p[0] for p in quad) / 4
-    cy = sum(p[1] for p in quad) / 4
+    box, whole = _bbox(quad), None
     for area in areas.spanning(box[1], box[3]) if isinstance(areas, _Areas) else areas:
         if not (box[0] <= area[2] and box[2] >= area[0] and box[1] <= area[3] and box[3] >= area[1]):
             continue
+        if whole is None:  # (most letters are nowhere near a box)
+            whole = _area(quad)
+            cx = sum(p[0] for p in quad) / 4
+            cy = sum(p[1] for p in quad) / 4
         if area[0] <= cx <= area[2] and area[1] <= cy <= area[3]:
             return True
         if whole > 1e-9 and _area(_clip_rect(list(quad), area)) >= HIT_SHARE * whole:
@@ -171,6 +174,18 @@ def _num(value, default=0.0):
         return default
 
 
+@functools.lru_cache(maxsize=16)
+def _standard_table(name):
+    """How a standard encoding of Chinese, Japanese and Korean fonts splits
+    text: {byte: character number, or the same for the next byte}."""
+    from pdfminer.cmapdb import CMapDB
+
+    try:
+        return CMapDB.get_cmap(name).code2cid
+    except Exception:  # (one that isn't standard)
+        raise Unsupported("a font uses an encoding that can't be edited") from None
+
+
 class _Font:
     """What redaction needs to know about a font: how its strings split
     into character codes, each code's width (in 1/1000 em) and how far
@@ -189,10 +204,10 @@ class _Font:
             encoding = font.get("/Encoding")
             name = str(encoding.get("/CMapName", "")) if isinstance(encoding, pikepdf.Stream) \
                 else str(encoding)
-            if name == "/Identity-V":
+            if name.endswith("-V") or name == "/V":
                 raise Unsupported("it has vertical text")
-            if name != "/Identity-H":
-                raise Unsupported("a font uses an encoding that can't be edited")
+            self.table = None if name == "/Identity-H" else _standard_table(name[1:])
+            self.unicode = "UCS2" in name or "UTF16" in name
             kids = font.get("/DescendantFonts")
             if not isinstance(kids, pikepdf.Array) or len(kids) != 1:
                 raise Unsupported("a font is damaged")
@@ -276,8 +291,22 @@ class _Font:
                 self.widths[code] = metrics.get(glyph, 0)
 
     def codes(self, data):
+        """[(the bytes of a character, the number its width is filed under)]."""
         if not self.two_byte:
             return [(bytes([b]), b) for b in data]
+        if self.table is not None:
+            found, at = [], 0
+            while at < len(data):
+                entry, end = self.table, at
+                while isinstance(entry, dict) and end < len(data):
+                    entry, end = entry.get(data[end]), end + 1
+                if not isinstance(entry, int):
+                    if not self.unicode or at + 2 > len(data):
+                        raise Unsupported("a font's text is damaged")
+                    entry, end = 0, at + 2  # a character the font hasn't got
+                found.append((data[at:end], entry))
+                at = end
+            return found
         if len(data) % 2:
             raise Unsupported("a font's text is damaged")
         return [(data[i:i + 2], data[i] * 256 + data[i + 1]) for i in range(0, len(data), 2)]
@@ -500,6 +529,52 @@ def _predecode(data, filters):
     return data
 
 
+def _dots(image, width, height):
+    """The samples of a black-and-white picture (rows of bits), as its fax or
+    JBIG2 data holds them; None when they can't be read."""
+    plain = {Name.Type: Name.XObject, Name.Subtype: Name.Image, Name.Width: width, Name.Height: height,
+             Name.ColorSpace: Name.DeviceGray, Name.BitsPerComponent: 1}
+    import pypdfium2 as pdfium
+
+    from pdfmanager import engines
+
+    # pdfium reads both kinds; pikepdf would need another program for JBIG2.
+    with pikepdf.new() as pdf:
+        copy = pikepdf.Stream(pdf, image.read_raw_bytes(), {str(k): v for k, v in plain.items()})
+        copy.Filter = _own(pdf, image.Filter)
+        if "/DecodeParms" in image:
+            copy.DecodeParms = _own(pdf, image.DecodeParms)
+        pdf.add_blank_page(page_size=(width, height))
+        pdf.pages[0].Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(P=pdf.make_indirect(copy)))
+        pdf.pages[0].Contents = pdf.make_stream(b"%d 0 0 %d 0 0 cm /P Do" % (width, height))
+        data = io.BytesIO()
+        pdf.save(data)
+    try:
+        with engines.PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(data.getvalue())
+            try:
+                picture = next(doc[0].get_objects(max_depth=1)).get_bitmap(render=False).to_pil()
+                picture.load()
+            finally:
+                doc.close()
+    except (pdfium.PdfiumError, StopIteration, ValueError, OSError):
+        return None
+    if picture.size != (width, height):
+        return None
+    return picture.convert("L").point(lambda v: 255 if v > 127 else 0).convert("1", dither=0).tobytes()
+
+
+def _own(pdf, value):
+    """A copy of ``value``, from another file, for ``pdf``."""
+    if isinstance(value, pikepdf.Stream):
+        return pdf.make_indirect(pikepdf.Stream(pdf, value.read_bytes()))
+    if isinstance(value, pikepdf.Array):
+        return pikepdf.Array([_own(pdf, v) for v in value])
+    if isinstance(value, pikepdf.Dictionary):
+        return pikepdf.Dictionary({k: _own(pdf, v) for k, v in value.items()})
+    return value
+
+
 class _Pictures:
     """Paints the covered parts of pictures black, in copies."""
 
@@ -533,7 +608,7 @@ class _Pictures:
         if filters and filters[-1] in ("/DCTDecode", "/DCT"):
             return self._painted_jpeg(image, spans, width, height, resources, filters)
         if filters and filters[-1] in ("/CCITTFaxDecode", "/CCF", "/JBIG2Decode"):
-            return self._painted_bilevel(image, spans, width, height, purpose)
+            return self._painted_bilevel(image, spans, width, height, resources, purpose)
         if not all(f in _LOSSLESS or f in ("/Fl", "/LZW", "/RL", "/A85", "/AHx") for f in filters):
             raise Unsupported("a picture is stored in a way that can't be edited")
         samples, n, bpc = _fill_samples(image, resources, purpose)
@@ -553,22 +628,29 @@ class _Pictures:
         return new
 
     def _painted_jpeg(self, image, spans, width, height, resources, filters):
-        from PIL import Image, JpegImagePlugin
+        from PIL import Image, ImageChops, JpegImagePlugin
 
         family, n, _ = _colorspace(image.get("/ColorSpace"), resources)
-        if family not in ("gray", "rgb") or "/Decode" in image:
+        mode = {("gray", 1): "L", ("tint", 1): "L", ("rgb", 3): "RGB", ("cmyk", 4): "CMYK",
+                ("tint", 4): "CMYK"}.get((family, n))
+        if mode is None:
             raise Unsupported("a JPEG picture uses colours that can't be edited")
         try:
             picture = Image.open(io.BytesIO(_predecode(image.read_raw_bytes(), filters[:-1])))
             picture.load()
         except (OSError, ValueError, zlib.error, pikepdf.PdfError):
             raise Unsupported("a picture is damaged") from None
-        if picture.size != (width, height) or picture.mode != ("L" if n == 1 else "RGB"):
+        if picture.size != (width, height) or picture.mode != mode:
             raise Unsupported("a JPEG picture uses colours that can't be edited")
-        data = _paint(picture.tobytes(), spans, width, [0] * n, 8)
+        samples = _fill_samples(image, resources, "image")[0]
+        if mode == "CMYK":  # (Pillow turns these around when it opens them, and back when it saves them)
+            samples = [255 - s for s in samples]
+        data = _paint(picture.tobytes(), spans, width, samples, 8)
         painted = Image.frombytes(picture.mode, picture.size, data)
-        options = {"qtables": picture.quantization} if getattr(picture, "quantization", None) \
-            else {"quality": 90}
+        tables = getattr(picture, "quantization", None)
+        if tables and mode == "CMYK":  # one for all inks: the finest of each
+            tables = {0: [min(values) for values in zip(*tables.values())]}
+        options = {"qtables": tables} if tables else {"quality": 90}
         sampling = JpegImagePlugin.get_sampling(picture)
         if sampling != -1 and n == 3:
             options["subsampling"] = sampling
@@ -576,8 +658,10 @@ class _Pictures:
         painted.save(buf, "JPEG", **options)
         new = self._copy(image, buf.getvalue(), Name.DCTDecode)
         # JPEG is lossy: allow a little noise from the edges next to the black.
-        check = Image.open(io.BytesIO(new.read_raw_bytes())).convert("L")
-        dark = check.tobytes()
+        check = Image.open(io.BytesIO(new.read_raw_bytes()))
+        off = ImageChops.difference(check, Image.new(mode, check.size, tuple(samples) if n > 1 else samples[0]))
+        dark = off.convert("L").tobytes() if mode != "CMYK" else \
+            functools.reduce(ImageChops.lighter, off.split()).tobytes()
         worst = 0
         for row, found in spans.items():
             if 1 <= row < height - 1:
@@ -588,25 +672,16 @@ class _Pictures:
             raise Unsupported("a picture couldn't be blacked out")
         return new
 
-    def _painted_bilevel(self, image, spans, width, height, purpose):
-        """Fax (CCITT) and JBIG2 pictures: decoded through pikepdf, saved as
-        plain black-and-white (1 = white, as the picture looked)."""
-        if purpose != "image" or image.get("/ImageMask") is True:
+    def _painted_bilevel(self, image, spans, width, height, resources, purpose):
+        """Fax (CCITT) and JBIG2 pictures and masks: their dots, painted and
+        kept without that compression."""
+        dots = _dots(image, width, height)
+        samples, _n, bpc = _fill_samples(image, resources, purpose)
+        if dots is None or bpc != 1:
             raise Unsupported("a picture is stored in a way that can't be edited")
-        try:
-            picture = pikepdf.PdfImage(image).as_pil_image()
-        except Exception:  # noqa: BLE001 - pikepdf raises many kinds for what it can't decode
-            raise Unsupported("a picture is stored in a way that can't be edited") from None
-        if picture.mode != "1" or picture.size != (width, height):
-            raise Unsupported("a picture is stored in a way that can't be edited")
-        data = _paint(picture.tobytes(), spans, width, [0], 1)
+        data = _paint(dots, spans, width, samples, 1)
         new = self._copy(image, zlib.compress(data, 6), Name.FlateDecode)
-        new.ColorSpace = Name.DeviceGray
-        new.BitsPerComponent = 1
-        for key in ("/Decode", "/JBIG2Globals"):
-            if key in new:
-                del new[key]
-        if not _check_painted(new.read_bytes(), spans, width, [0], 1):
+        if not _check_painted(new.read_bytes(), spans, width, samples, 1):
             raise Unsupported("a picture couldn't be blacked out")
         return new
 
@@ -658,15 +733,17 @@ def _op(operands, operator):
     return pikepdf.ContentStreamInstruction(operands, pikepdf.Operator(operator))
 
 
-def _n(value):
+def _n(value, digits=4):
     """A number for a content stream: short, but exact enough."""
-    value = round(value, 4)
+    value = round(value, digits)
     return int(value) if value == int(value) else value
 
 
 _PATH_OPS = {"m", "l", "c", "v", "y", "h", "re"}
 _PAINT_OPS = {"S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "n"}
 _STROKES = {"S", "s", "B", "B*", "b", "b*"}
+_FILL_OF = {"B": "f", "B*": "f*", "b": "f", "b*": "f*"}
+_STROKE_OF = {"B": "S", "B*": "S", "b": "s", "b*": "s"}
 _TEXT_OPS = {"Tj", "TJ", "'", '"'}
 _ALT_KEYS = ("/ActualText", "/Alt", "/E")
 
@@ -694,10 +771,7 @@ class Scrubber:
             raise Unsupported("its content is damaged") from None
         out, resources, depth = self._run(instructions, resources, IDENTITY)
         body = pikepdf.unparse_content_stream(out)
-        boxes = b"".join(b"%s %s %s %s re\n" % tuple(
-            str(_n(v)).encode() for v in (a[0], a[1], a[2] - a[0], a[3] - a[1]))
-            for a in self.areas)
-        data = (b"q\n" + body + b"\n" + b"Q\n" * (depth + 1) + b"q 0 g 0 G\n" + boxes + b"f\nQ\n")
+        data = b"q\n" + body + b"\n" + b"Q\n" * (depth + 1) + self._boxes()
         stream = pikepdf.Stream(self.pdf, b"")
         stream.write(zlib.compress(data, 6), filter=Name.FlateDecode)
         page.obj.Contents = self.pdf.make_indirect(stream)
@@ -707,6 +781,30 @@ class Scrubber:
         for key in ("/Thumb", "/PieceInfo", "/Metadata"):
             if key in page.obj:
                 del page.obj[key]
+
+    def _boxes(self):
+        """What is drawn over the page at the end: the black boxes."""
+        boxes = b"".join(b"%s %s %s %s re\n" % tuple(
+            str(_n(v)).encode() for v in (a[0], a[1], a[2] - a[0], a[3] - a[1]))
+            for a in self.areas)
+        return b"q 0 g 0 G\n" + boxes + b"f\nQ\n"
+
+    # (These say what goes and what stays: trimcontent.py turns them around.)
+    def _goes(self, quad):
+        """Whether the letter in ``quad`` goes."""
+        return _hits(quad, self.filed)
+
+    def _no_letter_goes(self, low, high):
+        """Whether it's certain that no letter between these heights goes."""
+        return not self.filed.overlaps_y(low, high)
+
+    def _untouched(self, box):
+        """Whether nothing in ``box`` goes."""
+        return not any(_overlaps(box, area) for area in self.areas)
+
+    def _picture(self, image, matrix, resources):
+        """None (it stays as it is), "drop" or the picture to draw instead."""
+        return self.pictures.edit(image, matrix, self.areas, resources)
 
     @staticmethod
     def _page_resources(page):
@@ -889,119 +987,118 @@ class Scrubber:
             pts = list(zip(values[0::2], values[1::2]))
         return [_apply(ctm, x, y) for x, y in pts]
 
-    @staticmethod
-    def _clip_axis_line(p0, p1, areas, grow=0.0):
-        """Clip a single horizontal or vertical segment ``p0 -> p1`` (in page space)
-        to the parts strictly outside ``areas``. Returns a list of ``(start, end)``
-        segments, or ``None`` if the segment is not axis-aligned."""
-        x0, y0 = p0
-        x1, y1 = p1
-        eps = 0.01
-        if abs(y0 - y1) <= eps:
-            # Horizontal segment at fixed y
-            fixed = (y0 + y1) / 2.0
-            lo, hi = (x0, x1) if x0 <= x1 else (x1, x0)
-            intervals = [(lo, hi)]
-            for ax0, ay0, ax1, ay1 in areas:
-                if ay0 - grow <= fixed <= ay1 + grow:
-                    next_iv = []
-                    for a, b in intervals:
-                        if ax1 <= a or ax0 >= b:
-                            next_iv.append((a, b))
-                        else:
-                            if a < ax0:
-                                next_iv.append((a, ax0))
-                            if ax1 < b:
-                                next_iv.append((ax1, b))
-                    intervals = next_iv
-            return [((a, fixed), (b, fixed)) for a, b in intervals if b - a > eps]
-        if abs(x0 - x1) <= eps:
-            # Vertical segment at fixed x
-            fixed = (x0 + x1) / 2.0
-            lo, hi = (y0, y1) if y0 <= y1 else (y1, y0)
-            intervals = [(lo, hi)]
-            for ax0, ay0, ax1, ay1 in areas:
-                if ax0 - grow <= fixed <= ax1 + grow:
-                    next_iv = []
-                    for a, b in intervals:
-                        if ay1 <= a or ay0 >= b:
-                            next_iv.append((a, b))
-                        else:
-                            if a < ay0:
-                                next_iv.append((a, ay0))
-                            if ay1 < b:
-                                next_iv.append((ay1, b))
-                    intervals = next_iv
-            return [((fixed, a), (fixed, b)) for a, b in intervals if b - a > eps]
-        return None
-
     def _paint_path(self, path, clip, paint, op, state, out, marked):
-        """Emit a path, dropping subpaths inside a redaction box, safely clipping
-        simple axis-aligned rules, and conservatively raising Unsupported for any
-        other vector path that partially intersects a redaction box (R-002)."""
-        if op == "n" or not path:
+        """Emit a path without what of it lies under a redaction box, so that
+        no part of its shape can be found there (R-002): parts of it inside a
+        box go, plain rectangles and level or upright lines are cut where a
+        box begins. Raises Unsupported for any other shape a box covers a
+        part of."""
+        def as_it_was():
             out.extend(p[0] for p in path)
             if clip is not None:
                 out.append(clip)
             out.append(paint)
+
+        if op == "n" or not path:
+            as_it_was()
             return
+        grow = 0.0
+        if op in _STROKES:
+            a, b, c, d = state.ctm[:4]
+            grow = state.lw / 2 * max(math.hypot(a, b), math.hypot(c, d))
         subpaths = []
         for item in path:
             if item[2] or not subpaths:
                 subpaths.append([])
             subpaths[-1].append(item)
-        grow = 0.0
-        if op in _STROKES:
-            a, b, c, d = state.ctm[:4]
-            grow = state.lw / 2 * max(math.hypot(a, b), math.hypot(c, d))
-        keep, dropped = [], False
-        for sub in subpaths:
-            points = [p for item in sub for p in item[1]]
-            if points:
-                x0, y0, x1, y1 = _bbox(points)
-                box = (x0 - grow, y0 - grow, x1 + grow, y1 + grow)
-                if any(_inside(box, area) for area in self.areas):
-                    dropped = True
-                    continue
-                if any(_overlaps(box, area) for area in self.areas):
-                    # Partially intersecting vector geometry: only clip simple
-                    # stroked axis-aligned rules (e.g. table borders / underlines);
-                    # all other intersecting vector paths fall back to rasterization
-                    # so no vector geometry remains recoverable under the box.
-                    clipped_sub = None
-                    if (clip is None and op in ("S", "s") and len(sub) == 2
-                            and str(sub[0][0].operator) == "m" and str(sub[1][0].operator) == "l"
-                            and len(sub[0][1]) == 1 and len(sub[1][1]) == 1):
-                        segs = self._clip_axis_line(sub[0][1][0], sub[1][1][0], self.areas, grow)
-                        inv = _invert(state.ctm) if segs is not None else None
-                        if segs is not None and inv is not None:
-                            clipped_sub = []
-                            for p_start, p_end in segs:
-                                ux0, uy0 = _apply(inv, *p_start)
-                                ux1, uy1 = _apply(inv, *p_end)
-                                clipped_sub.append((_op([round(ux0, 4), round(uy0, 4)], "m"), [p_start], True))
-                                clipped_sub.append((_op([round(ux1, 4), round(uy1, 4)], "l"), [p_end], False))
-                    if clipped_sub is None:
-                        raise Unsupported("a drawing crosses a redacted area")
-                    dropped = True
-                    if clipped_sub:
-                        keep.append(clipped_sub)
-                    continue
-            keep.append(sub)
+        boxes = [redactshapes.box_of(points) if points else None
+                 for points in ([p for item in sub for p in item[1]] for sub in subpaths)]
+        boxes = [box and (box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow) for box in boxes]
+        if not any(box and any(_overlaps(box, area) for area in self.areas) for box in boxes):
+            as_it_was()
+            return
+        inside = [bool(box) and any(_inside(box, area) for area in self.areas) for box in boxes]
+        partly = [bool(box) and not within and any(_overlaps(box, area) for area in self.areas)
+                  for box, within in zip(boxes, inside)]
+        if any(partly) and clip is not None:
+            raise Unsupported("a drawing crosses a redacted area")  # (what clips stays whole)
+        if any(partly) and op in _FILL_OF:  # filled and drawn around: one after the other
+            before = len(out)
+            self._paint_path(path, None, _op([], _FILL_OF[op]), _FILL_OF[op], state, out, marked)
+            self._paint_path(path, None, _op([], _STROKE_OF[op]), _STROKE_OF[op], state, out, marked)
+            if out[before:] == [*(p[0] for p in path), out[-1]]:
+                del out[before:]
+                as_it_was()
+            return
+        keep, dropped, last_whole = [], any(inside), False
+        for sub, within, part in zip(subpaths, inside, partly):
+            rest = [] if within else self._outside(sub, op, state, grow, sub is subpaths[-1]) if part else None
+            last_whole = rest is None
+            dropped = dropped or not last_whole
+            keep.append([item[0] for item in sub] if last_whole else rest)
         if not dropped:
-            out.extend(p[0] for p in path)
-            if clip is not None:
-                out.append(clip)
-            out.append(paint)
+            as_it_was()
             return
         self._touch(marked)
-        if keep:
-            out.extend(item[0] for sub in keep for item in sub)
+        if any(keep):
+            if op == "s":  # closes the last part, which may be another one now
+                if last_whole:
+                    keep[-1].append(_op([], "h"))
+                paint = _op([], "S")
+            out.extend(ins for sub in keep for ins in sub)
             out.append(paint)
         if clip is not None:  # the clip still uses the whole path
             out.extend(p[0] for p in path)
             out.append(clip)
             out.append(_op([], "n"))
+
+    def _outside(self, sub, op, state, grow, last):
+        """The instructions that draw what of a part of a path shows outside
+        the boxes; None when no box covers any of it (a frame around one)."""
+        inverse = _invert(state.ctm)
+        if inverse is None:
+            raise Unsupported("a drawing crosses a redacted area")
+        scale = max(abs(v) for v in state.ctm[:4])
+        digits = min(max(4, 4 + math.ceil(math.log10(scale))), 6) if scale > 0 else 4
+
+        def step(operator, *points):
+            return _op([_n(v, digits) for p in points for v in _apply(inverse, *p)], operator)
+
+        try:
+            if op not in _STROKES:
+                points = [p for item in sub for p in item[1]]
+                if any(str(item[0].operator) in ("c", "v", "y") for item in sub) \
+                        or redactshapes.rectangle(points) is None:
+                    raise redactshapes.CannotCut
+                done = []
+                for outline in redactshapes.rectangle_outside(points, self.areas):
+                    done += [step("m", outline[0]), *(step("l", p) for p in outline[1:]), _op([], "h")]
+                return done
+            pieces, start, here, closed = [], None, None, op == "s" and last
+            for ins, points, _begins in sub:
+                name = str(ins.operator)
+                if name == "re":
+                    start = here = points[0]
+                    pieces += [("l", p, [q]) for p, q in zip(points, points[1:] + points[:1])]
+                    closed = True
+                elif name == "m":
+                    start = here = points[0]
+                elif name == "h":
+                    closed = True
+                elif here is None:
+                    raise redactshapes.CannotCut  # (a path that begins without a point)
+                else:
+                    pieces.append((name, here, points))
+                    here = points[-1]
+            if closed and here != start:
+                pieces.append(("l", here, [start]))
+            chains = redactshapes.stroke_outside(pieces, closed, self.areas, grow)
+        except redactshapes.CannotCut:
+            raise Unsupported("a drawing crosses a redacted area") from None
+        if chains is None:
+            return None
+        return [ins for begin, steps in chains
+                for ins in (step("m", begin), *(step(how, *to) for how, to in steps))]
 
     # -- text --
     def _font(self, font):
@@ -1034,12 +1131,12 @@ class Scrubber:
             y_a = trm_base[5] + (state.ts + font.descent * size) * trm_base[3]
             y_b = trm_base[5] + (state.ts + font.ascent * size) * trm_base[3]
             y_lo, y_hi = (y_a, y_b) if y_a <= y_b else (y_b, y_a)
-            if not self.filed.overlaps_y(y_lo, y_hi):
+            if self._no_letter_goes(y_lo, y_hi):
                 for item in items:
                     if isinstance(item, pikepdf.String):
-                        for _, code in font.codes(bytes(item)):
+                        for raw, code in font.codes(bytes(item)):
                             w0 = font.width(code) / 1000
-                            space = state.tw if (not font.two_byte and code == 32) else 0.0
+                            space = state.tw if raw == b" " else 0.0
                             x += (w0 * size + state.tc + space) * th
                     else:
                         x -= _num(item) / 1000 * size * th
@@ -1051,7 +1148,7 @@ class Scrubber:
             if isinstance(item, pikepdf.String):
                 for raw, code in font.codes(bytes(item)):
                     w0 = font.width(code) / 1000
-                    space = state.tw if (not font.two_byte and code == 32) else 0.0
+                    space = state.tw if raw == b" " else 0.0
                     advance = (w0 * size + state.tc + space) * th
                     glyph = (size * th, 0, 0, size, x, state.ts)
                     m = _mul(glyph, trm_base)
@@ -1060,7 +1157,7 @@ class Scrubber:
                     quad = [_apply(m, gx, gy) for gx, gy in
                             ((inset, font.descent), (gw - inset, font.descent),
                              (gw - inset, font.ascent), (inset, font.ascent))]
-                    if _hits(quad, self.filed):
+                    if self._goes(quad):
                         dropped = True
                         if buf:
                             result.append(buf)
@@ -1107,7 +1204,7 @@ class Scrubber:
             return False
         subtype = xobject.get("/Subtype")
         if subtype == Name.Image:
-            new = self.pictures.edit(xobject, state.ctm, self.areas, resources)
+            new = self._picture(xobject, state.ctm, resources)
         elif subtype == Name.Form:
             new = self._form(xobject, state, resources)
         else:
@@ -1136,7 +1233,7 @@ class Scrubber:
                     stream[Name(key)] = value
         except (pikepdf.PdfError, AttributeError, ValueError, TypeError):
             raise Unsupported("a picture is damaged") from None
-        new = self.pictures.edit(stream, state.ctm, self.areas, resources)
+        new = self._picture(stream, state.ctm, resources)
         if new is None:
             out.append(ins)
             return
@@ -1156,7 +1253,7 @@ class Scrubber:
         if isinstance(bbox, pikepdf.Array) and len(bbox) == 4:
             x0, y0, x1, y1 = (_num(v) for v in bbox)
             box = _bbox([_apply(ctm, x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))])
-            if not any(_overlaps(box, area) for area in self.areas):
+            if self._untouched(box):
                 return None
         if len(self.active) >= MAX_DEPTH or form.objgen in self.active:
             raise Unsupported("its drawings refer to themselves")
@@ -1254,12 +1351,16 @@ def page_texts(textpage):
 def _chars(textpage):
     """[(character, (x0, y0, x1, y1))] of a pdfium text page, with None
     boxes for spaces and line breaks."""
+    from ctypes import byref, c_double
+
     import pypdfium2.raw as pdfium_c
 
     tp_raw = textpage.raw
     get_unicode = pdfium_c.FPDFText_GetUnicode
     is_gen = pdfium_c.FPDFText_IsGenerated
-    get_box = textpage.get_charbox
+    get_box = pdfium_c.FPDFText_GetCharBox
+    x0, x1, y0, y1 = c_double(), c_double(), c_double(), c_double()
+    into = byref(x0), byref(x1), byref(y0), byref(y1)
     chars = []
     append = chars.append
     for i in range(textpage.count_chars()):
@@ -1271,7 +1372,8 @@ def _chars(textpage):
         if ch.isspace() or is_gen(tp_raw, i) == 1:
             append((" ", None))
         else:
-            append((ch, get_box(i)))
+            get_box(tp_raw, i, *into)
+            append((ch, (x0.value, y0.value, x1.value, y1.value)))
     return chars
 
 
@@ -1360,6 +1462,27 @@ def _center_in(box, areas, shrink=0.5):
         if a[0] + shrink < cx < a[2] - shrink and a[1] + shrink < cy < a[3] - shrink:
             return True
     return False
+
+
+def left_under(textpage, areas, share=0.5):
+    """The letters of a page (a pdfium text page) that are still under each
+    of ``areas``: [(area, text)] for those with any. A letter counts whose
+    middle, or half of what is seen of it (``share``), is under one: the
+    neighbour of a removed word that only touches its box is no finding."""
+    filed, found = _Areas(areas), {}
+    for index, (ch, box) in enumerate(_chars(textpage)):
+        if box is None:
+            continue
+        if box[2] - box[0] <= 0 or box[3] - box[1] <= 0:  # a letter without a shape: where it stands
+            box = textpage.get_charbox(index, loose=True)
+        size = (box[2] - box[0]) * (box[3] - box[1])
+        for a in filed.spanning(box[1], box[3]):
+            wide, high = min(a[2], box[2]) - max(a[0], box[0]), min(a[3], box[3]) - max(a[1], box[1])
+            if wide <= 0 or high <= 0:
+                continue
+            if _center_in(box, [a]) or (size > 0 and wide * high >= share * size):
+                found.setdefault(a, {})[index] = ch
+    return [(a, "".join(text)) for a, text in ((a, [found[a][k] for k in sorted(found[a])]) for a in areas if a in found)]
 
 
 def _verify(path, password, data, areas, regexes, loose=()):

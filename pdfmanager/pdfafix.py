@@ -540,6 +540,9 @@ def _convert(path, output, level, password, notes):
         if counts.get("attachments"):
             notes.append(f"removed {counts['attachments']} attached file"
                          f"{'s' if counts['attachments'] != 1 else ''} (PDF/A-{level} allows none)")
+        if counts.get("pages"):
+            notes.append(f"left out {counts['pages']} page{'s' if counts['pages'] != 1 else ''} "
+                         "in the file that no reader shows")
         reasons = []
         with pikepdf.open(work) as pdf:
             used = pdfafonts.shown(pdf)

@@ -282,20 +282,37 @@ def _risky_actions(root, pages):
 
 def _attached(root, pages):
     """[(name, how to take it out)] for the files attached to the document
-    and to its pages."""
-    out = []
+    and to its pages. One that is both in the document's list and associated
+    with a part of it (/AF) comes once, from the list: see _associated."""
+    out, listed = [], set()
     names = _get(root, "/Names")
     if isinstance(names, DictionaryObject):
         for array, i in _name_tree(_get(names, "/EmbeddedFiles")):
             name = _file_name(array[i]) or _text(array[i - 1])
             out.append((name, ("tree", array, i)))
+            listed.add(id(array[i].get_object()))
     for page in pages:
         annots = _get(page, "/Annots")
         for ref in annots or []:
             annot = ref.get_object()
             if isinstance(annot, DictionaryObject) and annot.get("/Subtype") == "/FileAttachment":
                 out.append((_file_name(annot.get("/FS")), ("annot", annots, annot)))
+    for array, spec in _associated(root, pages):
+        if id(spec) not in listed:
+            listed.add(id(spec))
+            out.append((_file_name(spec), ("annot", array, spec)))
     return out
+
+
+def _associated(root, pages):
+    """(the array, the file in it) for each file associated with the document
+    or with a page (/AF)."""
+    for holder in (root, *pages):
+        array = _get(holder, "/AF")
+        for ref in array if isinstance(array, ArrayObject) else ():
+            spec = ref.get_object()
+            if isinstance(spec, DictionaryObject):
+                yield array, spec
 
 
 def _host(address):
@@ -448,6 +465,10 @@ def make_safe(path, output, password=None):
         if not runnable(name):
             continue
         if how == "tree":
+            spec = holder[at].get_object()
+            for array, other in list(_associated(root, writer.pages)):  # the same file once more
+                if other is spec:
+                    array[:] = [ref for ref in array if ref.get_object() is not spec]
             del holder[at - 1:at + 1]
         else:
             for i in range(len(holder) - 1, -1, -1):

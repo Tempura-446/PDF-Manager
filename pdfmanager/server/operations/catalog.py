@@ -246,12 +246,14 @@ OPERATIONS = [
                 _f("pages", "Pages (blank = all)", "text", "", placeholder="all")]},
     {"id": "crop", "group": "Layout", "label": "Crop margins", "files": "pdf", "panel": "crop",
      "help": "Trim the edges of pages. With one PDF, drag the edges of the box on the page "
-             "preview, or type the margins.",
+             "preview, or type the margins. What is cut off stays in the file, out of sight, "
+             "unless you choose to remove it.",
      "fields": [_f("top", "Top (mm)", "number", 10, min=0),
                 _f("right", "Right (mm)", "number", 10, min=0),
                 _f("bottom", "Bottom (mm)", "number", 10, min=0),
                 _f("left", "Left (mm)", "number", 10, min=0),
-                _f("pages", "Pages (blank = all)", "text", "", placeholder="all")]},
+                _f("pages", "Pages (blank = all)", "text", "", placeholder="all"),
+                _f("remove", "Remove what's cut off from the file", "check", False)]},
     {"id": "autocrop", "group": "Layout", "label": "Trim white margins", "files": "pdf",
      "help": "Cut away the empty white border around the content of each page, e.g. to read "
              "a paper or a scan more comfortably on a small screen. Blank pages are left as "

@@ -107,6 +107,8 @@ def _register_page_commands(per_file, other):
                     help="with --auto: space to keep around the content (default: 3.5 mm)")
     sp.add_argument("--same", action="store_true",
                     help="with --auto: crop every page the same, enough for all their content")
+    sp.add_argument("--remove", action="store_true",
+                    help="take what is cut off out of the file (otherwise it only no longer shows)")
     sp.add_argument("-p", "--pages", help=PAGES_HELP + " (default: all)")
 
     sp = per_file("nup", commands_edit.run_nup, "print several pages per sheet")

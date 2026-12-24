@@ -700,7 +700,9 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
         return self._send(HTTPStatus.OK, data, "application/pdf")
 
     def _crop(self, body):
-        """Apply an interactive visual crop rectangle to selected pages and return the PDF."""
+        """Apply an interactive visual crop rectangle to selected pages and
+        return the PDF; X-Pdfm-Note says where something that was to be
+        removed is still in the file."""
         fields, uploads = _parse_multipart(self.headers.get("Content-Type", ""), body)
         if not uploads:
             raise UserError("no file")
@@ -719,7 +721,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
             src = Path(tmp) / "in.pdf"
             out = Path(tmp) / "cropped.pdf"
             src.write_bytes(uploads[0][2])
-            crop.crop_pages(
+            done = crop.crop_pages(
                 src,
                 out,
                 rect,
@@ -728,11 +730,13 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
                 pages_spec=pages_spec,
                 password=password,
                 trim_permanently=trim_permanently,
+                turned=int(fields.get("turned") or 0),
             )
             if password and core.open_pdf(src, password).is_encrypted:
                 core.encrypt(out, out, password)
             data = out.read_bytes()
-        return self._send(HTTPStatus.OK, data, "application/pdf")
+        return self._send(HTTPStatus.OK, data, "application/pdf",
+                          {"X-Pdfm-Note": urllib.parse.quote(crop.left_words(done.left))})
 
     def _reader_compare(self, body):
         """Compute a structured JSON diff summary for the Reader's interactive split-view diff mode."""

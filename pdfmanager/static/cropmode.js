@@ -53,8 +53,8 @@ export const CropMode = (Base) => class extends Base {
       el("label", {}, "Apply to", this.cropScope),
       this.cropRange,
       el("label", {}, "Units", this.cropUnit),
-      el("label", { title: "Clip content outside the box permanently instead of only updating /CropBox" },
-        this.cropPermanent, "Trim permanently"),
+      el("label", { title: "Take what is cut off out of the file. Otherwise it only no longer shows, and can be found or brought back." },
+        this.cropPermanent, "Remove what's cut off"),
       el("span", { class: "rd-sep" }),
       this.cropReadout,
       el("span", { style: "flex:1" }),
@@ -261,10 +261,16 @@ export const CropMode = (Base) => class extends Base {
         page: String(page),
         pages,
         trim_permanently: trimPermanently ? "true" : "false",
+        turned: String(this.pdfViewer.pagesRotation || 0),
       }),
       {
         failure: "Could not crop pages: ",
-        after: () => this.toast(trimPermanently ? "Pages cropped permanently." : "Pages cropped."),
+        after: (res) => {
+          const left = decodeURIComponent(res.headers.get("X-Pdfm-Note") || "");
+          if (left) this.toast(`Cropped. ${left}`, 12000);
+          else this.toast(trimPermanently ? "Cropped, and what was cut off is no longer in the file."
+            : "Cropped. What was cut off is still in the file, out of sight.");
+        },
       },
     );
   }

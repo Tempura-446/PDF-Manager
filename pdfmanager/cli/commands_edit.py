@@ -63,16 +63,24 @@ def _crop_margins(values):
 def run_crop(a, src, out, pw):
     if a.auto == bool(a.margins):
         raise core.PdfManagerError("give the margins to trim (-m) or --auto, not both")
-    if not a.auto:
-        return core.crop(src, out, _crop_margins(a.margins), a.pages, pw)
-    report = core.trim_margins(src, out, padding=a.padding * core.POINTS_PER_MM,
-                               same=a.same, pages=a.pages, password=pw)
-    blank = report["blank"]
-    if blank:
-        pages = ", ".join(map(str, blank))
-        return f"{out}  (page{'s' if len(blank) > 1 else ''} {pages} " \
-               f"{'are' if len(blank) > 1 else 'is'} blank and {'were' if len(blank) > 1 else 'was'} left as is)"
-    return out
+    said = []
+    if a.auto:
+        report = core.trim_margins(src, out, padding=a.padding * core.POINTS_PER_MM,
+                                   same=a.same, pages=a.pages, password=pw)
+        blank = report["blank"]
+        if blank:
+            pages = ", ".join(map(str, blank))
+            said.append(f"page{'s' if len(blank) > 1 else ''} {pages} {'are' if len(blank) > 1 else 'is'} blank "
+                        f"and {'were' if len(blank) > 1 else 'was'} left as is")
+    else:
+        core.crop(src, out, _crop_margins(a.margins), a.pages, pw)
+    if a.remove:
+        from pdfmanager import crop
+
+        pages = core.parse_page_ranges(a.pages, len(core.open_pdf(out).pages)) if a.pages else None
+        left = crop.remove_outside(out, out, pages and sorted({n + 1 for n in pages}))
+        said.append(crop.left_words(left) or "what was cut off is no longer in the file")
+    return f"{out}  ({'; '.join(said)})" if said else out
 
 
 def run_nup(a, src, out, pw):
@@ -268,7 +276,7 @@ def run_sanitize(a, src, out, pw):
                               javascript=not a.keep_javascript,
                               attachments=not a.keep_attachments, comments=a.comments,
                               password=pw)
-    found = ", ".join(f"{n} {k}" for k, n in counts.items() if n) or "nothing found"
+    found = ", ".join(f"{n} {'hidden pages' if k == 'pages' else k}" for k, n in counts.items() if n) or "nothing found"
     return f"{out}  (removed: {found})"
 
 

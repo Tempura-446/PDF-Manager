@@ -175,15 +175,18 @@ class Report(dict):
       pictures although the method was "remove" (empty for "image", where
       every redacted page becomes one);
     - ``bookmarks``: how many bookmark titles had words blacked out;
+    - ``unseen``: how many pages that no reader shows were left out of the
+      file (see core.drop_unseen_pages);
     - ``proof``: the check made on the written file (``check_redacted``), or
       None when nothing was redacted or the check couldn't be made.
     """
 
-    def __init__(self, counts=(), method="remove", pictures=None, bookmarks=0, redaction_log=None):
+    def __init__(self, counts=(), method="remove", pictures=None, bookmarks=0, redaction_log=None, unseen=0):
         super().__init__(counts)
         self.method = method
         self.pictures = dict(pictures or {})
         self.bookmarks = bookmarks
+        self.unseen = unseen
         self.proof = None
         self.redaction_log = list(redaction_log or [])
 
@@ -350,7 +353,8 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
     # R-001: extract text from coordinate-based boxes before removal so it is
     # propagated into document-wide sanitization and post-redaction verification.
     box_terms = _extract_box_terms(path, coord_boxes, password)
-    writer = core.clone_document(reader)
+    # ("remove" makes its writer from the file without what is under the boxes)
+    writer = core.clone_document(reader) if method == "image" or not areas else None
     pictures, bookmarks = {}, 0
     if areas:
         removed_widgets = set()
@@ -393,13 +397,8 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
             _prune_structure(writer, replaced_pages)
         _prune_fields(writer, removed_widgets)
         bookmarks = _scrub_outline(writer, sanitize_regexes)
-        # pypdf writes every object it holds, unlinked or not, so the old
-        # content, pictures and fields would still sit in the file. A copy
-        # made from the written result carries only what is reachable.
-        buf = io.BytesIO()
-        writer.write(buf)
-        buf.seek(0)
-        writer = core.clone_document(PdfReader(buf))
+    unseen = core.drop_unseen_pages(writer)
+    # (The old content, pictures and fields nothing leads to any more aren't written: see core._write.)
     core._write(writer, output)
 
     from datetime import datetime, timezone
@@ -433,6 +432,7 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
         {n + 1: why for n, why in sorted(pictures.items())},
         bookmarks,
         redaction_log=redaction_log,
+        unseen=unseen,
     )
     if areas:
         # Look again, in the file as written: is anything redacted still kept somewhere?
@@ -475,8 +475,11 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
 
 def _drop_annotations(page, areas):
     """Remove the comments, links and form fields on ``page`` that touch
-    one of ``areas`` (and the pop-ups of removed comments). Returns ids of
-    removed form widgets."""
+    one of ``areas`` (and the pop-ups of removed comments); ``areas`` can
+    also be a function that says whether one with that box goes. Returns ids
+    of removed form widgets."""
+    goes = areas if callable(areas) else lambda box: any(
+        box[0] < a[2] and box[2] > a[0] and box[1] < a[3] and box[3] > a[1] for a in areas)
     annots = page.get("/Annots")
     annots = annots.get_object() if annots is not None else None
     if not isinstance(annots, ArrayObject):
@@ -492,7 +495,7 @@ def _drop_annotations(page, areas):
         except (TypeError, ValueError):
             x0 = y0 = x1 = y1 = 0.0
         box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-        if any(box[0] < a[2] and box[2] > a[0] and box[1] < a[3] and box[3] > a[1] for a in areas):
+        if goes(box):
             gone.add(getattr(ref, "idnum", id(annot)))
             if annot.get("/Subtype") == "/Widget":
                 widgets.add(getattr(ref, "idnum", None))
@@ -987,6 +990,15 @@ def _inspect_attachment_bytes(
     return True
 
 
+def _is_a_program(stream, data):
+    """Whether this inner data is a font or a colour profile: what it says is
+    its maker's ("IN AN ACTION OF CONTRACT, TORT OR OTHERWISE"), the same in
+    every document that uses it, and nothing of this one."""
+    return (stream.get("/Subtype") in ("/Type1C", "/CIDFontType0C", "/OpenType")
+            or data[:4] in (b"\x00\x01\x00\x00", b"true", b"OTTO", b"ttcf") and data[4:5] == b"\x00"
+            or data.startswith((b"%!PS-AdobeFont", b"%!FontType1")) or data[36:40] == b"acsp")
+
+
 def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_words=False, areas=None,
                    password=None, _depth=0):
     """Look through the PDF at ``path`` for what should be gone: the words
@@ -1050,9 +1062,9 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
                     for text, _index in redactcontent.page_texts(textpage):
                         search(text, f"the text of page {number + 1}")
                     in_pages.update(f["what"] for f in found[before:])
-                    for x0, y0, x1, y1 in (areas or {}).get(number, ()):
-                        left = textpage.get_text_bounded(min(x0, x1) + 0.5, min(y0, y1) + 0.5,
-                                                         max(x0, x1) - 0.5, max(y0, y1) - 0.5)
+                    boxes = [(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+                             for x0, y0, x1, y1 in (areas or {}).get(number, ())]
+                    for _area, left in redactcontent.left_under(textpage, boxes) if boxes else ():
                         left = redactcontent.shown(left)  # (a space left behind says nothing)
                         if left:
                             before_boxes += 1
@@ -1174,6 +1186,8 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
                     except Exception as exc:  # noqa: BLE001
                         inner_incomplete = True
                         skip(f"inner stream {getattr(obj, 'objgen', '')}".strip(), exc, "inner_streams")
+                        continue
+                    if _is_a_program(obj, data):
                         continue
                     if len(data) > DEEP_STREAM:
                         inner_incomplete = True
