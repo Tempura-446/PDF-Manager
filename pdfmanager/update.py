@@ -387,6 +387,7 @@ def _open(req):
 
     try:
         policy.check_updates_allowed()
+        policy.check_network_allowed("looking for updates")  # (an update folder needs none)
     except policy.PolicyError as exc:
         raise core.PdfManagerError(str(exc)) from None
 
@@ -491,10 +492,62 @@ def _repo():
     return raw or RELEASES
 
 
+class _InFolder(str):
+    """The path of a release file in the administrator's update folder, where
+    there's otherwise its address on GitHub."""
+
+
+def _update_folder():
+    """The folder updates come from instead of GitHub, when an administrator
+    has set one ("Offline update channel folder"), else ""."""
+    from pdfmanager import policy
+
+    return str(policy.get("offline_update_dir") or "").strip()
+
+
+def _source():
+    """Where updates come from, to tell a remembered answer apart."""
+    return _update_folder() or _repo()
+
+
+def _latest_in_folder(folder):
+    """(version, {file name: path}, None) of the newest release in ``folder``:
+    the files of a release as they are on GitHub, each with its .sha256."""
+    from pdfmanager import policy
+
+    if not os.path.isdir(folder):
+        raise core.PdfManagerError(f"the update folder your administrator set can't be reached: {folder}")
+    versions = {}
+    for item in policy.offline_update_candidates():
+        found = re.match(r"(?i)zpdf[-_](\d+(?:\.\d+)+)", item["name"])
+        if found and item["sha256_path"]:
+            assets = versions.setdefault(found[1], {})
+            assets[item["name"]] = _InFolder(item["path"])
+            assets[item["name"] + ".sha256"] = _InFolder(item["sha256_path"])
+            if os.path.isfile(item["path"] + ".sig"):
+                assets[item["name"] + ".sig"] = _InFolder(item["path"] + ".sig")
+    if not versions:
+        raise core.PdfManagerError(f"there's no release of ZPDF with its .sha256 file in the update folder your "
+                                   f"administrator set ({folder})")
+    version = max(versions, key=parse_version)
+    return version, versions[version], None
+
+
+def _read_release_file(path, max_bytes, label):
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(max_bytes + 1)
+    except OSError as exc:
+        raise core.PdfManagerError(f"{label} can't be read from the update folder ({exc.strerror or exc})") from None
+    if len(data) > max_bytes:
+        raise core.PdfManagerError(f"{label} exceeds maximum allowed download size")
+    return data
+
+
 def _follows_branch():
     """Whether this copy follows the development repository's branch rather
     than published releases."""
-    return _repo().lower() == REPO.lower()
+    return not _update_folder() and _repo().lower() == REPO.lower()
 
 
 def _read_json(res):
@@ -568,7 +621,7 @@ def _pick_release_asset(version, assets):
     chosen = next((n for n in candidates if assets.get(n) and assets.get(n + ".sha256")), None)
     if not chosen:
         expected = candidates[0]
-        raise core.PdfManagerError(f"the release of version {version} on GitHub is missing {expected} or its checksum")
+        raise core.PdfManagerError(f"the release of version {version} is missing {expected} or its checksum")
     return chosen
 
 
@@ -607,7 +660,11 @@ def _latest_release_web(repo: str):
 
 
 def _fetch_latest_release():
-    """Return ``(version, assets_dict, etag)`` using GitHub API with ETag support and web fallback."""
+    """Return ``(version, assets_dict, etag)`` using GitHub API with ETag support and web fallback,
+    or from the administrator's update folder when there is one."""
+    folder = _update_folder()
+    if folder:
+        return _latest_in_folder(folder)
     repo = _repo()
     cached = _read_cache()
     cached_etag = cached.get("etag") if (
@@ -676,15 +733,15 @@ def check(force=False):
     ERROR_RETRY_AFTER seconds) unless ``force``."""
     from pdfmanager import policy
 
-    result = {"current": __version__, "how": how_installed()}
-    if policy.get("disable_updates") or policy.get("disable_network"):
+    result = {"current": __version__, "how": how_installed(), "from_folder": bool(_update_folder())}
+    if policy.get("disable_updates") or (policy.get("disable_network") and not _update_folder()):
         return {**result, "latest": None, "available": False,
                 "error": "updates are disabled by administrator policy" if force else None,
                 "checked": None}
     cached = _read_cache()
     age = time.time() - cached.get("checked", 0)
     ttl = ERROR_RETRY_AFTER if cached.get("error") else CHECK_EVERY
-    fresh = (str(cached.get("repo") or "").lower() == _repo().lower()
+    fresh = (str(cached.get("repo") or "").lower() == _source().lower()
              and cached.get("for") == __version__
              and 0 <= age < ttl)
     if not force and (fresh or not settings().get("check_updates", True)):
@@ -708,7 +765,7 @@ def check(force=False):
             "latest": latest,
             "error": error,
             "checked": checked,
-            "repo": _repo(),
+            "repo": _source(),
             "for": __version__,
         }
         if new_etag:
@@ -911,6 +968,8 @@ def _smoke_check_install(python=None, expected_version=None):
 def _download_bytes(path_or_url: str, *, accept: str = "application/octet-stream",
                     max_bytes: int = _MAX_ASSET_BYTES, label: str = "update") -> bytes:
     """Stream an HTTPS response in 256 KB chunks with progress/cancel checks and size limits."""
+    if isinstance(path_or_url, _InFolder):
+        return _read_release_file(path_or_url, max_bytes, label)
     chunk_size = 256 * 1024
     last_err: Exception | None = None
     for attempt in range(2):

@@ -7,6 +7,7 @@ import contextlib
 import io
 import math
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -26,10 +27,32 @@ PDFIUM_LOCK = threading.Lock()
 MAX_RENDER_PIXELS = 60_000_000
 
 
+_UMASK = os.umask(0o077)  # (can only be read by setting it: once, before there are threads)
+os.umask(_UMASK)
+
+
+def _copy_attributes(old, new):
+    """Give the file ``new`` what the file system keeps about ``old`` beside
+    its content: Finder tags and comments, a rating, where it came from."""
+    if sys.platform == "darwin":
+        import ctypes
+
+        COPYFILE_ACL, COPYFILE_XATTR = 1 << 0, 1 << 2
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.copyfile.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32)
+        libc.copyfile(os.fsencode(old), os.fsencode(new), None, COPYFILE_ACL | COPYFILE_XATTR)
+    elif hasattr(os, "listxattr"):
+        for name in os.listxattr(old):
+            with contextlib.suppress(OSError):  # (some are the system's own)
+                os.setxattr(new, name, os.getxattr(old, name))
+
+
 def atomic_write_file(target, write_fn, *, suffix=".part", reject_symlink=False, replace_fn=os.replace) -> Path:
     """Write via a temporary sibling file and atomically swap into ``target``.
 
-    Cleans up the temporary file on any error or cancellation.
+    A file that was there keeps its permissions and its tags, and stays whole
+    until the new one is safely on the disk. Cleans up the temporary file on
+    any error or cancellation.
     """
     out = Path(target)
     if reject_symlink and out.is_symlink():
@@ -38,11 +61,22 @@ def atomic_write_file(target, write_fn, *, suffix=".part", reject_symlink=False,
         raise PdfManagerError(f"{out} is a folder; give the name of the PDF to write")
     if out.parent and not out.parent.exists():
         out.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=suffix, dir=out.parent)
+    place = Path(os.path.realpath(out)) if out.is_symlink() else out  # (the link stays a link)
+    # (A name of its own: one made from a long file name would be too long.)
+    fd, tmp_name = tempfile.mkstemp(prefix=".zpdf-", suffix=suffix, dir=place.parent)
     try:
         with os.fdopen(fd, "wb") as fh:
             write_fn(fh)
-        replace_fn(tmp_name, out)
+            if place.exists():
+                fh.flush()
+                os.fsync(fh.fileno())
+        with contextlib.suppress(OSError):
+            if place.exists():
+                shutil.copymode(place, tmp_name)
+                _copy_attributes(place, tmp_name)
+            else:
+                os.chmod(tmp_name, 0o666 & ~_UMASK)  # (mkstemp's is for this user alone)
+        replace_fn(tmp_name, place)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise

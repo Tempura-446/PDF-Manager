@@ -382,8 +382,12 @@ class Handler(
             return self._error(HTTPStatus.FORBIDDEN, "this action is only available from this computer")
         try:
             return self._do_get()
-        except (UserError, core.PdfManagerError) as exc:
+        except ConnectionError:  # the page went away meanwhile (see handle_error)
+            raise
+        except EXPECTED_ERRORS as exc:
             return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+        except Exception as exc:  # report, don't drop the connection
+            return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, applog.unexpected(exc))
 
     def _do_get(self):
         path = self.path.split("?", 1)[0]

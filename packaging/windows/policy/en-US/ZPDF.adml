@@ -21,7 +21,7 @@
       <string id="FipsMode">Enforce FIPS algorithm policy</string>
       <string id="FipsMode_Help">Restricts ZPDF cryptographic algorithms to AES-256 and SHA-256+ and rejects RC4, MD5, SHA-1, DES, and 3DES. Note: software algorithm filtering does not constitute FIPS 140-2/140-3 cryptographic module certification.</string>
       <string id="OfflineUpdateDir">Offline update channel folder</string>
-      <string id="OfflineUpdateDir_Help">Local or UNC file-share path containing ZPDF release ZIPs and .sha256 files.</string>
+      <string id="OfflineUpdateDir_Help">Local or UNC file-share path with the files of ZPDF releases, each with its .sha256 and .sig file. ZPDF takes its updates from here instead of the internet.</string>
       <string id="ForceSecurityProfile">Default security profile</string>
       <string id="ForceSecurityProfile_Help">Name of the ZPDF Security Profile enforced on saved documents (e.g. Confidential).</string>
     </stringTable>

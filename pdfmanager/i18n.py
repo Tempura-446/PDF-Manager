@@ -7,8 +7,9 @@ packs live in ``<data_dir>/locales/<code>/`` (containing ``manifest.json`` and
 ``ui.json``) so they survive ZPDF updates.
 """
 
-import logging
+import contextlib
 import hashlib
+import logging
 import importlib
 import importlib.util
 import json
@@ -21,6 +22,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 from pdfmanager import appdata, core, progress, update
@@ -260,6 +262,18 @@ def _reset_meaning_cache():
         logging.getLogger("zpdf").debug("i18n._reset_meaning_cache: %s", _exc)
 
 
+@contextlib.contextmanager
+def _pack_archive(path):
+    """The zip archive at ``path``, for a language pack: any other file, or a
+    damaged or locked archive, is said to be the wrong one."""
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            yield archive
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, zlib.error) as exc:
+        raise core.PdfManagerError(f"{Path(path).name} isn't a language pack, or it is damaged: choose the .zip "
+                                   f"or .argosmodel file you downloaded ({exc})") from None
+
+
 def install_pack_from_zip(zip_path, expected_sha256=None):
     """Install a language pack zip (containing ``manifest.json``, ``ui.json``,
     and optional ``ocr/``, ``meaning/``, ``models/`` assets) — or an Argos
@@ -274,7 +288,7 @@ def install_pack_from_zip(zip_path, expected_sha256=None):
         if actual != str(expected_sha256).strip().lower():
             raise core.PdfManagerError("language pack checksum does not match; refusing to install")
 
-    with zipfile.ZipFile(src, "r") as zf:
+    with _pack_archive(src) as zf:
         names = zf.namelist()
         manifest_member = next((n for n in names if Path(n).name == "manifest.json" and ".." not in Path(n).parts), None)
         ui_member = next((n for n in names if Path(n).name == "ui.json" and ".." not in Path(n).parts), None)
@@ -588,7 +602,7 @@ def install_argos_model_zip(zip_path, *, src_lang=None, dst_lang=None, name=None
     if not src_file.is_file():
         raise core.PdfManagerError(f"model archive not found: {src_file}")
 
-    with zipfile.ZipFile(src_file, "r") as zf:
+    with _pack_archive(src_file) as zf:
         infos = zf.infolist()
         if len(infos) > _MAX_PACK_MEMBERS:
             raise core.PdfManagerError("model archive contains too many files; refusing to install")

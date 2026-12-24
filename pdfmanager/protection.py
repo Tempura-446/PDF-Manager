@@ -15,6 +15,7 @@ the same limits on printing, copying and changes.
 import io
 import re
 import secrets
+from pathlib import Path
 
 from pdfmanager import core
 
@@ -172,16 +173,16 @@ def upgrade(path, output, password):
 
     before = info(path)
     if not before["protected"]:
-        raise core.PdfManagerError(f"nothing to upgrade: {path} isn't protected (use Add password to protect it)")
+        raise core.PdfManagerError(f"nothing to upgrade: {Path(path).name} isn't protected (use Add password to protect it)")
     if not before["weak"]:
-        raise core.PdfManagerError(f"nothing to upgrade: {path} is already protected with {before['method']}")
+        raise core.PdfManagerError(f"nothing to upgrade: {Path(path).name} is already protected with {before['method']}")
     try:
         pdf = pikepdf.open(path, password=password or "")
     except pikepdf.PasswordError:
         raise core.PdfManagerError(f"wrong password for {path}" if password else
-                                   f"{path} needs its password to be protected again") from None
+                                   f"{Path(path).name} needs its password to be protected again") from None
     except pikepdf.PdfError as exc:
-        raise core.PdfManagerError(f"{path} can't be read ({exc})") from None
+        raise core.PdfManagerError(f"{Path(path).name} can't be read ({exc})") from None
     with pdf:
         allow = pdf.allow
         limited = not all(getattr(allow, name) for name in (

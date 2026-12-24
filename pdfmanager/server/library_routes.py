@@ -6,7 +6,7 @@ import tempfile
 from http import HTTPStatus
 from pathlib import Path
 
-from pdfmanager.server.common import UserError
+from pdfmanager.server.common import _json_object, UserError
 from pdfmanager.server.turbo_routes import _resolve_opened_pdf
 
 
@@ -39,7 +39,7 @@ class LibraryRoutesMixin:
     def _library_status(self, body):
         from pdfmanager import bookshelf
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         book_id = str(data.get("id") or "").strip()
         if not book_id:
             raise UserError("no book id")
@@ -51,7 +51,7 @@ class LibraryRoutesMixin:
     def _library_favorite(self, body):
         from pdfmanager import bookshelf
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         book_id = str(data.get("id") or "").strip()
         if not book_id:
             raise UserError("no book id")
@@ -64,7 +64,7 @@ class LibraryRoutesMixin:
     def _library_tags(self, body):
         from pdfmanager import bookshelf
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         book_id = str(data.get("id") or "").strip()
         if not book_id:
             raise UserError("no book id")
@@ -83,14 +83,14 @@ class LibraryRoutesMixin:
     def _library_auto_tag(self, body):
         from pdfmanager import bookshelf
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         overwrite = bool(data.get("overwrite", False))
         return self._send(HTTPStatus.OK, bookshelf.auto_tag_library(overwrite=overwrite))
 
     def _library_folder(self, body):
         from pdfmanager import bookshelf
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         action = str(data.get("action") or "add").strip().lower()
         folder = str(data.get("path") or "").strip()
         if action == "remove":
@@ -115,7 +115,7 @@ class LibraryRoutesMixin:
     def _library_open(self, body):
         from pdfmanager import bookshelf, ebooks
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         book_id = str(data.get("id") or "").strip()
         if not book_id:
             raise UserError("no book id")
@@ -142,7 +142,7 @@ class LibraryRoutesMixin:
     def _library_progress_save(self, body):
         from pdfmanager import bookshelf
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         file_id = str(data.get("file_id") or data.get("id") or "").strip()
         path = self.opened.get(file_id) if (file_id and self.opened is not None) else None
         if path is None or not path.is_file():
@@ -194,7 +194,7 @@ class LibraryRoutesMixin:
     def _library_ask(self, body):
         from pdfmanager import bookshelf
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         query = str(data.get("query") or data.get("q") or "").strip()
         if not query:
             raise UserError("enter a question")
@@ -205,7 +205,7 @@ class LibraryRoutesMixin:
     def _library_neighbors(self, body):
         from pdfmanager import bookshelf
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         file_id = str(data.get("id") or "").strip()
         path = self.opened.get(file_id) if (file_id and self.opened is not None) else None
         if path is None or not path.is_file():
@@ -225,7 +225,7 @@ class LibraryRoutesMixin:
         from pdfmanager import fast_search
 
         try:
-            data = json.loads(body.decode("utf-8") or "{}")
+            data = _json_object(body)
         except Exception:
             raise UserError("invalid search JSON")
         file_id = str(data.get("id") or data.get("file_id") or "").strip()

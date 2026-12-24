@@ -15,8 +15,9 @@ from pdfmanager.pageranges import parse_page_ranges
 from pdfmanager.core.security import _Bytes
 from pdfmanager.core.carry import carry_over
 from pdfmanager.core.io import (
-    _reorder_pages, _write, _writer_from_pages, clone_document, drop_unseen_pages, open_pdf,
+    _only_what_is_used, _reorder_pages, _write, _writer_from_pages, clone_document, drop_unseen_pages, open_pdf,
 )
+from pdfmanager.core.pagecopy import append_pages
 
 # --------------------------------------------------------------------------
 # Combining and splitting
@@ -36,8 +37,8 @@ def merge(inputs, output, bookmarks=True, password=None):
             continue
         # With bookmarks, each file gets one, and its own bookmarks under it;
         # form fields and links between its kept pages come along too.
-        writer.append(reader, outline_item=Path(path).stem if bookmarks else None, pages=indices,
-                      import_outline=bookmarks)
+        append_pages(writer, reader, indices, outline_item=Path(path).stem if bookmarks else None,
+                     import_outline=bookmarks)
         order += [(reader, index) for index in indices]
     carry_over(writer, order)
     drop_unseen_pages(writer)  # (those left out that a form's button goes to)
@@ -178,7 +179,9 @@ def _unique_filename(stem, taken, ext=".pdf"):
 
 def _pages_bytes(reader, indices):
     buf = io.BytesIO()
-    _writer_from_pages(reader, indices).write(buf)
+    writer = _writer_from_pages(reader, indices)
+    with _only_what_is_used(writer):
+        writer.write(buf)
     return buf.getvalue()
 
 
@@ -269,8 +272,8 @@ def interleave(front, back, output, reverse_back=True, password=None):
     if reverse_back:
         backs.reverse()
     writer = PdfWriter()
-    writer.append(fr)  # whole files, so links and bookmarks within each stay
-    writer.append(br)
+    append_pages(writer, fr)  # whole files, so links and bookmarks within each stay
+    append_pages(writer, br)
     fronts = len(fr.pages)
     order = []
     for i in range(max(fronts, len(backs))):

@@ -155,6 +155,22 @@ EXPECTED_ERRORS = (UserError, PdfManagerError, PageRangeError, ValueError,
                    FileNotFoundError, NotADirectoryError)
 
 
+def _json_object(body):
+    """The JSON object ({...}) a request brings."""
+    try:
+        data = json.loads(body or b"{}")
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict):
+        raise UserError("bad request: not a JSON object")
+    return data
+
+
+def _same_secret(given, secret):
+    """Whether a request brings ``secret`` (whatever else it brings, any characters at all)."""
+    return secrets.compare_digest(str(given).encode("utf-8", "replace"), str(secret).encode("utf-8", "replace"))
+
+
 def _bool(v):
     return str(v).lower() in ("1", "true", "on", "yes")
 
@@ -614,16 +630,11 @@ def _proof(secret, purpose, nonce):
 def _replace_file(path, data):
     """Write ``data`` over ``path``: to a temporary file next to it first,
     then swapped in, so a failure halfway never leaves a broken file."""
-    temp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.zpdf-saving")
+    from pdfmanager import engines
+
     try:
-        temp.write_bytes(data)
-        try:
-            shutil.copymode(path, temp)
-        except OSError:
-            pass
-        os.replace(temp, path)
+        engines.atomic_write_bytes(path, data, suffix=".zpdf-saving")
     except OSError as exc:
-        temp.unlink(missing_ok=True)
         raise UserError(f"could not save {path.name}: it may be open in another program, "
                         f"or read-only ({exc.strerror or exc})") from None
 
@@ -757,7 +768,7 @@ class HandlerBase(BaseHTTPRequestHandler):
     def _json(self, body):
         """Parse a JSON request body and ensure it is a JSON object."""
         try:
-            data = json.loads(body or b"{}")
+            data = _json_object(body)
         except ValueError:
             raise UserError("invalid JSON request body") from None
         if not isinstance(data, dict):
@@ -789,7 +800,7 @@ class HandlerBase(BaseHTTPRequestHandler):
         return ip in ("127.0.0.1", "::1")
 
     def _token_ok(self):
-        ok = secrets.compare_digest(self.headers.get("X-Pdfm-Token", ""), self.token)
+        ok = _same_secret(self.headers.get("X-Pdfm-Token", ""), self.token)
         if ok:
             now = gui_hook("time", time).monotonic()
             page = self.headers.get("X-Pdfm-Page", "")[:64]
@@ -909,7 +920,7 @@ class HandlerBase(BaseHTTPRequestHandler):
     def _unsaved(self, body):
         """{"page": id, "names": [...]}: this page's unsaved tabs now."""
         try:
-            data = json.loads(body or b"{}")
+            data = _json_object(body)
         except ValueError:
             data = None
         names = data.get("names") if isinstance(data, dict) else None
@@ -930,7 +941,7 @@ class HandlerBase(BaseHTTPRequestHandler):
         if length:
             self.rfile.read(min(length, 65536))
         query = urllib.parse.parse_qs(self.path.partition("?")[2])
-        if not secrets.compare_digest(query.get("token", [""])[0], self.token):
+        if not _same_secret(query.get("token", [""])[0], self.token):
             return self._error(HTTPStatus.FORBIDDEN, "missing or wrong token")
         page = query.get("page", [""])[0][:64]
         with getattr(self, "pages_lock", None) or contextlib.nullcontext():
@@ -947,10 +958,10 @@ class HandlerBase(BaseHTTPRequestHandler):
         """Another launch of the app hands over the files it was asked to
         open (see forward_to_running_app). It proves it's the same user
         with the secret from instance.json in the app's data folder."""
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         nonce = str(data.get("nonce", ""))
-        if not self.instance_secret or not nonce or not secrets.compare_digest(
-                str(data.get("proof", "")), _proof(self.instance_secret, "open", nonce)):
+        if not self.instance_secret or not nonce or not _same_secret(
+                data.get("proof", ""), _proof(self.instance_secret, "open", nonce)):
             return self._error(HTTPStatus.FORBIDDEN, "not allowed")
         proof = _proof(self.instance_secret, "answer", nonce)
         if data.get("quiet"):  # "are you running?": yes, and nothing more

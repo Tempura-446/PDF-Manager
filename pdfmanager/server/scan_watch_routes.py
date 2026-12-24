@@ -10,7 +10,7 @@ from http import HTTPStatus
 
 from pdfmanager import applog, privacy, progress, update
 from pdfmanager.server.common import (
-    UserError, _bool, _num, _parse_multipart, gui_hook, lazy_module,
+    _json_object, UserError, _bool, _num, _parse_multipart, gui_hook, lazy_module,
 )
 
 background = lazy_module("pdfmanager.background")
@@ -72,7 +72,7 @@ class ScanWatchRoutesMixin:
         scanner), /photos (phone photos), /make (the PDF), /close."""
         if what == "photos":
             return self._scan_photos(body)
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         if what == "box":
             box = self.scans.get(None)
             return self._send(HTTPStatus.OK, {"box": box.id, "pages": []})
@@ -184,7 +184,7 @@ class ScanWatchRoutesMixin:
     def _filing_rules_save(self, body):
         from pdfmanager import filing
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         rules = data.get("rules") if isinstance(data, dict) else data
         filing.save_app_rules(rules)
         return self._send(HTTPStatus.OK, {"rules": filing.load_app_rules()})
@@ -218,7 +218,7 @@ class ScanWatchRoutesMixin:
         })
 
     def _save_settings(self, body):
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         changes = {}
         if "oda_converter" in data:
             changes["oda_converter"] = str(data["oda_converter"] or "").strip()
@@ -294,7 +294,7 @@ class ScanWatchRoutesMixin:
     def _i18n_set_language(self, body):
         from pdfmanager import i18n
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         i18n.set_language(data.get("language") or i18n.DEFAULT_LANG)
         return self._i18n_get()
 
@@ -315,7 +315,7 @@ class ScanWatchRoutesMixin:
     def _i18n_pack_remove(self, body):
         from pdfmanager import i18n
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         res = i18n.remove_pack(data.get("code") or "")
         return self._send(HTTPStatus.OK, {**res, "packs": i18n.list_installed_packs(), "lang": i18n.get_language()})
 
@@ -327,7 +327,7 @@ class ScanWatchRoutesMixin:
     def _i18n_pack_download(self, body):
         from pdfmanager import i18n
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         code = str(data.get("code") or "").strip()
         pair = str(data.get("pair") or "").strip() or None
         source = str(data.get("source") or "").strip() or None
@@ -347,7 +347,7 @@ class ScanWatchRoutesMixin:
     def _translate_test(self, body):
         from pdfmanager import translate
 
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         cfg = update.settings()
         saved_url = str(cfg.get("translate_api_url") or "http://localhost:11434/v1").strip()
         req_url = str(data.get("translate_api_url") or "").strip()

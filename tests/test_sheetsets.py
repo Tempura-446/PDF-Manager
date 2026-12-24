@@ -107,7 +107,28 @@ def test_compare_sets_matches_by_sheet_number(tmp_path):
     assert [x["sheet"] for x in res["removed"]] == ["S2.03"]
     assert [x["sheet"] for x in res["unchanged"]] == ["A-101"]
     assert diff_pdf.exists()
-    assert len(PdfReader(str(diff_pdf)).pages) == 1
+    pages = [page.extract_text() for page in PdfReader(str(diff_pdf)).pages]
+    assert len(pages) == 4  # the lists, then the three sheets that differ
+    assert all(line in pages[0] for line in ("Changed (1)", "Added (1)", "Removed (1)", "Unchanged (1)", "S2.03"))
+    assert [p.strip() for p in pages[1:]] == ["A-102 changed", "S2.03 removed", "E-101 added"]
+
+
+def test_compare_sets_has_a_result_whatever_it_finds(tmp_path):
+    """Only a removed sheet, or nothing at all, ended as an error."""
+    from pdfmanager.server.operations.runner import run_operation
+
+    whole = _make_set(tmp_path / "v1.pdf", [{"number": "A-101", "title": "Floor plan"},
+                                            {"number": "A-102", "title": "Roof plan"}])
+    fewer = _make_set(tmp_path / "v2.pdf", [{"number": "A-101", "title": "Floor plan"}])
+    for old, new, count, says in ((whole, fewer, 2, "Removed: A-102"), (fewer, whole, 2, "Added: A-102"),
+                                  (whole, whole, 1, "No differences found")):
+        work, notes = tmp_path / f"w{old.stem}{new.stem}", []
+        work.mkdir()
+        _, data, _ = run_operation("compare-sets", [old, new], {}, None, {}, work, notes)
+        assert says in " ".join(notes)
+        (tmp_path / "made.pdf").write_bytes(data)
+        pages = PdfReader(str(tmp_path / "made.pdf")).pages
+        assert len(pages) == count and (count > 1 or "No differences" in pages[0].extract_text())
 
 
 def test_sheet_set_cli_commands(tmp_path):

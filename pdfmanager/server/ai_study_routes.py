@@ -8,7 +8,7 @@ import urllib.parse
 from http import HTTPStatus
 from pathlib import Path
 
-from pdfmanager.server.common import UserError, _bool, _keep_protected, _parse_multipart, _safe_name
+from pdfmanager.server.common import _json_object, UserError, _bool, _keep_protected, _parse_multipart, _safe_name
 from pdfmanager.server.turbo_routes import _BOOK_OPEN_EXTS, _resolve_opened_pdf
 
 
@@ -48,7 +48,7 @@ class AiStudyRoutesMixin:
                     dest.write_bytes(raw)
                     in_paths.append(dest)
             else:
-                data = json.loads(body or b"{}")
+                data = _json_object(body)
                 src_lang = str(data.get("source_lang") or "ja").strip()
                 dst_lang = str(data.get("target_lang") or "en").strip()
                 export_fmt = str(data.get("export_format") or "cbz").strip().lower()
@@ -154,7 +154,7 @@ class AiStudyRoutesMixin:
         if ctype.startswith("multipart/form-data"):
             fields, uploads = _parse_multipart(ctype, body)
         else:
-            fields, uploads = json.loads(body or b"{}"), []
+            fields, uploads = _json_object(body), []
         file_id = str(fields.get("id") or "").strip()
         password = fields.get("password") or None
         pages = str(fields.get("pages") or "").strip() or None
@@ -214,7 +214,7 @@ class AiStudyRoutesMixin:
         if ctype.startswith("multipart/form-data"):
             fields, uploads = _parse_multipart(ctype, body)
         else:
-            fields, uploads = json.loads(body or b"{}"), []
+            fields, uploads = _json_object(body), []
         file_id = str(fields.get("id") or "").strip()
         password = fields.get("password") or None
         pages = str(fields.get("pages") or "").strip() or None

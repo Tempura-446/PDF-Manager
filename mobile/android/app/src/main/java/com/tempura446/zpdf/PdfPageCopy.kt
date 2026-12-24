@@ -43,8 +43,9 @@ internal class PdfPageCopy(private val src: PDDocument, private val dst: PDDocum
         val old = src.getPage(index)
         val page = dst.importPage(old)
         val dict = page.cosObject
-        old.resources?.let { dict.setItem(COSName.RESOURCES, onlyUsed(it.cosObject, old.contents)) }
-        (old.cosObject.getDictionaryObject(COSName.ANNOTS) as? COSArray)?.let { annotations ->
+        val notes = old.cosObject.getDictionaryObject(COSName.ANNOTS) as? COSArray
+        old.resources?.let { dict.setItem(COSName.RESOURCES, onlyUsed(it.cosObject, old.contents, notes)) }
+        notes?.let { annotations ->
             val copies = COSArray()
             for (i in 0 until annotations.size()) {
                 val annotation = annotations.getObject(i) as? COSDictionary ?: continue
@@ -140,33 +141,43 @@ internal class PdfPageCopy(private val src: PDDocument, private val dst: PDDocum
     }
 
     /**
-     * [resources] with only the fonts, pictures and so on that [content] names.
-     * Many PDFs have one list for all pages: with it, every picture of the
-     * pages left out would come along.
+     * [resources] with only the fonts, pictures and so on that [content] and
+     * the page's [notes] name. Many PDFs have one list for all pages: with it,
+     * every picture of the pages left out would come along.
      */
-    private fun onlyUsed(resources: COSDictionary, content: InputStream?): COSDictionary {
+    private fun onlyUsed(resources: COSDictionary, content: InputStream?, notes: COSArray? = null): COSDictionary {
+        fun listed(kind: COSName, name: String): COSDictionary? =
+            (resources.getDictionaryObject(kind) as? COSDictionary)?.getDictionaryObject(COSName.getPDFName(name)) as? COSDictionary
+
         val used = HashSet<String>()
+        val followed = HashSet<String>()
+        val ahead = ArrayDeque<COSBase?>()
         content?.use { namesIn(it, used) }
-        // Forms and drawn letters without a list of their own use this one.
-        val forms = resources.getDictionaryObject(COSName.XOBJECT) as? COSDictionary
-        val looked = HashSet<String>()
-        fun lookIn(stream: COSBase?) {
-            if (stream is COSStream) stream.createInputStream().use { namesIn(it, used) }
-        }
-        (resources.getDictionaryObject(COSName.FONT) as? COSDictionary)?.let { fonts ->
-            for (key in fonts.keySet()) {
-                val font = fonts.getDictionaryObject(key) as? COSDictionary ?: continue
-                if (key.name !in used || font.getDictionaryObject(COSName.SUBTYPE) != COSName.TYPE3) continue
-                if (font.containsKey(COSName.RESOURCES)) continue
-                val letters = font.getDictionaryObject(CHAR_PROCS) as? COSDictionary ?: continue
-                for (letter in letters.keySet()) lookIn(letters.getDictionaryObject(letter))
+        for (i in 0 until (notes?.size() ?: 0)) {
+            val looks = (notes?.getObject(i) as? COSDictionary)?.getDictionaryObject(COSName.AP) as? COSDictionary ?: continue
+            for (key in looks.keySet()) {
+                val look = looks.getDictionaryObject(key)
+                if (look is COSStream) ahead.add(look)
+                else if (look is COSDictionary) for (state in look.keySet()) ahead.add(look.getDictionaryObject(state))
             }
         }
-        while (forms != null) {
-            val name = used.firstOrNull { it !in looked } ?: break
-            looked.add(name)
-            val form = forms.getDictionaryObject(COSName.getPDFName(name)) as? COSStream ?: continue
-            if (form.getDictionaryObject(COSName.SUBTYPE) == COSName.FORM && !form.containsKey(COSName.RESOURCES)) lookIn(form)
+        while (true) {
+            // Forms, patterns, soft masks and drawn letters without a list of their own use the page's.
+            while (ahead.isNotEmpty()) {
+                val stream = ahead.removeLast() as? COSStream ?: continue
+                if (stream.containsKey(COSName.RESOURCES) || stream.getDictionaryObject(COSName.SUBTYPE) == COSName.IMAGE) continue
+                stream.createInputStream().use { namesIn(it, used) }
+            }
+            val name = used.firstOrNull { it !in followed } ?: break
+            followed.add(name)
+            ahead.add(listed(COSName.XOBJECT, name))
+            ahead.add(listed(COSName.PATTERN, name))
+            ahead.add((listed(COSName.EXT_G_STATE, name)?.getDictionaryObject(COSName.SMASK) as? COSDictionary)?.getDictionaryObject(COSName.G))
+            val font = listed(COSName.FONT, name)
+            if (font != null && !font.containsKey(COSName.RESOURCES)) {
+                val letters = font.getDictionaryObject(CHAR_PROCS) as? COSDictionary
+                for (letter in letters?.keySet().orEmpty()) ahead.add(letters?.getDictionaryObject(letter))
+            }
         }
         return COSDictionary(resources).apply {
             for (kind in NAMED) {

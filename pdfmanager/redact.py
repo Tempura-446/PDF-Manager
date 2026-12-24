@@ -20,12 +20,13 @@ that contain the searched words have those words blacked out too (as
 "███"), since they would otherwise give them away.
 """
 
+import html
 import io
 import logging
 import re
 
 from pypdf import PdfReader, Transformation
-from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, NameObject,
+from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, StreamObject,
                            RectangleObject, TextStringObject)
 
 from pdfmanager import core, progress
@@ -410,6 +411,7 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
             _prune_structure(writer, replaced_pages)
         _prune_fields(writer, removed_widgets)
         bookmarks = _scrub_outline(writer, sanitize_regexes)
+        _drop_details_of_parts(writer, sanitize_regexes)
     unseen = core.drop_unseen_pages(writer)
     # (The old content, pictures and fields nothing leads to any more aren't written: see core._write.)
     core._write(writer, output)
@@ -484,6 +486,28 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
         except OSError:
             pass  # never fail redaction if the local audit file is unwritable
     return report
+
+
+def _xmp_text(stream):
+    """The details (XMP) in ``stream``, to look for words in."""
+    data = stream.read_bytes() if hasattr(stream, "read_bytes") else stream.get_data()
+    charset = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
+    return html.unescape(data.decode(charset, "replace"))
+
+
+def _drop_details_of_parts(writer, regexes):
+    """A picture, a drawing or a font can have details of its own, like the
+    document's: those that say one of the words go."""
+    for item in writer._objects:
+        if not isinstance(item, DictionaryObject) or "/Metadata" not in item or item is writer._root_object:
+            continue
+        try:
+            details = item["/Metadata"].get_object()
+            stays = isinstance(details, StreamObject) and not any(r.search(_xmp_text(details)) for r in regexes)
+        except Exception:  # can't be read: nor can it be said to be clean
+            stays = False
+        if not stays:
+            del item["/Metadata"]
 
 
 def _drop_annotations(page, areas):
@@ -1103,7 +1127,7 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
             search(str(value), f"the document's details ({INFO_NAMES.get(key, key.lstrip('/').lower())})")
         meta = root.get("/Metadata")
         if meta is not None:
-            search(meta.get_object().get_data().decode("utf-8", "replace"), "the document's details (XMP)")
+            search(_xmp_text(meta.get_object()), "the document's details (XMP)")
         checks["metadata"] = "findings" if len(found) > before_meta else "passed"
     except Exception as exc:  # noqa: BLE001 - report unreadable metadata as incomplete verification
         skip("document details", exc, "metadata")
@@ -1198,7 +1222,20 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
             import pikepdf
 
             with core.open_pikepdf(path, password) as pdf:
+                documents_own = pdf.Root.get("/Metadata")  # (looked at above)
+                details = {obj.Metadata.objgen for obj in pdf.objects
+                           if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream))
+                           and isinstance(obj.get("/Metadata"), pikepdf.Stream)}
+                if documents_own is not None:
+                    details.discard(documents_own.objgen)
                 for obj in pdf.objects:
+                    if isinstance(obj, pikepdf.Stream) and obj.objgen in details:
+                        try:
+                            search(_xmp_text(obj), "the details of a picture or drawing (XMP)")
+                        except Exception as exc:  # noqa: BLE001
+                            inner_incomplete = True
+                            skip("the details of a picture or drawing", exc, "inner_streams")
+                        continue
                     if not isinstance(obj, pikepdf.Stream) or obj.get("/Subtype") == "/Image" \
                             or obj.get("/Type") in ("/EmbeddedFile", "/Metadata", "/XRef", "/ObjStm"):
                         continue

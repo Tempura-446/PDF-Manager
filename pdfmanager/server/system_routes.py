@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pdfmanager import __version__, applog, filefacts, privacy, update
 from pdfmanager.server.common import (
-    EXPECTED_ERRORS, MAX_UPLOAD, UserError, _bool, _page_csp, _parse_multipart,
+    _json_object, EXPECTED_ERRORS, MAX_UPLOAD, UserError, _bool, _page_csp, _parse_multipart,
     _thread_stacks, gui_hook, lazy_module,
 )
 from pdfmanager.server.operations import OPERATIONS, preview_operation, run_folder_operation
@@ -273,13 +273,13 @@ class SystemRoutesMixin:
         return self._layers_change("flatten", body)
 
     def _post_unsave(self, body):
-        return self._unsave(json.loads(body or b"{}"))
+        return self._unsave(_json_object(body))
 
     def _post_reveal(self, body):
-        return self._reveal(json.loads(body or b"{}"))
+        return self._reveal(_json_object(body))
 
     def _post_password_strength(self, body):
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         prot_mod = gui_hook("protection", protection)
         return self._send(HTTPStatus.OK, prot_mod.strength(str(data.get("password") or "")[:500]))
 
@@ -301,19 +301,19 @@ class SystemRoutesMixin:
     def _post_models_download(self, body):
         from pdfmanager import models_manager
 
-        pack_id = str(json.loads(body or b"{}").get("id") or "").strip()
+        pack_id = str(_json_object(body).get("id") or "").strip()
         return self._job_or_now(lambda: {"json": models_manager.download_model(pack_id)})
 
     def _post_models_delete(self, body):
         from pdfmanager import models_manager
 
-        pack_id = str(json.loads(body or b"{}").get("id") or "").strip()
+        pack_id = str(_json_object(body).get("id") or "").strip()
         return self._send(HTTPStatus.OK, models_manager.delete_model(pack_id))
 
     def _post_stamps(self, body):
         from pdfmanager import stamps
 
-        return self._send(HTTPStatus.OK, {"stamps": stamps.save(json.loads(body or b"{}").get("stamps")), "most": stamps.MOST})
+        return self._send(HTTPStatus.OK, {"stamps": stamps.save(_json_object(body).get("stamps")), "most": stamps.MOST})
 
     def _post_quit(self, _body):
         behind = type(self).background
@@ -328,7 +328,7 @@ class SystemRoutesMixin:
         return self._send(HTTPStatus.OK, {"cleared": priv_mod.clear_history(), **settings_fn(type(self).instance_mode)})
 
     def _post_watch_add(self, body):
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         do = {"recipe": data["recipe"]} if data.get("recipe") else {"tool": data.get("tool")}
         self.watcher.add(
             data.get("folder"), do, data.get("results") or "done",
@@ -338,12 +338,12 @@ class SystemRoutesMixin:
         return self._watch_list()
 
     def _post_watch_pause(self, body):
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         self.watcher.set_paused(str(data.get("id")), data.get("paused"))
         return self._watch_list()
 
     def _post_watch_remove(self, body):
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         self.watcher.remove(str(data.get("id")))
         return self._watch_list()
 
@@ -352,7 +352,7 @@ class SystemRoutesMixin:
 
         if not gui_hook("_shell_menu_available", _shell_menu_available)():
             raise UserError("the right-click menu is only for ZPDF installed on Windows with its installer")
-        on = winsetup.set_context_menu(bool(json.loads(body or b"{}").get("on")))
+        on = winsetup.set_context_menu(bool(_json_object(body).get("on")))
         return self._send(HTTPStatus.OK, {"available": True, "on": on})
 
     def _post_update_check(self, _body):
@@ -377,17 +377,17 @@ class SystemRoutesMixin:
 
     def _post_recipes_save(self, body):
         rec_mod = gui_hook("recipes", recipes)
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         saved = rec_mod.save(data.get("name"), data.get("steps"))
         return self._send(HTTPStatus.OK, {"recipe": saved, "recipes": list(rec_mod.load_all().values())})
 
     def _post_recipes_delete(self, body):
         rec_mod = gui_hook("recipes", recipes)
-        rec_mod.delete(json.loads(body or b"{}").get("name"))
+        rec_mod.delete(_json_object(body).get("name"))
         return self._send(HTTPStatus.OK, {"recipes": list(rec_mod.load_all().values())})
 
     def _post_folder(self, body):
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         folder_fn = gui_hook("run_folder_operation", run_folder_operation)
 
         def folder_job():
@@ -404,7 +404,7 @@ class SystemRoutesMixin:
         return self._send(HTTPStatus.OK, {"ok": True})
 
     def _post_recent_forget(self, body):
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         recent_cls = gui_hook("RecentFiles", None)
         if recent_cls is None:
             from pdfmanager.server.common import RecentFiles as recent_cls
@@ -412,7 +412,7 @@ class SystemRoutesMixin:
         return self._send(HTTPStatus.OK, {"ok": True, "removed": removed})
 
     def _post_recent_failed(self, body):
-        data = json.loads(body or b"{}")
+        data = _json_object(body)
         target = self.opened.get(str(data.get("id", ""))) if self.opened is not None else None
         if target is None:
             raise UserError("that file is no longer available")
@@ -425,7 +425,7 @@ class SystemRoutesMixin:
         return self._send(HTTPStatus.OK, {"ok": True})
 
     def _post_recent_restore(self, body):
-        items = json.loads(body or b"{}").get("items")
+        items = _json_object(body).get("items")
         recent_cls = gui_hook("RecentFiles", None)
         if recent_cls is None:
             from pdfmanager.server.common import RecentFiles as recent_cls

@@ -546,6 +546,18 @@ def _child_text(el, name):
     return ""
 
 
+def _text_color(da):
+    """The part of a default appearance ("0 0 1 rg /Helv 12 Tf") that sets the
+    colour of the words; black when it has none."""
+    found = re.findall(r"(?<![\w.])((?:\d*\.?\d+\s+){1,4})(g|rg|k)(?!\w)", da)
+    counts = {"g": 1, "rg": 3, "k": 4}
+    for numbers, operator in reversed(found):
+        numbers = numbers.split()[-counts[operator]:]
+        if len(numbers) == counts[operator]:
+            return f"{' '.join(numbers)} {operator}"
+    return "0 g"
+
+
 def _annotation(writer, page, el, tag, name):
     """A PDF annotation (with an appearance) for an XFDF element."""
     rect = _attr_nums(el.get("rect"))
@@ -556,6 +568,8 @@ def _annotation(writer, page, el, tag, name):
     subtype = ELEMENTS[tag]
     annot = markup._base(writer, page.indirect_reference, subtype, rect, color,
                          el.get("title") or "", _contents(el))
+    if tag == "freetext" and not _hex_color(el.get("color")):
+        del annot["/C"]  # (the colour of a text box's frame or ground, not of its words)
     annot[NameObject("/NM")] = TextStringObject(name)
     for attr, key in (("date", "/M"), ("creationdate", "/CreationDate")):
         if el.get(attr):
@@ -691,7 +705,7 @@ def _annotation(writer, page, el, tag, name):
         resources = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/Helv"): DictionaryObject({
             NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
             NameObject("/BaseFont"): NameObject("/Helvetica"), NameObject("/Encoding"): NameObject("/WinAnsiEncoding")})})})
-        content = f"BT 0 g /Helv {f(size)} Tf " + " ".join(body) + " ET"
+        content = f"BT {_text_color(da)} /Helv {f(size)} Tf " + " ".join(body) + " ET"
     elif tag == "stamp":
         label = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", el.get("icon") or el.get("subject") or "Draft")
         stamp = markup.stamp_annotation(writer, page, page.indirect_reference,
