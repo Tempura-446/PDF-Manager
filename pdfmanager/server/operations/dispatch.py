@@ -98,7 +98,15 @@ def _op_resize(ctx: FileOpContext):
 @_register_op("crop")
 def _op_crop(ctx: FileOpContext):
     mm = [_num(ctx.opts.get(k), float, 0) * core.POINTS_PER_MM for k in ("left", "bottom", "right", "top")]
-    core.crop(ctx.src, ctx.out, mm, _pages(ctx.opts), ctx.password)
+    pages = _pages(ctx.opts)
+    core.crop(ctx.src, ctx.out, mm, pages, ctx.password)
+    if _bool(ctx.opts.get("remove")):
+        from pdfmanager import crop
+
+        total = len(core.open_pdf(ctx.out).pages)
+        left = crop.remove_outside(ctx.out, ctx.out, sorted({n + 1 for n in core.parse_page_ranges(pages, total)})
+                                   if pages else None)
+        ctx.notes.append(f"{ctx.src.name}: " + (crop.left_words(left) or "what was cut off is no longer in the file"))
 
 
 @_register_op("nup")
@@ -243,9 +251,8 @@ def _op_redact(ctx: FileOpContext):
         f"{ctx.src.name}: " + (
             f"blacked out {sum(found.values())} area{'s' if sum(found.values()) != 1 else ''} "
             f"on page{'s' if len(found) != 1 else ''} {_pages_list(list(found))}"
-            + _redact_extra(found) if found
-            else "nothing matched, so nothing was blacked out"
-        )
+            if found else "nothing matched, so nothing was blacked out"
+        ) + _redact_extra(found)
     )
     if getattr(found, "proof", None):
         ctx.notes.append(redact.proof_words(found.proof))
@@ -365,7 +372,8 @@ def _op_sanitize(ctx: FileOpContext):
         for key, label in (("metadata", "document details"),
                            ("javascript", "scripts/actions"),
                            ("attachments", "attachments"),
-                           ("comments", "comments"))
+                           ("comments", "comments"),
+                           ("pages", "pages that no reader shows"))
         if (n := counts[key])
     ]
     ctx.notes.append(f"{ctx.src.name}: removed " + (", ".join(found) if found else "nothing (none found)"))
@@ -1044,7 +1052,8 @@ def _redact_request(opts):
 # -- true redaction --
 def _redact_extra(report):
     """What the notes add to "blacked out N areas": pages that became
-    pictures although the content was to be removed, and bookmarks."""
+    pictures although the content was to be removed, bookmarks, and pages
+    in the file that nobody sees."""
     pictures = getattr(report, "pictures", {})
     bits = []
     if pictures:
@@ -1055,6 +1064,9 @@ def _redact_extra(report):
     if getattr(report, "bookmarks", 0):
         n = report.bookmarks
         bits.append(f"blacked out the words in {n} bookmark{'s' if n != 1 else ''}")
+    if getattr(report, "unseen", 0):
+        n = report.unseen
+        bits.append(f"left out {n} page{'s' if n != 1 else ''} in the file that no reader shows")
     return "".join("; " + b for b in bits)
 
 

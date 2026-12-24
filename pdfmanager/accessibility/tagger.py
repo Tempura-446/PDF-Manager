@@ -7,7 +7,7 @@ from collections import Counter
 from io import BytesIO
 from pathlib import Path
 
-from pdfmanager import core, looks, progress, workers
+from pdfmanager import core, layout, looks, progress, workers
 from pdfmanager.accessibility.geometry import (
     ARTIFACT, ARTIFACT_BACKGROUND, ARTIFACT_FOOTER, ARTIFACT_HEADER, UNMARKED,
     BOOKMARK_PAGES, CAPTION, DEFAULT_LANG, LANG_RE, NUMBERED_HEADING, PAGE_NUMBER, TABLE_CAPTION,
@@ -15,7 +15,7 @@ from pdfmanager.accessibility.geometry import (
 )
 from pdfmanager.accessibility.layout import (
     _Block, _Item, _Line, _Seg, _aligned_grid, _body_size, _lines,
-    _mark_page_furniture, _may_have_tables, _page_segments, _plumber_tables,
+    _mark_page_furniture, _may_have_tables, _page_segments, _tables_on,
     _reading_order, _ruled_grid, _text_blocks, _text_direction, guess_language,
 )
 from pdfmanager.accessibility.scanner import (
@@ -744,37 +744,70 @@ def _clear_tags(pdf):
                 del annot["/StructParent"]
 
 
-def _step(done, pages, what, start=0.5):
-    """Progress: reading the pages, then (from ``start``) tagging them."""
-    page, pages = divmod(done, max(pages, 1)), max(pages, 1)
-    progress.report(fraction_in_part=start + (1 - start) * page[1] / pages if page[0] else page[1] / (2 * pages))
-    progress.say(f"{what} page {done % max(pages, 1) + 1} of {pages}")
-
-
-class Tabling:
-    """Finds the tables of single pages, for workers.py: what takes longest
-    in a long file. (Pages that turn out not to be worth it are searched too:
-    that is known only after the page before has been tagged.)"""
+class Reading:
+    """Reads single pages for their tags, for workers.py: the parts of their
+    lines and their tables, which take longest in a long file."""
 
     def __init__(self, path, password):
-        from pdfmanager import tables
-
-        self.tables, self.plumber = tables, tables._open(path, password)
+        core.PDFIUM_LOCK.acquire()
+        try:
+            self.doc = _open_pdfium(path, password)
+        except BaseException:
+            core.PDFIUM_LOCK.release()
+            raise
 
     def close(self):
-        self.tables.close(self.plumber)
-
-    def find(self, pages):
-        return [self.one(index, view) for index, view in pages]
-
-    def one(self, index, view):
         try:
-            page = self.plumber.pages[index]
-            found = _plumber_tables(page, view)
+            self.doc.close()
+        finally:
+            core.PDFIUM_LOCK.release()
+
+    def read(self, pages):
+        return [self.one(*page) for page in pages]
+
+    def one(self, index, rotation, box, rects):
+        """``rects``: the places of the page's links, {annotation: rectangle}."""
+        progress.check()
+        page = self.doc[index]
+        textpage = page.get_textpage()
+        try:
+            turn = _text_direction(textpage)
+            view = _View(box, rotation if turn is None else turn)
+            links = {}
+            for annotation, rect in rects.items():
+                try:
+                    links[annotation] = " ".join(textpage.get_text_bounded(*rect).split())
+                except Exception as _exc:  # a damaged rectangle: described by its address
+                    logging.getLogger("zpdf").debug("tagger.Reading: %s", _exc)
+            segs, found = _page_segments(textpage, view), []
+            if segs:
+                try:
+                    plain = layout.Plain(page, textpage)
+                    if plain.chars and _may_have_tables(segs, len(plain.shapes)):
+                        found = _tables_on(plain, view)
+                except (core.PdfManagerError, ArithmeticError, LookupError, TypeError, ValueError) as _exc:
+                    logging.getLogger("zpdf").debug("tagger.Reading: no tables on page %d: %s", index + 1, _exc)
+            return {"view": view, "size": view.size, "links": links, "segs": segs, "tables": found}
+        finally:
+            textpage.close()
             page.close()
-            return found
-        except Exception:  # pdfplumber trips on some damaged pages
-            return []
+
+
+def _to_read(index, obj):
+    """What Reading.one needs to know of a page."""
+    rects = {}
+    for number, annot in _annotations(obj):
+        if str(annot.get("/Subtype", "")) == "/Link":
+            try:
+                r = [float(v) for v in annot.Rect]
+                rects[number] = min(r[0], r[2]), min(r[1], r[3]), max(r[0], r[2]), max(r[1], r[3])
+            except Exception as _exc:  # a damaged rectangle: described by its address
+                logging.getLogger("zpdf").debug("tagger._to_read: %s", _exc)
+    box = [float(v) for v in _inherited(obj, "/MediaBox") or [0, 0, 612, 792]]
+    return index, int(_num(_inherited(obj, "/Rotate"), 0)), box, rects
+
+
+READ = 0.7  # how much of the work is done once the pages are read
 
 
 def _tag_pages(pdf, path, password, alt, result):
@@ -782,35 +815,11 @@ def _tag_pages(pdf, path, password, alt, result):
     reading order, per-page writing info, text sample for the language)."""
     import pikepdf
 
-    pages = []
-    with core.PDFIUM_LOCK:
-        doc = _open_pdfium(path, password)
-        try:
-            for i, page in enumerate(pdf.pages):
-                _step(i, len(pdf.pages), "reading")
-                obj = page.obj
-                pdfium_page = doc[i]
-                textpage = pdfium_page.get_textpage()
-                turn = _text_direction(textpage)
-                if turn is None:
-                    turn = int(_num(_inherited(obj, "/Rotate"), 0))
-                view = _View(_inherited(obj, "/MediaBox") or [0, 0, 612, 792], turn)
-                links = {}
-                for index, annot in _annotations(obj):
-                    if str(annot.get("/Subtype", "")) == "/Link":
-                        try:
-                            r = [float(v) for v in annot.Rect]
-                            text = textpage.get_text_bounded(min(r[0], r[2]), min(r[1], r[3]),
-                                                             max(r[0], r[2]), max(r[1], r[3]))
-                            links[index] = " ".join(text.split())
-                        except Exception as _exc:  # a damaged rectangle: described by its address
-                            logging.getLogger("zpdf").debug("tagger._tag_pages: %s", _exc)
-                pages.append({"view": view, "size": view.size, "links": links,
-                              "segs": _page_segments(textpage, view)})
-                textpage.close()
-                pdfium_page.close()
-        finally:
-            doc.close()
+    asked = [_to_read(i, page.obj) for i, page in enumerate(pdf.pages)]
+    pages = workers.over(
+        workers.how_many(len(asked), 0.045), "pdfmanager.accessibility.tagger:Reading", (str(path), password),
+        lambda crew: [page for run in crew.map("read", workers.runs(asked, crew.size), what="reading page",
+                                               part=(0, READ)) for page in run])
     _mark_page_furniture(pages)
     body = _body_size(pages)
     sample = " ".join(s.text for p in pages[:30] for s in p["segs"] if s.role is None)
@@ -819,54 +828,35 @@ def _tag_pages(pdf, path, password, alt, result):
     inside = _single_use_forms(pdf)
     stripped = set(inside)  # their old marks go when they're tagged inside
     elements, infos = [], []
-    asked = [(i, info["view"]) for i, info in enumerate(pages) if info["segs"]]
-    crew_size = workers.how_many(len(asked), 0.2)
-    searched, search = {}, None
-    try:
-        if crew_size > 1:
-            answers = workers.over(crew_size, "pdfmanager.accessibility.tagger:Tabling", (str(path), password),
-                                   lambda crew: [found for run in crew.map("find", workers.runs(asked, crew.size),
-                                                                           part=(0.5, 0.9)) for found in run])
-            searched = {i: found for (i, _), found in zip(asked, answers)}
-        else:
-            search = Tabling(path, password)
-    except core.PdfManagerError:
-        pass  # can't be read for tables
-    try:
-        for i, page in enumerate(pdf.pages):
-            _step(len(pdf.pages) + i, len(pdf.pages), "tagging", 0.5 if search is not None else 0.9)
-            info = pages[i]
-            obj = page.obj
-            resources = _inherited(obj, "/Resources") or pikepdf.Dictionary()
-            try:
-                instructions = pikepdf.parse_content_stream(page)
-            except (pikepdf.PdfError, ValueError, TypeError):
-                result["untagged_pages"].append(i + 1)
-                infos.append(None)
-                continue
-            units = _Scanner(resources, fonts, forms, inside).run(instructions)
-            found = []
-            if _may_have_tables(info["segs"], units):
-                found = search.one(i, info["view"]) if search is not None else searched.get(i, [])
-            tagger = _PageTagger(i, page, info["view"], info["segs"], units, found, body)
-            tagger.link_texts = info["links"]
-            tagger.run(_annotations(obj))
-            texts = alt.get(i + 1, [])
-            for n, fig in enumerate(tagger.figures):
-                if n < len(texts) and texts[n]:
-                    fig.alt = texts[n]
-                if not fig.alt:
-                    result["figures_without_alt"].append(i + 1)
-            elements.extend(tagger.elements)
-            infos.append({"units": units, "tagger": tagger})
-            _strip_xobjects((resources.get("/XObject") or {}), stripped)
-            for unit in units:
-                if unit.kind == "tagged-form":  # the forms these draw are tagged as a whole
-                    _strip_xobjects((unit.xobj.get("/Resources") or {}).get("/XObject") or {},
-                                    stripped)
-    finally:
-        if search is not None:
-            search.close()
+    for i, page in enumerate(pdf.pages):
+        progress.report(i, len(pdf.pages), "tagging page", fraction_in_part=READ + (1 - READ) * i / len(pdf.pages))
+        info = pages[i]
+        obj = page.obj
+        resources = _inherited(obj, "/Resources") or pikepdf.Dictionary()
+        try:
+            instructions = pikepdf.parse_content_stream(page)
+        except (pikepdf.PdfError, ValueError, TypeError):
+            result["untagged_pages"].append(i + 1)
+            infos.append(None)
+            continue
+        units = _Scanner(resources, fonts, forms, inside).run(instructions)
+        found = info["tables"] if _may_have_tables(info["segs"], sum(1 for u in units if u.kind == "path")) else []
+        tagger = _PageTagger(i, page, info["view"], info["segs"], units, found, body)
+        tagger.link_texts = info["links"]
+        tagger.run(_annotations(obj))
+        texts = alt.get(i + 1, [])
+        for n, fig in enumerate(tagger.figures):
+            if n < len(texts) and texts[n]:
+                fig.alt = texts[n]
+            if not fig.alt:
+                result["figures_without_alt"].append(i + 1)
+        elements.extend(tagger.elements)
+        infos.append({"units": units, "tagger": tagger})
+        _strip_xobjects((resources.get("/XObject") or {}), stripped)
+        for unit in units:
+            if unit.kind == "tagged-form":  # the forms these draw are tagged as a whole
+                _strip_xobjects((unit.xobj.get("/Resources") or {}).get("/XObject") or {},
+                                stripped)
     _heading_levels([e for e in _walk(elements) if e.S == "P"])
     pages_info = {"infos": infos}
     return elements, pages_info, sample

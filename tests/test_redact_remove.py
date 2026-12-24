@@ -466,8 +466,14 @@ def test_pages_that_cant_be_edited_become_pictures(tmp_path):
     c.showPage()
     c.save()
     out = tmp_path / "out.pdf"
-    report = redact.redact(src, out, terms=["John Smith"])
-    assert report == {1: 1, 2: 1}
+    assert redact.redact(src, out, terms=["John Smith"]).pictures == {}  # (a standard encoding can be)
+    with pikepdf.open(src) as pdf:
+        for font in pdf.pages[0].Resources.Font.values():
+            if font.Subtype == "/Type0":
+                font.Encoding = pikepdf.Name("/Our-Own-H")
+        pdf.save(tmp_path / "own.pdf")
+    report = redact.redact(tmp_path / "own.pdf", out, terms=["John Smith"], boxes={0: [(70, 690, 300, 715)]})
+    assert list(report) == [1, 2]
     assert list(report.pictures) == [1] and "encoding" in report.pictures[1]
     assert text(out, 0).strip() == ""  # a picture now
     assert "Also" in text(out, 1) and "Smith" not in text(out, 1)
@@ -757,10 +763,11 @@ def test_r001_stopword_and_short_token_filtering():
 
 
 def test_r002_axis_line_clipped_and_complex_intersecting_paths_fallback_to_raster(tmp_path):
-    """R-002: Simple axis-aligned rules crossing a box are cleanly clipped so the
-    inner segment is removed; partially intersecting filled shapes, curves,
-    diagonal lines, and multi-segment polygons conservatively fall back to
-    rasterization so no vector geometry remains recoverable."""
+    """R-002: Simple axis-aligned rules and plain rectangles crossing a box are
+    cleanly clipped so the part inside is removed; curves, diagonal lines, and
+    other polygons that go under a box conservatively fall back to
+    rasterization so no vector geometry remains recoverable. (More on shapes:
+    test_redact_shapes.py.)"""
     box = (90, 590, 130, 630)
 
     # 1. Axis-aligned horizontal rule crossing box -> clipped cleanly, stays vector
@@ -776,15 +783,20 @@ def test_r002_axis_line_clipped_and_complex_intersecting_paths_fallback_to_raste
     # Original unclipped 50..300 line is split into 50..90 and 130..300
     assert b"50 610 m" in body and b"90 610 l" in body and b"130 610 m" in body and b"300 610 l" in body
 
-    # 2. Partially intersecting filled rectangle -> falls back to rasterization
+    # 2. Partially intersecting filled rectangle -> only what is outside the box stays
     rect_pdf = raw_content_pdf(
         tmp_path / "partial_rect.pdf",
         b"q 1 0 0 rg 100 600 80 20 re f Q",
     )
     rect_out = tmp_path / "partial_rect_out.pdf"
     rep_rect = redact.redact(rect_pdf, rect_out, boxes={0: [box]})
-    assert 1 in rep_rect.pictures
-    assert b"100 600 80 20 re" not in everything_in(rect_out)
+    assert rep_rect.pictures == {}
+    left = everything_in(rect_out)
+    assert b"100 600 80 20 re" not in left and b"100 600" not in left  # its hidden end can't be told
+    with pikepdf.open(str(rect_out)) as pdf:
+        points = [tuple(map(float, i.operands)) for i in pikepdf.parse_content_stream(pdf.pages[0])
+                  if str(i.operator) in ("m", "l")]
+    assert sorted(points) == [(130, 600), (130, 620), (180, 600), (180, 620)]
 
     # 3. Partially intersecting Bezier curve (e.g. vector signature) -> falls back to rasterization
     curve_pdf = raw_content_pdf(

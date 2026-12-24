@@ -38,6 +38,13 @@ export const Tabs = (Base) => class extends Base {
     return run;
   }
 
+  /** _serial for what rewrites the document and shows it again. While one
+   *  waits or runs (changing), Ctrl+Z waits for it (_undoSoon). */
+  _rewrite(fn) {
+    this.changing = (this.changing || 0) + 1;
+    return this._serial(fn).finally(() => { this.changing--; });
+  }
+
   async openFile(file, password = null) {
     const name = file.name || "document.pdf";
     if (/\.(dxf|dwg)$/i.test(name)) {

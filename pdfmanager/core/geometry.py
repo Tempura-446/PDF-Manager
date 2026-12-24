@@ -5,11 +5,14 @@ import re
 from pathlib import Path
 
 from pypdf import PageObject, PdfWriter, Transformation
+from pypdf.errors import PyPdfError
 from pypdf.generic import ArrayObject, DictionaryObject, FloatObject, NameObject, NumberObject, RectangleObject, StreamObject
 
 from pdfmanager import progress
 from pdfmanager.errors import PdfCorruptError, PdfManagerError
 from pdfmanager.pageranges import parse_page_ranges
+from pdfmanager.fieldlooks import draw_typed_text
+from pdfmanager.core.carry import carry_over, copy_bookmarks, copy_title, keep_layers
 from pdfmanager.core.io import (
     PAPER_SIZES, POINTS_PER_INCH, POINTS_PER_MM,
     _own_contents, _reorder_pages, _shared_objects, _write, _writer_from_pages,
@@ -65,6 +68,9 @@ def _visible_box(page):
         )
     except (TypeError, ValueError, KeyError, IndexError, AttributeError):
         c_left, c_bottom, c_right, c_top = m_left, m_bottom, m_right, m_top
+    # (Any two opposite corners may be given.)
+    m_left, m_right, c_left, c_right = *sorted((m_left, m_right)), *sorted((c_left, c_right))
+    m_bottom, m_top, c_bottom, c_top = *sorted((m_bottom, m_top)), *sorted((c_bottom, c_top))
     left, bottom = max(m_left, c_left), max(m_bottom, c_bottom)
     right, top = min(m_right, c_right), min(m_top, c_top)
     if right <= left or top <= bottom:  # a crop box outside the page: ignore it
@@ -205,7 +211,7 @@ def arrange(path, output, plan, inserts=(), password=None):
                 raise PdfManagerError("rotation must be a multiple of 90 degrees")
             wanted.append((source, page, turn % 360))
     if all(source == 0 for source, _, _ in wanted):
-        writer = _writer_from_pages(readers[0], [page for _, page, _ in wanted])
+        writer = _writer_from_pages(readers[0], [page for _, page, _ in wanted], whole=True)
     else:
         writer = PdfWriter()
         where = {}  # (file, page) -> index among the pages appended
@@ -219,6 +225,7 @@ def arrange(path, output, plan, inserts=(), password=None):
         _reorder_pages(writer, [where[(source, page)] for source, page, _ in wanted])
         if readers[0].metadata:
             writer.add_metadata({k: v for k, v in readers[0].metadata.items() if isinstance(v, str)})
+        carry_over(writer, [(readers[source], page) for source, page, _ in wanted], readers[0])
     # A copied page is its own page dictionary: turning it leaves the other alone.
     for page, (_, _, turn) in zip(writer.pages, wanted):
         if turn:
@@ -373,16 +380,12 @@ def _impose(path, password, sheets, sheet_size, cols, rows, fill=0.95, slot_dx=N
     Optional ``slot_dx`` is a list of ``(dx_slot0, dx_slot1, ...)`` point
     offsets per sheet (used for booklet creep compensation).
     Links, form fields and comments move with their page; links to other
-    pages point to the sheet that holds that page."""
+    pages and bookmarks point to the sheet that holds that page."""
     sw, sh = sheet_size
     cell_w, cell_h = sw / cols, sh / rows
     # Work on a copy so pages can be normalised without touching the reader.
-    source = clone_document(open_pdf(path, password))
-    shared = _shared_objects(source)
-    page_numbers = {p.indirect_reference.idnum: i for i, p in enumerate(source.pages)}
-    for page in source.pages:
-        _own_contents(page, shared)
-        _retarget_links(page, page_numbers)
+    reader = open_pdf(path, password)
+    source = _source_of_pages(reader)
     writer = PdfWriter()
     sheet_of = {}  # page -> the sheet it is on
     for n, cells in enumerate(sheets):
@@ -407,6 +410,9 @@ def _impose(path, password, sheets, sheet_size, cols, rows, fill=0.95, slot_dx=N
             op = Transformation().translate(-float(box.left), -float(box.bottom)).scale(s, s).translate(x, y)
             sheet.merge_transformed_page(src, op)  # also moves the annotations
     _resolve_links(writer, sheet_of)
+    keep_layers(writer, source)
+    copy_bookmarks(writer, reader, sheet_of)
+    copy_title(writer, reader)
     return writer
 
 
@@ -534,10 +540,39 @@ def booklet(
 _LINK_TARGET = NameObject("/PdfmTargetPage")
 
 
-def _retarget_links(page, page_numbers):
+def _source_of_pages(reader):
+    """A copy of the reader's document whose pages can be changed one by one
+    and merged into others (then: ``_resolve_links``)."""
+    source = clone_document(reader)
+    draw_typed_text(reader, source)
+    shared = _shared_objects(source)
+    page_numbers = {p.indirect_reference.idnum: i for i, p in enumerate(source.pages)}
+    named = _named_pages(source, page_numbers)
+    for page in source.pages:
+        _own_contents(page, shared)
+        _retarget_links(page, page_numbers, named)
+    return source
+
+
+def _named_pages(writer, page_numbers):
+    """{name: 0-based page} of the places that links go to by name (as in
+    most files from LaTeX and InDesign)."""
+    try:
+        places = writer.named_destinations
+    except (PyPdfError, AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return {}
+    pages = {}
+    for name, place in places.items():
+        page = place.raw_get("/Page") if "/Page" in place else None
+        if getattr(page, "idnum", None) in page_numbers:
+            pages[str(name)] = page_numbers[page.idnum]
+    return pages
+
+
+def _retarget_links(page, page_numbers, named):
     """Replace links to other pages with a placeholder page number, so
     merging doesn't drag whole pages along; ``_resolve_links`` points them
-    at the right sheet afterwards. Named destinations can't be kept."""
+    at the right sheet afterwards. ``named``: see ``_named_pages``."""
     annots = page.get("/Annots")
     if annots is None:
         return
@@ -556,11 +591,13 @@ def _retarget_links(page, page_numbers):
                 target = None
                 if isinstance(dest, ArrayObject) and dest and hasattr(dest[0], "idnum"):
                     target = page_numbers.get(dest[0].idnum)
+                elif isinstance(dest, (str, bytes)):
+                    target = named.get(dest if isinstance(dest, str) else dest.decode("latin-1"))
                 for key in ("/Dest", "/A"):
                     if key in annot:
                         del annot[key]
                 if target is None:
-                    continue  # named or broken destination: drop the link
+                    continue  # it goes nowhere: drop the link
                 annot[_LINK_TARGET] = NumberObject(target)
         keep.append(ref)
     page[NameObject("/Annots")] = keep

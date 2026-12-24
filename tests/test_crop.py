@@ -69,7 +69,7 @@ def test_crop_pages_odd_even_and_permanent_trim(tmp_path):
     p2 = r_trim.pages[1]
     assert float(p2.mediabox.width) == pytest.approx(100.0, abs=0.5)
     assert float(p2.mediabox.height) == pytest.approx(200.0, abs=0.5)
-    assert b"re W n" in p2.get_contents().get_data()
+    # (That what is cut off is gone, and the rest shows: test_crop_remove.py.)
 
 
 def test_http_crop_endpoint_and_booklet_live_preview(tmp_path):

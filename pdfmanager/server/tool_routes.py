@@ -11,8 +11,8 @@ from pathlib import Path
 
 from pdfmanager import applog, filefacts, progress
 from pdfmanager.server.common import (
-    EXPECTED_ERRORS, UserError, _bool, _download_headers, _file_mentions, _parse_multipart,
-    _safe_name, gui_hook, lazy_module,
+    EXPECTED_ERRORS, UserError, _bool, _download_headers, _file_mentions, _keep_protected,
+    _parse_multipart, _safe_name, gui_hook, lazy_module,
 )
 
 accessibility = lazy_module("pdfmanager.accessibility")
@@ -125,8 +125,7 @@ class ToolRoutesMixin:
             src, out = Path(tmp) / "file.pdf", Path(tmp) / "redacted.pdf"
             src.write_bytes(uploads[0][2])
             report = redact.redact(src, out, boxes=boxes, password=password, method=method)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)  # stays protected
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         summary = {"areas": sum(report.values()), "pages": list(report),
                    "pictures": {str(k): v for k, v in report.pictures.items()}}
@@ -280,6 +279,7 @@ class ToolRoutesMixin:
                 fix_hairlines=float(fields.get("fix_hairlines") or 0.0),
                 convert_rgb_to_cmyk=(fields.get("convert_rgb_to_cmyk") == "true"),
             )
+            _keep_protected(src, dst, fields.get("password"))
             return self._send(
                 HTTPStatus.OK,
                 dst.read_bytes(),
@@ -430,6 +430,7 @@ class ToolRoutesMixin:
                 src_pdf, out_pdf, page_num, bubbles, dst_lang,
                 password=password, comic_caps=comic_caps, use_ai=use_ai,
             )
+            _keep_protected(src_pdf, out_pdf, password)
             pdf_bytes = out_pdf.read_bytes()
         return self._send(HTTPStatus.OK, pdf_bytes, "application/pdf", _download_headers(out_name))
 

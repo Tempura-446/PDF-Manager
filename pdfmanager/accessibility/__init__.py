@@ -70,7 +70,7 @@ from pdfmanager.accessibility.scanner import (
 from pdfmanager.accessibility.layout import (
     _Block, _Item, _Line, _Seg, _aligned_grid, _body_size, _continues,
     _gaps, _lines, _mark_page_furniture, _marker, _may_have_tables,
-    _normalise, _page_segments, _plumber_tables, _reading_order, _rows,
+    _normalise, _page_segments, _reading_order, _rows,
     _ruled_grid, _text_blocks, _text_direction, guess_language,
 )
 from pdfmanager.accessibility.tagger import (
@@ -79,7 +79,7 @@ from pdfmanager.accessibility.tagger import (
     _add_bookmarks, _annot_box, _annotations, _clear_tags, _figures,
     _finish_document, _first_drawn, _grow, _heading_levels, _heading_style,
     _is_tagged, _link_text, _open_pdfium, _open_pikepdf, _parse_alt,
-    _prune, _sample_text, _save, _set_title, _step, _tag_pages, _title_of,
+    _prune, _sample_text, _save, _set_title, _tag_pages, _title_of,
     _unview, _walk, _write_tree, autotag, tag_summary,
 )
 from pdfmanager.accessibility.checker import (

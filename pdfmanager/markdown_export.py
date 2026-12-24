@@ -153,8 +153,8 @@ def _format_list_item(segments, links):
     ordered = m.group(1)
     if ordered and ordered.isdigit():
         return "ol", f"{int(ordered)}. {body}"
-    if ordered:
-        return "ol", f"1. {body}"
+    if ordered:  # Markdown numbers its lists in figures only: "b)" stays as it is written
+        return "ul", f"- {raw[:m.end()].strip()} {body}"
     return "ul", f"- {body}"
 
 

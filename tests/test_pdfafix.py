@@ -11,7 +11,7 @@ from reportlab.pdfgen import canvas
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from pdfmanager import archive, core, fonts, pdfacheck, pdfafix  # noqa: E402
+from pdfmanager import archive, core, fonts, pdfacheck, pdfafix, pdfafonts  # noqa: E402
 
 
 def passes(path, level="2"):
@@ -101,7 +101,7 @@ def test_a_protected_file_comes_out_unprotected_pdfa(tmp_path):
     assert not core.open_pdf(out).is_encrypted and passes(out)
 
 
-def test_cmyk_colours_are_brought_to_the_rgb_profile(tmp_path):
+def test_cmyk_colours_stay_and_get_a_profile(tmp_path):
     c = canvas.Canvas(str(tmp_path / "a.pdf"))
     c.setFillColorCMYK(0.2, 0.5, 0, 0)
     c.rect(72, 500, 100, 50, fill=1)
@@ -132,8 +132,9 @@ def test_an_embedded_font_needs_nothing_more(tmp_path):
 
 # -- fonts that aren't in the file -----------------------------------------------------
 
-has_like = {kind: pdfafix.stand_in(name) is not None
+has_like = {kind: pdfafonts.stand_in(name) is not None
             for kind, name in (("sans", "Helvetica"), ("serif", "Times-Bold"), ("mono", "Courier"))}
+needs_like = pytest.mark.skipif(not has_like["sans"], reason="needs Arial or Liberation Sans")
 
 
 @pytest.mark.skipif(not all(has_like.values()), reason="needs Arial/Times New Roman/Courier New or Liberation")
@@ -163,20 +164,31 @@ def test_a_standard_font_is_embedded_from_the_computers_own(tmp_path, font):
     assert abs(ink_a[:, 1].max() - ink_b[:, 1].max()) <= 3, "the line ends where it did"
 
 
-def test_a_font_with_no_stand_in_stops_the_conversion_and_says_which(tmp_path, monkeypatch):
-    monkeypatch.setattr(pdfafix, "stand_in", lambda name: None)
+def test_without_any_font_installed_it_stops_and_says_which(tmp_path, monkeypatch):
+    monkeypatch.setattr(fonts, "_font_index", lambda: [])
     with pytest.raises(pdfafix.CannotConvert, match="Helvetica.*isn't embedded") as caught:
         pdfafix.convert(text_pdf(tmp_path / "a.pdf"), tmp_path / "out.pdf")
     assert caught.value.reasons and not (tmp_path / "out.pdf").exists()
 
 
-def test_a_stand_in_of_other_widths_is_not_used(tmp_path, monkeypatch):
-    import reportlab
+def embedded_font(path):
+    """(name, {code: width}) of the one font in a file, and that its program agrees."""
+    rows = program_widths(path)
+    assert rows and all(abs(inside - said) <= 1 for _, _, inside, said in rows)
+    return rows[0][0], {code: said for _, code, _, said in rows}
 
-    vera = Path(reportlab.__file__).parent / "fonts" / "Vera.ttf"   # wider than Helvetica
-    monkeypatch.setattr(pdfafix, "stand_in", lambda name: (str(vera), 0))
-    with pytest.raises(pdfafix.CannotConvert, match="Helvetica"):
-        pdfafix.convert(text_pdf(tmp_path / "a.pdf"), tmp_path / "out.pdf")
+
+@needs_like
+def test_a_font_of_other_widths_is_fitted_and_said(tmp_path, monkeypatch):
+    """Nothing as wide as the file's font: the nearest one, each letter drawn
+    as wide as the file says."""
+    monkeypatch.setattr(pdfafonts, "stand_in", lambda name: None)
+    src, notes = text_pdf(tmp_path / "a.pdf", "Helvetica", "Wide mill 42"), []
+    out = pdfafix.convert(src, tmp_path / "out.pdf", notes=notes)
+    assert passes(out) and core.extract_text(out).strip() == "Wide mill 42"
+    _, widths = embedded_font(out)
+    assert widths[ord("W")] == 944 and widths[ord("i")] == 222 and widths[ord("m")] == 833, "Helvetica's own"
+    assert any("Helvetica" in n and "fitted to the same widths" in n for n in notes), notes
 
 
 def test_transparency_in_pdfa_1_says_to_use_2(tmp_path):
@@ -198,7 +210,7 @@ def test_to_pdfa_needs_no_ghostscript_and_says_how(tmp_path):
 
 def test_to_pdfa_turns_to_ghostscript_for_what_zpdf_cant_fix(tmp_path, monkeypatch):
     called = []
-    monkeypatch.setattr(pdfafix, "stand_in", lambda name: None)
+    monkeypatch.setattr(fonts, "_font_index", lambda: [])
     monkeypatch.setattr(archive, "find_ghostscript", lambda: "gs")
     monkeypatch.setattr(archive, "_ghostscript_pdfa", lambda *a, **k: called.append(a) or Path(a[1]))
     archive.to_pdfa(text_pdf(tmp_path / "a.pdf"), tmp_path / "out.pdf")
@@ -260,9 +272,6 @@ def refused(src, tmp_path, match):
     assert not (tmp_path / "out.pdf").exists()
 
 
-needs_like = pytest.mark.skipif(not has_like["sans"], reason="needs Arial or Liberation Sans")
-
-
 @needs_like
 def test_a_letter_the_engine_cant_name_stops_it(tmp_path):
     encoding = pikepdf.Dictionary(BaseEncoding=pikepdf.Name.WinAnsiEncoding,
@@ -273,9 +282,11 @@ def test_a_letter_the_engine_cant_name_stops_it(tmp_path):
 
 @needs_like
 @pytest.mark.parametrize("direct, in_pattern", [(False, False), (True, False), (False, True)])
-def test_a_font_with_its_own_wider_letters_is_never_swapped(tmp_path, direct, in_pattern):
+def test_a_font_with_its_own_wider_letters_keeps_them(tmp_path, direct, in_pattern):
     font = arial(FirstChar=32, LastChar=126, Widths=[600] * 95)
-    refused(font_pdf(tmp_path / "a.pdf", font, direct=direct, in_pattern=in_pattern), tmp_path, "Helvetica")
+    src = font_pdf(tmp_path / "a.pdf", font, direct=direct, in_pattern=in_pattern)
+    _, widths = embedded_font(pdfafix.convert(src, tmp_path / "out.pdf"))
+    assert {w for w in widths.values() if w} == {600}, "no line moves"
 
 
 @needs_like
@@ -287,13 +298,14 @@ def test_a_font_written_straight_into_the_page_is_embedded_too(tmp_path):
 
 
 @needs_like
-def test_a_wide_space_is_checked_like_any_letter(tmp_path):
+def test_a_wide_space_stays_as_wide(tmp_path):
     encoding = pikepdf.Dictionary(BaseEncoding=pikepdf.Name.WinAnsiEncoding, Differences=[200, pikepdf.Name.space])
     widths = [278] * 224
     widths[200 - 32] = 1000
     font = dict(Subtype=pikepdf.Name.TrueType, BaseFont=pikepdf.Name.Helvetica, Encoding=encoding,
                 FirstChar=32, LastChar=255, Widths=widths)
-    refused(font_pdf(tmp_path / "a.pdf", font, b"(\\310\\310) Tj"), tmp_path, "Helvetica")
+    out = pdfafix.convert(font_pdf(tmp_path / "a.pdf", font, b"(\\310\\310) Tj"), tmp_path / "out.pdf")
+    assert embedded_font(out)[1][200] == 1000
 
 
 @needs_like
@@ -390,7 +402,8 @@ def test_one_cmyk_colour_doesnt_rewrite_the_pictures(tmp_path):
     with pikepdf.open(out) as pdf:
         assert pdf.pages[0].Resources.XObject.Im.read_raw_bytes() == before
         content = pdf.pages[0].Contents.read_bytes()
-    assert b" k" not in content and b"rg" in content and any("CMYK" in n for n in notes)
+        assert "/DefaultCMYK" in pdf.pages[0].Resources.ColorSpace
+    assert b"0.2 0.5 0 0 k" in content and any("CMYK" in n for n in notes)
 
 
 def test_lzw_and_smoothing_are_really_gone(tmp_path):
@@ -457,8 +470,8 @@ MONO_SHORT = Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf")
 def test_a_fixed_width_font_keeps_its_widths_inside_the_font_too(tmp_path, monkeypatch):
     """Fixed-width fonts (Courier New) list one width for all their glyphs;
     the subset must carry it in the font's own units."""
-    real = pdfafix.stand_in
-    monkeypatch.setattr(pdfafix, "stand_in",
+    real = pdfafonts.stand_in
+    monkeypatch.setattr(pdfafonts, "stand_in",
                         lambda name: (str(MONO_SHORT), 0) if "Courier" in name else real(name))
     out = pdfafix.convert(text_pdf(tmp_path / "a.pdf", "Courier-Bold", "Total 176.16"), tmp_path / "out.pdf")
     rows = program_widths(out)
@@ -539,3 +552,164 @@ def test_protecting_a_pdfa_file_drops_its_pdfa_claim(tmp_path):
     assert "pdfaid:part" not in meta
     from pdfmanager import filefacts
     assert not filefacts.facts(locked, password="secret").get("pdfa")
+
+
+# -- what veraPDF found in files the check had called good ---------------------------------
+
+def changed(path, change):
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        change(pdf)
+        pdf.save()
+    return path
+
+
+def one(pdf, kind):
+    return next(o for o in pdf.objects if isinstance(o, pikepdf.Dictionary) and o.get("/Subtype") == kind)
+
+
+def objections(path, level="2"):
+    return [i["message"] for i in pdfacheck.check(path, level=f"{level}b", engine="builtin")["issues"]]
+
+
+def test_an_incomplete_list_of_letters_goes(tmp_path):
+    def add(pdf):
+        one(pdf, "/CIDFontType2").FontDescriptor.CIDSet = pdf.make_stream(b"\x40")
+    src = changed(cid_page(tmp_path / "a.pdf"), add)
+    assert any("CIDSet" in m for m in objections(src))
+    assert passes(pdfafix.convert(src, tmp_path / "out.pdf"))
+
+
+def test_how_codes_lead_to_letters_is_said(tmp_path):
+    src = changed(cid_page(tmp_path / "a.pdf"), lambda pdf: one(pdf, "/CIDFontType2").__delitem__("/CIDToGIDMap"))
+    assert any("CIDToGIDMap" in m for m in objections(src))
+    assert passes(pdfafix.convert(src, tmp_path / "out.pdf"))
+
+
+def test_widths_that_contradict_the_font_are_put_right_inside_it(tmp_path):
+    def widen(pdf):
+        one(pdf, "/CIDFontType2").W = pikepdf.Array([1, pikepdf.Array([900, 900, 900, 900])])
+    src = changed(cid_page(tmp_path / "a.pdf"), widen)
+    assert any("other widths" in m for m in objections(src))
+    out = pdfafix.convert(src, tmp_path / "out.pdf")
+    assert passes(out) and core.extract_text(out).strip() == "Hello"
+
+
+def test_the_sign_for_no_such_letter_isnt_shown_but_the_page_looks_the_same(tmp_path):
+    from pdfmanager import looks
+
+    def odd(pdf):
+        pdf.pages[0].Contents = pdf.make_stream(b"BT /F1 24 Tf 2 Tc 20 40 Td <000100000002> Tj [<0003> 20 <00000004>] TJ ET")
+    src = changed(cid_page(tmp_path / "a.pdf"), odd)
+    assert any(".notdef" in m for m in objections(src))
+    out = pdfafix.convert(src, tmp_path / "out.pdf")
+    assert passes(out) and not looks.changed_pages(src, out)
+
+
+def test_a_symbolic_font_with_an_encoding_keeps_its_own_table(tmp_path):
+    """What subset fonts of old printer drivers look like: codes 1, 2, 3, and names for them."""
+    from reportlab.pdfbase.ttfonts import TTFontFile
+
+    import reportlab
+
+    face = TTFontFile(str(Path(reportlab.__file__).parent / "fonts" / "Vera.ttf"))
+    program = face.makeSubset([ord(c) for c in "xHelo"])   # code 1 is H, 2 is e ...
+    pdf, name = pikepdf.new(), pikepdf.Name
+    page = pdf.add_blank_page(page_size=(300, 100))
+    page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=pikepdf.Dictionary(
+        Type=name.Font, Subtype=name.TrueType, BaseFont=name("/AAAAAA+Vera"), FirstChar=1, LastChar=4,
+        Widths=[round(face.charWidths[ord(c)]) for c in "Helo"],
+        Encoding=pikepdf.Dictionary(Type=name.Encoding, BaseEncoding=name.WinAnsiEncoding,
+                                    Differences=[1, name.H, name.e, name.l, name.o]),
+        FontDescriptor=pdf.make_indirect(pikepdf.Dictionary(
+            Type=name.FontDescriptor, FontName=name("/AAAAAA+Vera"), Flags=4, FontBBox=[0, -200, 1000, 900],
+            ItalicAngle=0, Ascent=900, Descent=-200, CapHeight=700, StemV=80,
+            FontFile2=pdf.make_stream(program, Length1=len(program)))))))
+    page.Contents = pdf.make_stream(b"BT /F1 24 Tf 20 40 Td <0102030304> Tj ET")
+    pdf.save(tmp_path / "a.pdf")
+    assert any("table of codes" in m for m in objections(tmp_path / "a.pdf"))
+    out = archive.to_pdfa(tmp_path / "a.pdf", tmp_path / "out.pdf", engine="builtin")
+    assert passes(out) and core.extract_text(out).strip() == "Hello"
+
+
+def test_a_pictures_own_metadata_goes(tmp_path):
+    def add(pdf):
+        pdf.pages[0].Resources.XObject.Im.Metadata = pdf.make_stream(
+            b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            b'<rdf:Description xmlns:c="http://camera.example/" c:mood="fine"/></rdf:RDF></x:xmpmeta>',
+            Type=pikepdf.Name.Metadata, Subtype=pikepdf.Name.XML)
+    src = changed(picture_pdf(tmp_path / "a.pdf"), add)
+    assert any("metadata of a picture" in m for m in objections(src))
+    assert passes(pdfafix.convert(src, tmp_path / "out.pdf"))
+
+
+def test_settings_for_a_press_and_unnamed_layers_are_tidied(tmp_path):
+    name = pikepdf.Name
+
+    def add(pdf):
+        page = pdf.pages[0]
+        page.Resources.ExtGState = pikepdf.Dictionary(G=pikepdf.Dictionary(Type=name.ExtGState, TR=name.Identity))
+        page.Contents = pdf.make_stream(b"/G gs " + page.Contents.read_bytes())
+        layer = pdf.make_indirect(pikepdf.Dictionary(Type=name.OCG, Name=pikepdf.String("Plan")))
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=[layer], D=pikepdf.Dictionary(Order=[]))
+    src = changed(picture_pdf(tmp_path / "a.pdf"), add)
+    assert len(objections(src)) > 1
+    assert passes(pdfafix.convert(src, tmp_path / "out.pdf"))
+
+
+def test_cmyk_in_a_blending_group_and_a_gradient_gets_the_profile_too(tmp_path):
+    name = pikepdf.Name
+
+    def add(pdf):
+        page = pdf.pages[0]
+        page.Group = pikepdf.Dictionary(S=name.Transparency, CS=name.DeviceCMYK)
+        page.Resources.Shading = pikepdf.Dictionary(S=pikepdf.Dictionary(
+            ShadingType=2, ColorSpace=name.DeviceCMYK, Coords=[0, 0, 400, 0],
+            Function=pikepdf.Dictionary(FunctionType=2, Domain=[0, 1], N=1, C0=[1, 0, 0, 0], C1=[0, 1, 0, 0])))
+        page.Contents = pdf.make_stream(b"/S sh")
+    src = changed(picture_pdf(tmp_path / "a.pdf"), add)
+    out = archive.to_pdfa(src, tmp_path / "out.pdf", engine="builtin")   # (checks the look as well)
+    assert passes(out)
+    with pikepdf.open(out) as pdf:
+        assert pdf.pages[0].Group.CS[0] == "/ICCBased"
+
+
+def test_transparency_that_is_only_said_goes_for_pdfa_1(tmp_path):
+    def add(pdf):
+        page = pdf.pages[0]
+        page.Group = pikepdf.Dictionary(S=pikepdf.Name.Transparency, CS=pikepdf.Name.DeviceRGB)
+        page.Resources.XObject.Im.SMask = pdf.make_stream(
+            b"\xff" * 50 + b"\0" * 50, Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image, Width=10, Height=10,
+            ColorSpace=pikepdf.Name.DeviceGray, BitsPerComponent=8)
+    src = changed(picture_pdf(tmp_path / "a.pdf"), add)
+    out = archive.to_pdfa(src, tmp_path / "out.pdf", level="1", engine="builtin")
+    assert passes(out, "1")
+
+
+asian = pytest.mark.skipif(not any(pdfafonts._face(f, False, False, strict=False) for f in pdfafonts.ASIAN["Japan1"][1]),
+                           reason="needs a Japanese font")
+
+
+@asian
+@pytest.mark.parametrize("encoding, text", [("UniJIS-UCS2-H", "\u8acb\u6c42\u66f8 No. 42"), ("90ms-RKSJ-H", "\u8acb\u6c42\u66f8 42")])
+def test_a_japanese_font_that_isnt_in_the_file_is_fitted(tmp_path, encoding, text):
+    name, pdf = pikepdf.Name, pikepdf.new()
+    page = pdf.add_blank_page(page_size=(400, 100))
+    page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=pikepdf.Dictionary(
+        Type=name.Font, Subtype=name.Type0, BaseFont=name("/KozMinPro-Regular"), Encoding=name("/" + encoding),
+        DescendantFonts=[pdf.make_indirect(pikepdf.Dictionary(
+            Type=name.Font, Subtype=name.CIDFontType0, BaseFont=name("/KozMinPro-Regular"), DW=1000, W=[1, 94, 500],
+            CIDSystemInfo=pikepdf.Dictionary(Registry=pikepdf.String("Adobe"), Ordering=pikepdf.String("Japan1"),
+                                             Supplement=2)))])))
+    data = text.encode("utf-16-be" if "UCS2" in encoding else "cp932")
+    page.Contents = pdf.make_stream(b"BT /F1 24 Tf 20 40 Td <" + data.hex().encode() + b"> Tj ET")
+    pdf.save(tmp_path / "a.pdf")
+    notes = []
+    out = archive.to_pdfa(tmp_path / "a.pdf", tmp_path / "out.pdf", engine="builtin", notes=notes)
+    assert passes(out) and core.extract_text(out).strip() == text
+    assert any("KozMinPro" in n and "fitted" in n for n in notes)
+
+
+def test_without_a_chinese_font_it_says_which_kind_is_needed(monkeypatch):
+    monkeypatch.setattr(fonts, "_font_index", lambda: [])
+    with pytest.raises(pdfafonts.NoFont, match="needs a Chinese font.*SimSun"):
+        pdfafonts._asian("STSong-Light", "GB1", {"\u4e2d"})

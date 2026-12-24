@@ -7,17 +7,17 @@ and render safe cross-platform target paths with collision avoidance and an
 undo manifest.
 """
 
-import logging
 import fnmatch
+import io
+import logging
 import json
 import re
 import shutil
 from datetime import datetime
 from pathlib import Path
 
-from pypdf import PdfWriter
-
-from pdfmanager import appdata, core
+from pdfmanager import appdata, core, risks
+from pdfmanager.engines import atomic_write_bytes
 
 _FORBIDDEN_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _RESERVED_NAMES = {
@@ -323,22 +323,27 @@ def plan_filing(files, rules, *, base_dir=None, password=None):
     return plan
 
 
+_XMP_NAMES = {"title": "dc:title", "author": "dc:creator", "subject": "dc:description", "keywords": "pdf:Keywords"}
+
+
 def _write_metadata(path, metadata, password=None):
-    if not metadata:
+    """Set the title, author, subject or keywords in the file at ``path``;
+    everything else about it stays, its password included. A signed file is
+    left as it is: any change would break its signature."""
+    fields = {str(k).lower(): str(v) for k, v in (metadata or {}).items()
+              if v is not None and str(k).lower() in _XMP_NAMES}
+    if not fields or risks.signed(path, password):
         return
-    reader = core.open_pdf(path, password=password)
-    writer = PdfWriter()
-    for p in reader.pages:
-        writer.add_page(p)
-    existing = dict(reader.metadata or {})
-    mapping = {"title": "/Title", "author": "/Author", "subject": "/Subject", "keywords": "/Keywords"}
-    for k, v in metadata.items():
-        pdf_key = mapping.get(str(k).lower())
-        if pdf_key and v is not None:
-            existing[pdf_key] = str(v)
-    writer.add_metadata(existing)
-    with open(path, "wb") as fh:
-        writer.write(fh)
+    done = io.BytesIO()
+    with core.open_pikepdf(path, password) as pdf:
+        if "/Metadata" in pdf.Root:  # where viewers look first
+            with pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False) as details:
+                for name, value in fields.items():
+                    details[_XMP_NAMES[name]] = [value] if name == "author" else value
+        for name, value in fields.items():
+            pdf.docinfo["/" + name.capitalize()] = value
+        pdf.save(done, encryption=pdf.is_encrypted)  # (True: protected as it was)
+    atomic_write_bytes(path, done.getvalue())
 
 
 def default_undo_path():
@@ -348,23 +353,24 @@ def default_undo_path():
 def apply_filing(plan, *, undo_path=None, password=None):
     """Execute a filing ``plan``, recording an undo manifest so ``undo_filing()`` can roll back."""
     moves = []
-    for entry in plan:
-        if not entry.get("matched"):
-            continue
-        src = Path(entry["src"])
-        dst = Path(entry["dst"])
-        if not src.exists():
-            continue
-        if src.resolve() != dst.resolve():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(dst))
-            moves.append({"src": str(src), "dst": str(dst)})
-        if entry.get("metadata"):
-            _write_metadata(dst, entry["metadata"], password=password)
-
     manifest_path = Path(undo_path) if undo_path else default_undo_path()
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps({"moves": moves}, indent=2), encoding="utf-8")
+    try:
+        for entry in plan:
+            if not entry.get("matched"):
+                continue
+            src = Path(entry["src"])
+            dst = Path(entry["dst"])
+            if not src.exists():
+                continue
+            if src.resolve() != dst.resolve():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+                moves.append({"src": str(src), "dst": str(dst)})
+            if entry.get("metadata"):
+                _write_metadata(dst, entry["metadata"], password=password)
+    finally:  # what was moved can be moved back, also when the next file fails
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(json.dumps({"moves": moves}, indent=2), encoding="utf-8")
     return {"moved": len(moves), "undo_path": str(manifest_path), "moves": moves}
 
 

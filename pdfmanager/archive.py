@@ -2,7 +2,6 @@
 """Archiving and privacy: flatten forms and comments into the page, remove
 hidden data, and convert to PDF/A for long-term archiving."""
 
-import logging
 import os
 import re
 import shutil
@@ -15,6 +14,7 @@ from pathlib import Path
 from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject
 
 from pdfmanager import core, looks
+from pdfmanager.fieldlooks import _appearance, draw_typed_text
 
 # Annotation flags (PDF 32000-1, 12.5.3).
 HIDDEN, NO_VIEW = 2, 32
@@ -23,31 +23,6 @@ HIDDEN, NO_VIEW = 2, 32
 # --------------------------------------------------------------------------
 # Flatten
 # --------------------------------------------------------------------------
-
-def _appearance(annot):
-    """The normal appearance stream of an annotation, or None."""
-    ap = annot.get("/AP")
-    if ap is None:
-        return None
-    ap_obj = ap.get_object()
-    if not isinstance(ap_obj, DictionaryObject):
-        return None
-    normal = ap_obj.get("/N")
-    if normal is None:
-        return None
-    normal = normal.get_object()
-    if not isinstance(normal, DictionaryObject):
-        return None
-    if "/BBox" not in normal:  # a dictionary of states, e.g. a check box's /On and /Off
-        state = annot.get("/AS")
-        if state is None or state not in normal:
-            return None
-        sub = normal.get(state)
-        normal = sub.get_object() if sub is not None else None
-        if not isinstance(normal, DictionaryObject) or "/BBox" not in normal:
-            return None
-    return normal
-
 
 def _placement(form, rect):
     """Matrix that maps the appearance's (transformed) bounding box onto the
@@ -63,23 +38,6 @@ def _placement(form, rect):
     sx = (rx1 - rx0) / (bx1 - bx0) if bx1 > bx0 else 1
     sy = (ry1 - ry0) / (by1 - by0) if by1 > by0 else 1
     return sx, 0, 0, sy, rx0 - bx0 * sx, ry0 - by0 * sy
-
-
-def _text_values(reader, all_fields):
-    """{field name: value} of the filled-in text fields, or with
-    ``all_fields`` False only of those whose widget has nothing to draw."""
-    from pdfmanager.forms import _field_of, _inherited, _qualified_name
-
-    values = {}
-    for page in reader.pages:
-        for ref in page.get("/Annots") or []:
-            annot = ref.get_object()
-            if not isinstance(annot, DictionaryObject) or annot.get("/Subtype") != "/Widget":
-                continue
-            value = _inherited(annot, "/V")
-            if _inherited(annot, "/FT") == "/Tx" and value and (all_fields or _appearance(annot) is None):
-                values[_qualified_name(_field_of(annot))] = value
-    return values
 
 
 def _flatten_page(writer, page, forms, comments, number):
@@ -159,20 +117,8 @@ def flatten(path, output, forms=True, comments=True, password=None):
 
     reader = core.open_pdf(path, password)
     writer = core.clone_document(reader)
-    if forms and "/AcroForm" in writer._root_object:
-        # Give filled-in text fields an appearance first; some programs only
-        # store the value and leave drawing it to the viewer. Fields that
-        # have one keep it: pypdf's replacement would lose the border,
-        # background and text placement the file's producer drew.
-        try:
-            acroform = writer._root_object["/AcroForm"].get_object()
-            stale = bool(acroform.get("/NeedAppearances"))  # the viewer was to redraw them all
-            writer.set_need_appearances_writer(False)
-            values = _text_values(reader, all_fields=stale)
-            if values:
-                writer.update_page_form_field_values(None, values, auto_regenerate=False)
-        except Exception as _exc:
-            logging.getLogger("zpdf").debug("archive.flatten: %s", _exc)  # keep whatever appearances the file has
+    if forms:
+        draw_typed_text(reader, writer)
     total = len(writer.pages)
     for number, page in enumerate(writer.pages):
         progress.report(number, total, "page")
@@ -244,12 +190,14 @@ def sanitize(path, output, metadata=True, javascript=True, attachments=True, com
              password=None):
     """Remove hidden data. Returns a dict counting what was removed:
     metadata (document info and XMP), JavaScript and launch actions,
-    embedded files, and optionally comments (annotations other than links
-    and form fields)."""
+    embedded files, optionally comments (annotations other than links
+    and form fields), and, always, pages kept in the file that no reader
+    shows (counted as "pages")."""
     reader = core.open_pdf(path, password)
     writer = core.clone_document(reader)
     root = writer._root_object
-    counts = {"metadata": 0, "javascript": 0, "attachments": 0, "comments": 0}
+    counts = {"metadata": 0, "javascript": 0, "attachments": 0, "comments": 0,
+              "pages": core.drop_unseen_pages(writer)}
 
     if metadata:
         info = writer._info.get_object() if writer._info is not None else None
@@ -282,6 +230,9 @@ def sanitize(path, output, metadata=True, javascript=True, attachments=True, com
         if names is not None:
             counts["attachments"] += _drop(names, "/EmbeddedFiles")
         counts["attachments"] += _drop(root, "/AF", "/Collection")
+        for item in writer._objects:  # with a page, a picture, a comment...
+            if isinstance(item, DictionaryObject):
+                counts["attachments"] += _drop(item, "/AF")
 
     for page in writer.pages:
         if javascript:

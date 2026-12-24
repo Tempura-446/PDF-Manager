@@ -7,35 +7,28 @@ leaving the pages as they are:
   information), and names a colour profile (sRGB) for its colours;
 - scripts and, for parts 1 and 2, attached files are taken out;
 - protection is removed (PDF/A files can't be encrypted);
-- CMYK device colours are brought to RGB, so one profile covers the file;
+- CMYK colours stay as they are, with a profile saying which colours they
+  are (the ones the viewer shows: cmyk.py);
 - links and comments are set to print, none hidden;
 - LZW-packed streams are repacked, pictures aren't asked to be smoothed;
-- fonts that aren't in the file are embedded from the computer's own, but
-  only a font whose letters are as wide as the original's, so no line moves.
+- fonts that aren't in the file are embedded from the computer's own, letters
+  as wide as the original's so no line moves, and fonts that contradict
+  themselves are put right (pdfafonts.py).
 
-What it can't put right (a font with no such stand-in, transparency in
-PDF/A-1) stops it with CannotConvert, which says what stood in the way.
+What it can't put right (a font only its maker has the letters of,
+transparency in PDF/A-1) stops it with CannotConvert, which says what stood in the way.
 The result is checked with pdfacheck's own rules before it is handed over.
 """
 import datetime
 import shutil
+import struct
 import tempfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from pdfmanager import core, fonts
+from pdfmanager import core, icc, pdfafonts
 
 LEVELS = ("1", "2", "3")
-# Installed fonts with the same letter widths as the standard PDF fonts.
-SAME_WIDTHS = {
-    "helvetica": ("Arial", "Liberation Sans", "Arimo", "Nimbus Sans"),
-    "arial": ("Arial", "Liberation Sans", "Arimo"),
-    "times": ("Times New Roman", "Liberation Serif", "Tinos", "Nimbus Roman"),
-    "timesnewroman": ("Times New Roman", "Liberation Serif", "Tinos"),
-    "courier": ("Courier New", "Liberation Mono", "Cousine", "Nimbus Mono PS"),
-    "couriernew": ("Courier New", "Liberation Mono", "Cousine"),
-}
-WIDTH_SLACK = 2   # thousandths of the type size a stand-in's letter may differ by
 
 
 class CannotConvert(core.PdfManagerError):
@@ -46,333 +39,114 @@ class CannotConvert(core.PdfManagerError):
         super().__init__("; ".join(self.reasons))
 
 
-# --------------------------------------------------------------------------
-# Fonts
-# --------------------------------------------------------------------------
-
-def stand_in(name):
-    """(path, number in a collection) of an installed TrueType font to embed
-    for the font a PDF calls ``name``: the font itself when it's installed,
-    else one made to the same widths. None when there is none."""
-    bold, italic = fonts.font_style(name)
-    key, family = fonts.font_key(name), fonts.family_key(name)
-    index = fonts._font_index()
-    for entry in index:
-        if key and key in (entry[0], entry[1]):
-            return entry[5], entry[6]
-    for wanted in (family,) + tuple(SAME_WIDTHS.get(family, ())):
-        wanted = fonts.family_key(wanted)
-        for entry in index:
-            if fonts.family_key(entry[7]) == wanted and (entry[3], entry[4]) == (bold, italic):
-                return entry[5], entry[6]
-    return None
-
-
-def _code_chars(font):
-    """{character code: Unicode character} of a simple font, from its
-    encoding and the changes made to it."""
-    from reportlab.pdfbase import _fontdata
-
+def _older_profiles(pdf):
+    """PDF/A-1 knows colour profiles up to version 2 only."""
     import pikepdf
 
-    encoding = font.get("/Encoding")
-    base, changes = encoding, None
-    if isinstance(encoding, pikepdf.Dictionary):
-        base, changes = encoding.get("/BaseEncoding"), encoding.get("/Differences")
-    table = {"/WinAnsiEncoding": "WinAnsiEncoding", "/MacRomanEncoding": "MacRomanEncoding"}.get(
-        str(base) if base is not None else "", "StandardEncoding")
-    names = list(_fontdata.encodings[table])
-    code = 0
-    for item in (changes if changes is not None else []):
-        if isinstance(item, pikepdf.Name):
-            if 0 <= code < 256:
-                names[code] = str(item).lstrip("/")
-            code += 1
-        else:
-            code = int(item)
-    chars = {}
-    for code, glyph in enumerate(names):
-        char = fonts._glyph_char(glyph) if glyph else None
-        if char:
-            chars[code] = char
-    return chars
+    for thing in pdf.objects:
+        if isinstance(thing, pikepdf.Stream) and "/N" in thing and "/Subtype" not in thing:
+            try:
+                data = thing.read_bytes()
+                older = icc.version_2(data) if (icc.about(data) or [0])[0] > 2 else None
+            except (pikepdf.PdfError, ValueError, OverflowError, struct.error):
+                continue  # left for the check to judge
+            if older:
+                thing.write(older)
 
 
-def _original_widths(font):
-    """A function giving the width (thousandths) the file's font has for a
-    code: from its /Widths (its MissingWidth outside them), or for a
-    standard font without them the widths every reader knows. None when
-    neither is known."""
-    if "/Widths" in font and "/FirstChar" in font:
-        first = int(font.FirstChar)
-        table = {first + i: float(w) for i, w in enumerate(font.Widths)}
-        descriptor = font.get("/FontDescriptor")
-        missing = float(descriptor.get("/MissingWidth", 0)) if descriptor is not None else 0.0
-        return lambda code: table.get(code, missing)
-    from reportlab.pdfbase import pdfmetrics
-
-    name = fonts.strip_subset(str(font.get("/BaseFont", "")).lstrip("/"))
-    try:
-        widths = pdfmetrics.getFont(name).widths
-    except Exception:
-        return None
-    # reportlab's table is in WinAnsi order: by character, for any encoding.
-    by_char = {bytes([code]).decode("cp1252", "ignore"): w for code, w in enumerate(widths)}
-    chars = _code_chars(font)
-    return lambda code: float(by_char[chars[code]]) if chars.get(code) in by_char else None
-
-
-def _used_fonts(pdf):
-    """{object number: (font, the character codes shown with it)} for the
-    fonts text is shown with, across pages, the forms they draw and the
-    looks of annotations. A font written straight into a resource
-    dictionary is made an object of its own, so it can be told apart.
-    (Text in patterns and the like isn't looked for: a font used only
-    there is left as it is, and the check afterwards says so.)"""
+def _cid_fonts(pdf, level, used):
+    """Fonts with numbered letters: the file says how the numbers lead to the
+    font's own (the usual "they are the same" can't go without saying), and
+    lists the letters it holds (CIDSet) in PDF/A-1 only. Later parts don't
+    ask for the list, and object to one that isn't complete, as the lists of
+    most programs aren't."""
     import pikepdf
 
-    used, seen = {}, set()
-
-    def walk(stream, resources, depth=0):
-        if depth > 8 or not isinstance(resources, pikepdf.Dictionary):
-            return
-        font_of = resources.get("/Font")
-        font_of = font_of if isinstance(font_of, pikepdf.Dictionary) else None
-        current = None
-        try:
-            instructions = pikepdf.parse_content_stream(stream)
-        except Exception:
-            return
-        for operands, operator in instructions:
-            op = str(operator)
-            if op == "Tf" and operands:
-                key = str(operands[0])
-                current = font_of.get(key) if font_of is not None else None
-                if isinstance(current, pikepdf.Dictionary) and not current.is_indirect:
-                    current = font_of[key] = pdf.make_indirect(current)
-                if not isinstance(current, pikepdf.Dictionary):
-                    current = None
-                else:  # chosen, even if nothing is shown with it here
-                    used.setdefault(current.objgen, (current, set()))
-            elif op in ("Tj", "'", '"', "TJ") and current is not None and operands:
-                codes = used.setdefault(current.objgen, (current, set()))[1]
-                last = operands[-1]
-                for piece in (last if isinstance(last, pikepdf.Array) else [last]):
-                    if isinstance(piece, pikepdf.String):
-                        codes.update(bytes(piece))
-            elif op == "Do" and operands:
-                forms = resources.get("/XObject")
-                form = forms.get(str(operands[0])) if isinstance(forms, pikepdf.Dictionary) else None
-                if isinstance(form, pikepdf.Stream) and form.get("/Subtype") == "/Form" \
-                        and form.objgen not in seen:
-                    seen.add(form.objgen)
-                    walk(form, form.get("/Resources", resources), depth + 1)
-
-    form_fonts = pdf.Root.get("/AcroForm")
-    form_fonts = form_fonts.get("/DR") if isinstance(form_fonts, pikepdf.Dictionary) else None
-    for page in pdf.pages:
-        walk(page, page.get("/Resources"))
-        for annot in page.get("/Annots") or []:
-            looks = annot.get("/AP") if isinstance(annot, pikepdf.Dictionary) else None
-            for look in (looks.values() if isinstance(looks, pikepdf.Dictionary) else []):
-                for stream in ([look] if isinstance(look, pikepdf.Stream) else
-                               list(look.values()) if isinstance(look, pikepdf.Dictionary) else []):
-                    if isinstance(stream, pikepdf.Stream):
-                        walk(stream, stream.get("/Resources", form_fonts))
-    return used
-
-
-def _to_unicode(chars):
-    def utf16(char):
-        data = char.encode("utf-16-be")
-        return data.hex().upper()
-
-    lines = [f"<{code:02X}> <{utf16(char)}>" for code, char in sorted(chars.items())]
-    body = ""
-    for start in range(0, len(lines), 100):
-        chunk = lines[start:start + 100]
-        body += f"{len(chunk)} beginbfchar\n" + "\n".join(chunk) + "\nendbfchar\n"
-    return ("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
-            "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
-            "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
-            "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
-            + body + "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n").encode("ascii")
-
-
-def _sfnt_tables(program):
-    """{table name: offset} of a TrueType font program."""
-    import struct
-
-    return {program[12 + 16 * i:16 + 16 * i]: struct.unpack(">I", program[20 + 16 * i:24 + 16 * i])[0]
-            for i in range(struct.unpack(">H", program[4:6])[0])}
-
-
-def _true_metrics(face):
-    """Put right the advance widths reportlab keeps for subsetting. A font
-    lists widths for its first glyphs only when the rest share the last
-    one (every glyph of a fixed-width font); reportlab keeps that shared
-    width in thousandths, not the font's own units, and would write it
-    into the subset so: Courier New's letters came out 293 wide inside
-    the font and 600 in the PDF, which PDF/A doesn't allow."""
-    import struct
-
-    try:
-        listed = struct.unpack(">H", face.get_table("hhea")[34:36])[0]
-        shared = struct.unpack(">H", face.get_table("hmtx")[4 * (listed - 1):4 * listed - 2])[0]
-    except Exception:
-        return
-    for glyph in range(listed, len(face.hmetrics)):
-        face.hmetrics[glyph] = (shared, face.hmetrics[glyph][1])
-
-
-def _program_agrees(program, widths):
-    """Whether the subset gives every code the width the dictionary will say."""
-    import struct
-
-    try:
-        tables = _sfnt_tables(program)
-        units = struct.unpack(">H", program[tables[b"head"] + 18:tables[b"head"] + 20])[0]
-        first, count = struct.unpack(">HH", program[tables[b"cmap"] + 18:tables[b"cmap"] + 22])
-        glyphs = struct.unpack(f">{count}H", program[tables[b"cmap"] + 22:tables[b"cmap"] + 22 + 2 * count])
-        listed = struct.unpack(">H", program[tables[b"hhea"] + 34:tables[b"hhea"] + 36])[0]
-        for code, said in enumerate(widths):
-            glyph = glyphs[code - first]
-            at = tables[b"hmtx"] + 4 * min(glyph, listed - 1)
-            if abs(struct.unpack(">H", program[at:at + 2])[0] * 1000 / units - said) > 1:
-                return False
-        return True
-    except Exception:
-        return False
-
-
-def _embed(pdf, font, codes):
-    """Embed an installed font for the simple font ``font``, shown with the
-    character ``codes``; returns the family of the font used. Raises
-    ValueError, saying why, unless every one of those codes is known to
-    come out as the same letter, as wide as it was."""
-    import struct
-
-    import pikepdf
-    from reportlab.pdfbase.ttfonts import TTFontFile
-
-    name = fonts.strip_subset(str(font.get("/BaseFont", "")).lstrip("/")) or "a font"
-    descriptor = font.get("/FontDescriptor")
-    flags = int(descriptor.get("/Flags", 0)) if isinstance(descriptor, pikepdf.Dictionary) else 0
-    if flags & 4 or (font.get("/Subtype") == "/TrueType" and "/Encoding" not in font):
-        # Its codes mean what the font's own table says, and that font isn't here.
-        raise ValueError("it has its own table of letters, which only the font itself knows")
-    found = stand_in(name)
-    if found is None:
-        raise ValueError("no font with the same letter widths is installed")
-    chars = _code_chars(font)
-    face = TTFontFile(found[0], subfontIndex=found[1])
-    family = face.familyName.decode("latin-1", "replace") if isinstance(face.familyName, bytes) \
-        else str(face.familyName)
-    try:
-        licence = struct.unpack(">H", face.get_table("OS/2")[8:10])[0]
-    except Exception:
-        licence = 0
-    if licence & 0x0002 or licence & 0x0100:
-        raise ValueError(f"the installed {family} doesn't allow being put into documents")
-    original = _original_widths(font)
-    if original is None:
-        raise ValueError("the widths of its letters aren't known")
-
-    def width_of(char):
-        return round(face.charWidths.get(ord(char), face.defaultWidth))
-
-    space = width_of(" ") if 0x20 in face.charToGlyph else 0
-    widths = [space] * 256  # codes with no letter show the stand-in's space
-    for code, char in chars.items():
-        if len(char) == 1 and ord(char) in face.charToGlyph:
-            widths[code] = width_of(char)
-    # Chosen but not seen showing anything (it may, where the engine doesn't
-    # look): held to the plain letters, digits and signs.
-    for code in sorted(codes) or [c for c in range(32, 127) if c in chars]:
-        char = chars.get(code)
-        if not char or len(char) != 1:
-            raise ValueError(f"it shows a letter (code {code}) the engine can't name")
-        if ord(char) not in face.charToGlyph:
-            raise ValueError(f"the installed {family} has no {char!r}")
-        was = original(code)
-        if was is None or abs(widths[code] - was) > WIDTH_SLACK:
-            raise ValueError(f"the installed {family} has letters of other widths, which would "
-                             "move the text")
-    subset = [ord(chars[code]) if code in chars and len(chars[code]) == 1
-              and ord(chars[code]) in face.charToGlyph else 0x20 for code in range(256)]
-    _true_metrics(face)
-    program = face.makeSubset(subset)
-    if not _program_agrees(program, widths):
-        raise ValueError(f"the installed {family} couldn't be put into the file with its widths right")
-    tag = "".join(chr(65 + (sum(program[i::6]) + i) % 26) for i in range(6))
-    ps_name = face.name.decode("latin-1", "replace") if isinstance(face.name, bytes) else str(face.name)
-    base = pikepdf.Name(f"/{tag}+{ps_name}".replace(" ", ""))
-    file = pdf.make_stream(program, Length1=len(program))
-    new_descriptor = pdf.make_indirect(pikepdf.Dictionary(
-        Type=pikepdf.Name.FontDescriptor, FontName=base, Flags=4,  # symbolic: its own code table
-        FontBBox=[round(v) for v in face.bbox], ItalicAngle=face.italicAngle,
-        Ascent=round(face.ascent), Descent=round(face.descent), CapHeight=round(face.capHeight),
-        StemV=round(face.stemV), FontFile2=file))
-    for key in ("/Encoding", "/FontDescriptor", "/Widths", "/FirstChar", "/LastChar", "/ToUnicode"):
-        if key in font:
-            del font[key]
-    font.Type, font.Subtype, font.BaseFont = pikepdf.Name.Font, pikepdf.Name.TrueType, base
-    font.FirstChar, font.LastChar, font.Widths = 0, 255, widths
-    font.FontDescriptor = new_descriptor
-    font.ToUnicode = pdf.make_stream(_to_unicode(chars))
-    return family
-
-
-def _embed_fonts(pdf, notes, reasons):
-    """Embed the fonts text is shown with that aren't in the file. A font
-    that isn't seen to be used is left alone: the check afterwards objects
-    if it is used after all (in a pattern, say)."""
-    for font, codes in _used_fonts(pdf).values():
-        if font.get("/Subtype") not in ("/Type1", "/MMType1", "/TrueType"):
-            continue  # Type 0 fonts without their file, Type 3: the check reports them
-        descriptor = font.get("/FontDescriptor")
-        if descriptor is not None and any(k in descriptor for k in ("/FontFile", "/FontFile2", "/FontFile3")):
-            continue
-        name = fonts.strip_subset(str(font.get("/BaseFont", "")).lstrip("/")) or "a font"
-        try:
-            family = _embed(pdf, font, codes)
-        except Exception as exc:
-            reasons.append(f"the font {name} isn't embedded and can't be: {exc}")
-        else:
-            notes.append(f"embedded {family} for the font {name}")
-
-
-# --------------------------------------------------------------------------
-# The rest of the file
-# --------------------------------------------------------------------------
-
-def _cid_sets(pdf):
-    """PDF/A-1: a subset of a CID font says which glyphs it holds (CIDSet).
-    Browsers leave that out. For TrueType outlines, where the PDF's
-    numbers are the font's own glyph numbers, it is every glyph in the
-    embedded program."""
-    import struct
-
-    import pikepdf
-
+    codes = {pdfafonts.descendant(entry.font).objgen: entry.codes for entry in used.values()
+             if entry.font.get("/Subtype") == "/Type0"}
     for font in pdf.objects:
-        if not (isinstance(font, pikepdf.Dictionary) and font.get("/Subtype") == "/CIDFontType2"):
+        if not (isinstance(font, pikepdf.Dictionary)
+                and font.get("/Subtype") in ("/CIDFontType2", "/CIDFontType0")):
             continue
         descriptor = font.get("/FontDescriptor")
-        mapping = font.get("/CIDToGIDMap")
-        if not isinstance(descriptor, pikepdf.Dictionary) or "/FontFile2" not in descriptor \
-                or not (mapping is None or mapping == "/Identity"):
-            continue  # another numbering: left for the check to judge
-        try:
-            program = descriptor.FontFile2.read_bytes()
-            maxp = _sfnt_tables(program)[b"maxp"]
-            glyphs = struct.unpack(">H", program[maxp + 4:maxp + 6])[0]
-        except Exception:
+        if not isinstance(descriptor, pikepdf.Dictionary):
             continue
-        bits = bytearray(-(-glyphs // 8))
-        for glyph in range(glyphs):
-            bits[glyph // 8] |= 0x80 >> (glyph % 8)
+        if font.Subtype == "/CIDFontType2" and "/FontFile2" in descriptor and "/CIDToGIDMap" not in font:
+            font.CIDToGIDMap = pikepdf.Name.Identity
+        if level != "1":
+            if "/CIDSet" in descriptor:
+                del descriptor["/CIDSet"]
+            continue
+        try:
+            # (with those shown that the font has no shape for: a space, say)
+            held = pdfafonts.held_cids(font) | codes.get(font.objgen, set())
+        except Exception:
+            continue  # left for the check to judge
+        bits = bytearray(max(held) // 8 + 1)
+        for cid in held:
+            bits[cid // 8] |= 0x80 >> (cid % 8)
         descriptor.CIDSet = pdf.make_stream(bytes(bits))
+
+
+def _opaque(pdf):
+    """PDF/A-1 allows no transparency. Much of it is only said, not used:
+    pages and drawings declared see-through groups with nothing see-through
+    in them, soft masks that let everything or nothing through. That goes,
+    or becomes a plain mask, and nothing looks different."""
+    import pikepdf
+
+    def see_through(state):
+        mask = state.get("/SMask")
+        modes = state.get("/BM")
+        modes = list(modes) if isinstance(modes, pikepdf.Array) else [modes] if modes is not None else []
+        return (mask is not None and mask != "/None") or any(float(state.get(k, 1)) < 1 for k in ("/CA", "/ca")) \
+            or any(m not in ("/Normal", "/Compatible") for m in modes)
+
+    streams = [o for o in pdf.objects if isinstance(o, pikepdf.Stream)]
+    left = False
+    for obj in streams:
+        if obj.get("/Subtype") == "/Image" and isinstance(obj.get("/SMask"), pikepdf.Stream):
+            left = not _plain_mask(pdf, obj) or left
+        left = left or int(obj.get("/SMaskInData", 0)) > 0
+    states = [o for o in pdf.objects if isinstance(o, pikepdf.Dictionary) and o.get("/Type") == "/ExtGState"]
+    for _holder, resources in _resource_holders(pdf):
+        named = resources.get("/ExtGState")
+        states += [s for s in (named.values() if isinstance(named, pikepdf.Dictionary) else ())
+                   if isinstance(s, pikepdf.Dictionary)]
+    if left or any(see_through(s) for s in states):
+        return  # it is really used somewhere: the check says so
+    for obj in [page.obj for page in pdf.pages] + streams:
+        group = obj.get("/Group")
+        if isinstance(group, pikepdf.Dictionary) and group.get("/S") == "/Transparency":
+            del obj["/Group"]
+
+
+def _plain_mask(pdf, picture):
+    """Whether a picture's soft mask could be done without: it lets
+    everything through, or is only ever all or nothing (a stencil)."""
+    import numpy as np
+
+    import pikepdf
+
+    mask = picture.SMask
+    if "/Matte" in mask or "/Decode" in mask or int(mask.get("/BitsPerComponent", 8)) != 8:
+        return False
+    try:
+        values = np.frombuffer(mask.read_bytes(), dtype=np.uint8)
+    except pikepdf.PdfError:
+        return False
+    width, height = int(mask.Width), int(mask.Height)
+    if len(values) < width * height:
+        return False
+    values = values[:width * height].reshape(height, width)
+    if ((values > 2) & (values < 253)).any():
+        return False
+    del picture["/SMask"]
+    if (values < 128).any():
+        picture.Mask = pdf.make_stream(
+            np.packbits(values < 128, axis=1).tobytes(), Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image,
+            Width=width, Height=height, ImageMask=True, BitsPerComponent=1)
+    return True
 
 
 HIDDEN = 1 | 2 | 32   # invisible, hidden, not shown on screen
@@ -456,6 +230,208 @@ def _streams(pdf):
                 obj.write(obj.read_bytes())  # stored again without it (packed with Flate on saving)
             except pikepdf.PdfError:
                 pass  # can't be unpacked here: the check afterwards says so
+
+
+def _resource_holders(pdf):
+    """Everything in the file that can draw and says what with: pages (and the
+    branches of the page tree they take it from), forms, patterns, Type 3 fonts."""
+    import pikepdf
+
+    for obj in pdf.objects:
+        if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)):
+            resources = obj.get("/Resources")
+            if isinstance(resources, pikepdf.Dictionary):
+                yield obj, resources
+    defaults = pdf.Root.get("/AcroForm")
+    defaults = defaults.get("/DR") if isinstance(defaults, pikepdf.Dictionary) else None
+    if isinstance(defaults, pikepdf.Dictionary):
+        yield pdf.Root.AcroForm, defaults
+
+
+def _uses_cmyk(pdf):
+    """Whether anything in the file is in plain CMYK, which means no colour
+    in particular: a different one on every printer."""
+    import pikepdf
+
+    def named(value, depth=0):
+        if isinstance(value, pikepdf.Name):
+            return value in ("/DeviceCMYK", "/CMYK")
+        if depth > 6 or isinstance(value, pikepdf.Stream):
+            return False
+        if isinstance(value, pikepdf.Array):
+            return len(value) < 64 and any(named(v, depth + 1) for v in value)
+        if isinstance(value, pikepdf.Dictionary):
+            return any(named(v, depth + 1) for k, v in value.items()
+                       if k in ("/ColorSpace", "/CS", "/Group", "/Shading", "/Colorants", "/Process"))
+        return False
+
+    drawn = []
+    for obj in pdf.objects:
+        if isinstance(obj, pikepdf.Stream):
+            if named(obj.stream_dict.get("/ColorSpace")) or named(obj.stream_dict.get("/Group")):
+                return True
+            if obj.get("/Subtype") == "/Form" or "/PatternType" in obj:
+                drawn.append(obj)
+        elif isinstance(obj, pikepdf.Dictionary):
+            if any(named(obj.get(key)) for key in ("/ColorSpace", "/Group", "/Shading")):
+                return True
+            kinds = obj.get("/ColorSpace") if "/ProcSet" in obj or "/Font" in obj or "/XObject" in obj else None
+            if isinstance(kinds, pikepdf.Dictionary) and any(named(v) for v in kinds.values()):
+                return True
+            glyphs = obj.get("/CharProcs")
+            if isinstance(glyphs, pikepdf.Dictionary):
+                drawn += [g for g in glyphs.values() if isinstance(g, pikepdf.Stream)]
+        elif isinstance(obj, pikepdf.Array) and named(obj):
+            return True
+    for _holder, resources in _resource_holders(pdf):
+        kinds = resources.get("/ColorSpace")
+        if isinstance(kinds, pikepdf.Dictionary) and any(named(v) for v in kinds.values()):
+            return True
+        for kind in ("/Shading", "/Pattern"):
+            entries = resources.get(kind)
+            for entry in (entries.values() if isinstance(entries, pikepdf.Dictionary) else ()):
+                entry = entry.stream_dict if isinstance(entry, pikepdf.Stream) else entry
+                if named(entry):
+                    return True
+    for stream in [*pdf.pages, *drawn]:
+        try:
+            for step in pikepdf.parse_content_stream(stream, "k K BI ID EI"):
+                if not isinstance(step, pikepdf.ContentStreamInlineImage):
+                    return True
+                image = step.iimage.obj
+                if named(image.get("/ColorSpace", image.get("/CS"))):
+                    return True
+        except pikepdf.PdfError:
+            continue
+    return False
+
+
+def _colours(pdf, notes):
+    """Say which colours the file's CMYK stands for, and leave it alone."""
+    import pikepdf
+
+    from pdfmanager import cmyk
+
+    if not _uses_cmyk(pdf):
+        return
+    space = pdf.make_indirect(pikepdf.Array([pikepdf.Name.ICCBased, pdf.make_stream(
+        cmyk.profile(), N=4, Alternate=pikepdf.Name.DeviceCMYK)]))
+    for holder, resources in list(_resource_holders(pdf)):
+        spaces = resources.get("/ColorSpace")
+        if not isinstance(spaces, pikepdf.Dictionary):
+            resources.ColorSpace = spaces = pikepdf.Dictionary()
+        if "/DefaultCMYK" not in spaces:
+            spaces.DefaultCMYK = space
+    for obj in pdf.objects:
+        group = obj.get("/Group") if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)) else None
+        for group in (group, obj):
+            if isinstance(group, pikepdf.Dictionary) and group.get("/S") == "/Transparency" \
+                    and group.get("/CS") == "/DeviceCMYK":
+                group.CS = space
+        if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)) and "/ShadingType" in obj \
+                and obj.get("/ColorSpace") == "/DeviceCMYK":
+            obj.ColorSpace = space
+        # Overprinting "only the inks named" is for bare CMYK, not one with a profile.
+        if isinstance(obj, pikepdf.Dictionary) and obj.get("/OPM") == 1:
+            obj.OPM = 0
+    notes.append("the CMYK colours stay as they are, with a profile that says which colours they are")
+
+
+def _drawing_settings(pdf):
+    """Settings meant for one printing press, which PDF/A doesn't allow and no
+    screen shows: transfer functions that change nothing, halftones."""
+    import pikepdf
+
+    def tidy(state):
+        for key in ("/TR", "/TR2"):
+            curve = state.get(key)
+            same = curve in ("/Identity", "/Default") or (
+                isinstance(curve, pikepdf.Array) and all(c == "/Identity" for c in curve))
+            if curve is not None and same:
+                del state[key]
+        for key in ("/HTP", "/HT"):
+            if key in state:
+                del state[key]
+        if "/RI" in state and str(state.RI) not in INTENTS:
+            state.RI = pikepdf.Name.RelativeColorimetric
+
+    for obj in pdf.objects:
+        if isinstance(obj, pikepdf.Dictionary) and obj.get("/Type") == "/ExtGState":
+            tidy(obj)
+        elif isinstance(obj, pikepdf.Stream) and obj.get("/Subtype") == "/Image" \
+                and "/Intent" in obj and str(obj.Intent) not in INTENTS:
+            del obj["/Intent"]
+    for _holder, resources in _resource_holders(pdf):
+        states = resources.get("/ExtGState")
+        for state in (states.values() if isinstance(states, pikepdf.Dictionary) else ()):
+            if isinstance(state, pikepdf.Dictionary):
+                tidy(state)
+
+
+INTENTS = ("/RelativeColorimetric", "/AbsoluteColorimetric", "/Perceptual", "/Saturation")
+
+
+def _layers(pdf):
+    """Every layer and every set of layer settings has a name of its own, the
+    list of layers names them all, and none switches by itself."""
+    import pikepdf
+
+    layers = pdf.Root.get("/OCProperties")
+    if not isinstance(layers, pikepdf.Dictionary):
+        return
+    groups = [g for g in layers.get("/OCGs") or [] if isinstance(g, pikepdf.Dictionary)]
+    for number, group in enumerate(groups, 1):
+        if not str(group.get("/Name", "")):
+            group.Name = pikepdf.String(f"Layer {number}")
+    others = layers.get("/Configs")
+    configs = [c for c in [layers.get("/D"), *(others if isinstance(others, pikepdf.Array) else [])]
+               if isinstance(c, pikepdf.Dictionary)]
+    taken = set()
+
+    def listed(order, found, depth=0):
+        for item in order if depth < 20 else ():
+            if isinstance(item, pikepdf.Array):
+                listed(item, found, depth + 1)
+            elif isinstance(item, pikepdf.Dictionary):
+                found.add(item.objgen)
+        return found
+
+    for number, config in enumerate(configs, 1):
+        name = str(config.get("/Name", "")) or ("Layers" if number == 1 else f"Layers {number}")
+        while name in taken:
+            name += f" ({number})"
+        taken.add(name)
+        config.Name = pikepdf.String(name)
+        if "/AS" in config:
+            del config["/AS"]
+        order = config.get("/Order")
+        if isinstance(order, pikepdf.Array):
+            shown = listed(order, set())
+            for group in groups:
+                if group.is_indirect and group.objgen not in shown:
+                    order.append(group)
+
+
+def _inner_metadata(pdf):
+    """Pictures, fonts and pieces of a page can carry metadata of their own (a
+    camera's notes, an editing history), in words PDF/A doesn't know. Only
+    the document's own is kept."""
+    import pikepdf
+
+    def strip(value, depth=0):
+        if isinstance(value, (pikepdf.Dictionary, pikepdf.Stream)):
+            if isinstance(value.get("/Metadata"), pikepdf.Stream):
+                del value["/Metadata"]
+            inner = value.values() if isinstance(value, pikepdf.Dictionary) else value.stream_dict.values()
+        else:
+            inner = value
+        for item in inner if depth < 8 else ():
+            if isinstance(item, (pikepdf.Dictionary, pikepdf.Array)) and not item.is_indirect:
+                strip(item, depth + 1)
+
+    for obj in pdf.objects:
+        if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)) and obj.objgen != pdf.Root.objgen:
+            strip(obj)
 
 
 def _output_intent(pdf):
@@ -583,21 +559,29 @@ def _convert(path, output, level, password, notes):
         if counts.get("attachments"):
             notes.append(f"removed {counts['attachments']} attached file"
                          f"{'s' if counts['attachments'] != 1 else ''} (PDF/A-{level} allows none)")
-        before = pdfacheck.check(work, level=f"{level}b", engine="builtin")["issues"]
-        if any(i["message"].startswith("CMYK colours are used") for i in before):
-            core.convert_color(work, work, "rgb", images="cmyk")
-            notes.append("brought CMYK colours to RGB")
+        if counts.get("pages"):
+            notes.append(f"left out {counts['pages']} page{'s' if counts['pages'] != 1 else ''} "
+                         "in the file that no reader shows")
         reasons = []
         with pikepdf.open(work) as pdf:
-            _embed_fonts(pdf, notes, reasons)
+            used = pdfafonts.shown(pdf)
+            pdfafonts.embed_missing(pdf, used, notes, reasons, level)
             _annotations(pdf, notes, reasons)
             if reasons:
                 raise CannotConvert(reasons)
             _streams(pdf)
+            _drawing_settings(pdf)
+            _layers(pdf)
+            _inner_metadata(pdf)
+            _colours(pdf, notes)
             if level == "3":
                 _attachments(pdf)
             if level == "1":
-                _cid_sets(pdf)
+                _opaque(pdf)
+                _older_profiles(pdf)
+                pdfafonts.list_letters(pdf)
+            pdfafonts.mend(pdf, used, level)
+            _cid_fonts(pdf, level, used)
             _output_intent(pdf)
             _metadata(pdf, level, output.stem)
             pdf.save(result, min_version="1.4" if level == "1" else "1.7",

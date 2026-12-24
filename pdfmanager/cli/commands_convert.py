@@ -336,14 +336,16 @@ def run_redact(a, src, out, pw):
     found = redact.redact(src, out, terms=a.text or [], patterns=patterns, boxes=a.box or [],
                           case_sensitive=a.case_sensitive, whole_words=a.whole_words,
                           dpi=a.dpi, password=pw, method=method)
-    if not found:
-        return f"{out}  (nothing found to redact)"
     # -- true redaction --
     extra = "".join(f"; page {page} became a picture ({why})"
                     for page, why in getattr(found, "pictures", {}).items())
     if getattr(found, "bookmarks", 0):
         extra += f"; blacked out the words in {found.bookmarks} bookmark(s)"
+    if getattr(found, "unseen", 0):
+        extra += f"; left out {found.unseen} page(s) in the file that no reader shows"
     # -- end of true redaction --
+    if not found:
+        return f"{out}  (nothing found to redact{extra})"
     if getattr(found, "proof", None):
         print(f"  {redact.proof_words(found.proof)}")
     return f"{out}  ({sum(found.values())} area(s) on page(s) {', '.join(map(str, found))}{extra})"

@@ -1,16 +1,27 @@
 # Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
-"""Interactive visual page cropping with rotation-aware coordinates and scope selection.
+"""Crop pages to a frame drawn on them: rotation-aware coordinates, a choice
+of pages, and, if asked for, what is cut off removed from the file.
 
-Supports non-destructive cropping (updating /CropBox) and optional permanent
-trimming (clipping the content stream and shrinking /MediaBox + /CropBox).
+Without that, only what pages show changes (their /CropBox): the rest is
+still in the file, for anyone who looks for it or widens the frame again.
 """
 
-from pathlib import Path
+import io
 
-from pypdf import PageObject, PdfWriter
-from pypdf.generic import ArrayObject, DecodedStreamObject, FloatObject, NameObject
+from pypdf import PdfReader
+from pypdf.generic import ArrayObject, DictionaryObject, RectangleObject
 
-from pdfmanager import core
+from pdfmanager import core, trimcontent
+from pdfmanager.core.geometry import _visible_box
+
+
+class Cropped(list):
+    """The numbers of the cropped pages; ``left``: {number: why something
+    that was cut off is still in the file}, when it was to be removed."""
+
+    def __init__(self, pages=(), left=None):
+        super().__init__(pages)
+        self.left = dict(left or {})
 
 
 def visual_to_media_rect(visual_rect, media_box, rotation=0):
@@ -64,27 +75,6 @@ def resolve_scope_pages(total_pages, scope="page", page_num=1, pages_spec=None):
     return [n]
 
 
-def _clip_page_permanently(page, rect):
-    """Wrap page content stream with a clipping path for ``rect`` and shrink boxes."""
-    x0, y0, x1, y1 = rect
-    w, h = x1 - x0, y1 - y0
-    clip_prefix = f"q {x0:.3f} {y0:.3f} {w:.3f} {h:.3f} re W n\n".encode("ascii")
-    clip_suffix = b"\nQ\n"
-    existing = page.get_contents()
-    if existing is not None:
-        raw = existing.get_data()
-        stream = DecodedStreamObject()
-        stream.set_data(clip_prefix + raw + clip_suffix)
-        page[NameObject("/Contents")] = stream
-    box = ArrayObject([FloatObject(v) for v in rect])
-    page[NameObject("/MediaBox")] = box
-    page[NameObject("/CropBox")] = box
-    if "/TrimBox" in page:
-        page[NameObject("/TrimBox")] = box
-    if "/BleedBox" in page:
-        page[NameObject("/BleedBox")] = box
-
-
 def crop_pages(
     input_path,
     output_path,
@@ -95,37 +85,104 @@ def crop_pages(
     pages_spec=None,
     password=None,
     trim_permanently=False,
+    turned=0,
 ):
-    """Crop selected pages of ``input_path`` to visual-space ``rect`` ``[x0, y0, x1, y1]``
-    and write the result to ``output_path``. Returns the list of 1-based cropped pages."""
-    src = Path(input_path)
-    dst = Path(output_path)
-    reader = core.open_pdf(src, password=password)
+    """Crop selected pages of ``input_path`` to ``rect`` ``[x0, y0, x1, y1]``,
+    in points from the bottom left of a page as it is shown (``turned``: how
+    far the view is turned on top of the page's own rotation), and write the
+    result to ``output_path``. With ``trim_permanently``, what is cut off is
+    removed from the file. Returns the cropped pages (Cropped)."""
+    reader = core.open_pdf(input_path, password=password)
     total = len(reader.pages)
     if total == 0:
         raise core.PdfManagerError("document has no pages")
-    targets = set(resolve_scope_pages(total, scope=scope, page_num=page_num, pages_spec=pages_spec))
+    targets = resolve_scope_pages(total, scope=scope, page_num=page_num, pages_spec=pages_spec)
 
-    writer = PdfWriter()
-    for idx, page in enumerate(reader.pages, start=1):
-        out_page = writer.add_page(page)
-        if idx in targets:
-            mb = (
-                float(out_page.mediabox.left),
-                float(out_page.mediabox.bottom),
-                float(out_page.mediabox.right),
-                float(out_page.mediabox.top),
-            )
-            rot = int(out_page.get("/Rotate", 0) or 0)
-            media_rect = visual_to_media_rect(rect, mb, rotation=rot)
-            if trim_permanently:
-                _clip_page_permanently(out_page, media_rect)
+    writer = core.clone_document(reader)
+    for number in targets:
+        page = writer.pages[number - 1]
+        try:
+            frame = visual_to_media_rect(rect, tuple(_visible_box(page)), rotation=(page.rotation or 0) + int(turned or 0))
+        except core.PdfManagerError as exc:
+            if len(targets) == 1:
+                raise
+            raise core.PdfManagerError(f"page {number}: {exc} (it is smaller than the page you drew the frame on)") from None
+        page.cropbox = RectangleObject(frame)
+        for name in ("/TrimBox", "/BleedBox", "/ArtBox"):
+            if name in page:
+                del page[name]
+    core._write(writer, output_path)
+    if not trim_permanently:
+        return Cropped(targets)
+    return Cropped(targets, remove_outside(output_path, output_path, targets))
+
+
+def remove_outside(path, output, pages=None, password=None):
+    """Remove from the file what the pages (numbers; None: all) have outside
+    of what they show. Returns {number: why something is still there}."""
+    reader = core.open_pdf(path, password)
+    numbers = [n - 1 for n in pages] if pages is not None else range(len(reader.pages))
+    frames = {n: tuple(map(float, _visible_box(reader.pages[n]))) for n in numbers}
+    data, left, emptied = trimcontent.trim(path, password, frames)
+    from pdfmanager.redact import _drop_annotations, _prune_fields
+
+    writer = core.clone_document(PdfReader(io.BytesIO(data)))
+    widgets = set()
+    for number, frame in frames.items():
+        page = writer.pages[number]
+        x0, y0, x1, y1 = frame
+        page.mediabox = page.cropbox = RectangleObject(frame)
+        for name in ("/TrimBox", "/BleedBox", "/ArtBox"):
+            if name in page:
+                del page[name]
+        widgets |= _drop_annotations(page, lambda box: box[2] <= x0 or box[0] >= x1 or box[3] <= y0 or box[1] >= y1)
+    _prune_fields(writer, widgets)
+    _forget_descriptions(writer, emptied)
+    core._write(writer, output)
+    return {number + 1: why for number, why in sorted(left.items())}
+
+
+def left_words(left):
+    """What to tell about ``left`` (see remove_outside); "" for nothing."""
+    if not left:
+        return ""
+    where = "Page" if len(left) == 1 else "Pages"
+    return (f"{where} {', '.join(map(str, left))}: something that was cut off is still in the file, out of sight "
+            f"({'; '.join(dict.fromkeys(left.values()))}).")
+
+
+def _forget_descriptions(writer, emptied):
+    """In a tagged file, drop the texts that stand for parts of pages that
+    are gone (/Alt, /ActualText...). ``emptied``: {0-based page: numbers of
+    those parts}."""
+    tree = writer._root_object.get("/StructTreeRoot")
+    gone = {writer.pages[n].indirect_reference.idnum: marks for n, marks in emptied.items() if marks}
+    if tree is None or not gone:
+        return
+
+    def number(item):
+        return getattr(item.raw_get("/Pg"), "idnum", None) if "/Pg" in item else None
+
+    ahead, seen = [(tree.get_object(), None)], set()
+    while ahead:
+        node, page = ahead.pop()
+        if not isinstance(node, DictionaryObject) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        page = number(node) or page
+        kids = node.get("/K")
+        kids = kids.get_object() if kids is not None else None
+        marks = []
+        for kid in kids if isinstance(kids, ArrayObject) else [] if kids is None else [kids]:
+            kid = kid.get_object()
+            if isinstance(kid, DictionaryObject) and "/MCID" not in kid:
+                marks.append(None)  # another element, or a comment or field
+                ahead.append((kid, page))
+            elif isinstance(kid, DictionaryObject):
+                marks.append((number(kid) or page, int(kid["/MCID"])))
             else:
-                box = ArrayObject([FloatObject(v) for v in media_rect])
-                out_page[NameObject("/CropBox")] = box
-                if "/TrimBox" in out_page:
-                    out_page[NameObject("/TrimBox")] = box
-
-    with open(dst, "wb") as fh:
-        writer.write(fh)
-    return sorted(targets)
+                marks.append((page, int(kid)))
+        if marks and all(mark and mark[1] in gone.get(mark[0], ()) for mark in marks):
+            for key in ("/ActualText", "/Alt", "/E", "/T"):
+                if key in node:
+                    del node[key]

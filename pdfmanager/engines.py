@@ -82,6 +82,37 @@ def keep_size(pdf):
     return pdf
 
 
+def _read_fonts_once():
+    """Have pypdf read each font of an open document once: for every page it
+    reads all of the page's fonts again, which with large character tables
+    takes far longer than the text itself. (Only for documents that are
+    read; in one that is written a font can change.)"""
+    try:
+        from pypdf._page import Font
+        original = Font.from_font_resource.__func__
+    except (ImportError, AttributeError):  # another version of pypdf: the usual speed
+        return
+    if getattr(original, "_pdfm_once", False):
+        return
+
+    def once(cls, font, *args, **kwargs):
+        ref = getattr(font, "indirect_reference", None)
+        reader = getattr(ref, "pdf", None)
+        if args or kwargs or not isinstance(reader, PdfReader):
+            return original(cls, font, *args, **kwargs)
+        known = reader.__dict__.setdefault("_pdfm_fonts", {})
+        key = (ref.idnum, ref.generation)
+        if key not in known:
+            known[key] = original(cls, font)
+        return known[key]
+
+    once._pdfm_once = True
+    Font.from_font_resource = classmethod(once)
+
+
+_read_fonts_once()
+
+
 def _mended(path, password):
     """A reader on a copy of ``path`` mended by qpdf (as Repair does), for a
     file pypdf can't open: one cut short, or whose cross-reference table is

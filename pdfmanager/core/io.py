@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
 """Core PDF I/O, document cloning, inspection, text extraction, and bounded batch execution."""
 
+import contextlib
 import logging
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ logging.getLogger("pypdf.generic._link").addFilter(
     lambda record: "Annotation sizes differ" not in record.getMessage())
 
 from pdfmanager import progress
+from pdfmanager.core.carry import carry_over
 from pdfmanager.engines import _mended, atomic_write_file, keep_size, open_pdf, open_pikepdf  # noqa: F401
 from pdfmanager.errors import PdfCorruptError, PdfManagerError, PdfPasswordError  # noqa: F401
 from pdfmanager.pageranges import parse_page_ranges
@@ -44,13 +46,63 @@ PAPER_SIZES = {
 
 
 def _write(writer, output):
-    return atomic_write_file(output, writer.write, suffix=".tmp")
+    with _only_what_is_used(writer):
+        return atomic_write_file(output, writer.write, suffix=".tmp")
 
 
-def _writer_from_pages(reader, indices):
+@contextlib.contextmanager
+def _only_what_is_used(writer):
+    """While this lasts, ``writer`` writes only what the document leads to.
+    pypdf writes every object it holds: an attached file, a comment or a page
+    that a tool took out of the document would still be in the file, for
+    anyone who looks at its data."""
+    write_objects = getattr(writer, "_write_pdf_structure", None)
+    if write_objects is None:  # a finished file (see security.py)
+        yield
+        return
+
+    def write_used(stream):
+        everything = writer._objects
+        used = _used_objects(writer)
+        writer._objects = [obj if number in used else None for number, obj in enumerate(everything, 1)]
+        try:
+            return write_objects(stream)
+        finally:
+            writer._objects = everything
+
+    writer._write_pdf_structure = write_used  # (called when the links between pages are settled)
+    try:
+        yield
+    finally:
+        del writer._write_pdf_structure
+
+
+def _used_objects(writer):
+    """The numbers of the objects that can be reached from where a reader starts."""
+    used, seen = set(), set()
+    ahead = [writer._root_object.indirect_reference, getattr(writer, "_file_identifiers", None),
+             *(getattr(entry, "indirect_reference", None) for entry in (writer._info, writer._encrypt_entry))]
+    while ahead:
+        item = ahead.pop()
+        if isinstance(item, IndirectObject):
+            if item.idnum in used:
+                continue
+            used.add(item.idnum)
+            item = writer._objects[item.idnum - 1] if 0 < item.idnum <= len(writer._objects) else None
+        if isinstance(item, (DictionaryObject, ArrayObject)):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            ahead.extend(item.values() if isinstance(item, DictionaryObject) else item)
+    return used
+
+
+def _writer_from_pages(reader, indices, whole=False):
     """A writer with the reader's pages ``indices``, in that order.
 
-    Bookmarks, form fields and links between the kept pages come along;
+    What belongs to the kept pages comes along: bookmarks, form fields and
+    links between them, and what carry.py takes over (``whole``: this is
+    still the same document, so its attached files stay too);
     links to pages left out are dropped. (pypdf's add_page would copy a
     page's links as they are, and with them, unseen, every page they point
     to: "Delete pages" would then leave the deleted page in the file.)"""
@@ -62,6 +114,7 @@ def _writer_from_pages(reader, indices):
         _reorder_pages(writer, [unique.index(i) for i in indices])  # the copies
     if reader.metadata:
         writer.add_metadata({k: v for k, v in reader.metadata.items() if isinstance(v, str)})
+    carry_over(writer, [(reader, i) for i in indices], reader if whole else None)
     return writer
 
 
@@ -122,6 +175,33 @@ def clone_document(reader):
     for i, _, annots in detached:
         writer.pages[i][NameObject("/Annots")] = annots.clone(writer)
     return writer
+
+
+def drop_unseen_pages(writer):
+    """Empty the pages in ``writer`` that no reader shows: pages taken out of
+    the document by another program that an article thread, a link or a tag
+    still points to (with all that is on them), and page templates. Returns
+    how many had something on them. What pointed to them leads nowhere, as
+    it did before."""
+    shown = {page.indirect_reference.idnum for page in writer.pages}
+    count = 0
+    for number, item in enumerate(writer._objects, 1):
+        if number in shown or not isinstance(item, DictionaryObject) or item.get("/Type") not in ("/Page", "/Template"):
+            continue
+        if "/Contents" in item or "/Annots" in item:
+            count += 1
+        item.clear()
+    if count:  # an article that goes on over pages that aren't there
+        for holder in (writer._root_object, *writer.pages):
+            for key in ("/Threads", "/B"):
+                if key in holder:
+                    del holder[key]
+        names = writer._root_object.get("/Names")
+        names = names.get_object() if names is not None else {}
+        for key in ("/Templates", "/Pages"):
+            if key in names:
+                del names[key]
+    return count
 
 
 def _own_info(writer):

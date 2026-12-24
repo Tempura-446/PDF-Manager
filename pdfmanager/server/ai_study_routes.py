@@ -8,10 +8,8 @@ import urllib.parse
 from http import HTTPStatus
 from pathlib import Path
 
-from pdfmanager.server.common import UserError, _bool, _parse_multipart, _safe_name, lazy_module
+from pdfmanager.server.common import UserError, _bool, _keep_protected, _parse_multipart, _safe_name
 from pdfmanager.server.turbo_routes import _BOOK_OPEN_EXTS, _resolve_opened_pdf
-
-core = lazy_module("pdfmanager.core")
 
 
 class AiStudyRoutesMixin:
@@ -26,7 +24,6 @@ class AiStudyRoutesMixin:
         dst_lang = "en"
         export_fmt = "cbz"
         manga_ai = True
-        engine = "auto"
 
         with tempfile.TemporaryDirectory(prefix="pdfm-mbatch-") as tmp:
             tmp_root = Path(tmp)
@@ -43,7 +40,6 @@ class AiStudyRoutesMixin:
                 dst_lang = (fields.get("target_lang") or fields.get("to") or "en").strip()
                 export_fmt = (fields.get("export_format") or fields.get("format") or "cbz").strip().lower()
                 manga_ai = _bool(fields.get("manga_ai", "1"))
-                engine = (fields.get("engine") or "auto").strip()
                 for idx, (_field, fname, raw) in enumerate(uploads):
                     ext = Path(str(fname or "")).suffix.lower()
                     if ext not in (".cbz", ".cbr", ".pdf"):
@@ -57,7 +53,6 @@ class AiStudyRoutesMixin:
                 dst_lang = str(data.get("target_lang") or "en").strip()
                 export_fmt = str(data.get("export_format") or "cbz").strip().lower()
                 manga_ai = bool(data.get("manga_ai", True))
-                engine = str(data.get("engine") or "auto").strip()
                 for bid in data.get("book_ids") or ():
                     p = bookshelf.find_by_id(str(bid))
                     if p is not None and p.is_file():
@@ -72,7 +67,7 @@ class AiStudyRoutesMixin:
             cbz.translate_manga_batch(
                 in_paths, out_dir,
                 src_lang=src_lang, dst_lang=dst_lang,
-                export_format=export_fmt, manga_ai=manga_ai, engine=engine,
+                export_format=export_fmt, manga_ai=manga_ai,
             )
             outs = sorted(p for p in out_dir.iterdir() if p.is_file()) if out_dir.is_dir() else []
             if not outs:
@@ -133,6 +128,7 @@ class AiStudyRoutesMixin:
             report["old_name"] = f"{old_stem}.pdf"
             report["new_name"] = f"{new_stem}.pdf"
             redline.export_redline_pdf(report, out_pdf)
+            _keep_protected(new_pdf, out_pdf, password)
             raw = out_pdf.read_bytes()
             s = report["summary"]
             note = (
@@ -410,8 +406,7 @@ class AiStudyRoutesMixin:
             src, out = Path(tmp) / "file.pdf", Path(tmp) / "fixed.pdf"
             src.write_bytes(uploads[0][2])
             textlayer.correct_words(src, out, edits, password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)  # stays protected
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Changed": str(len(edits))})
@@ -451,8 +446,7 @@ class AiStudyRoutesMixin:
                 src, out, find_text, replace_text,
                 password=password, case_sensitive=case_sensitive,
             )
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Changed": str(res["replaced"])})

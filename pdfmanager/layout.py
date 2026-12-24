@@ -39,7 +39,9 @@ from pdfmanager.pageranges import parse_page_ranges
 
 LIGATURES = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"}
 BULLETS = "•◦▪▫‣⁃●○■□►▸–-*·"
-LIST_ITEM = re.compile(r"^(?:[" + re.escape(BULLETS) + r"]\s+|\(?(\d{1,3}|[a-zA-Z])[.)]\s+)")
+LIST_ITEM = re.compile(r"^(?:[" + re.escape(BULLETS) + r"]\s+|\(?(\d{1,3}|[a-zA-Z]|[ivx]{2,5}|[IVX]{2,5})[.)]\s+)")
+LONE_MARK = re.compile(r"[•◦▪▫‣⁃●○■□►▸o\uf0b7\uf0a7]|\(?(\d{1,3}|[a-zA-Z]|[ivx]{2,5})[.)]"
+                       r"|\d{1,2}(\.\d{1,2}){1,3}\.?")
 GAP = 1.5  # font sizes of white space that split a line into pieces
 _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f￾￿]")
 
@@ -632,6 +634,86 @@ def _merge_pieces(lines, rules=None):
     return out
 
 
+def _rejoin_spread(lines):
+    """Justified lines of a few long words, whose spaces are as wide as the
+    gap between two columns: joined again where a line close by fills the
+    same width and all their spaces are alike."""
+    def near(a, b, least):
+        return abs(a - b) <= least
+
+    def filled(line):  # a line of running text
+        return len(line.chars) >= 12 and line.x1 - line.x0 >= 8 * line.size
+
+    rows = []
+    for line in lines:
+        row = next((r for r in reversed(rows[-3:]) if r[0].angle == line.angle
+                    and near(r[0].base, line.base, 0.1 * line.size)), None)
+        if row is None:
+            rows.append([line])
+        else:
+            row.append(line)
+    gone = set()
+    for n, row in enumerate(rows):
+        if len(row) < 2:
+            continue
+        row.sort(key=lambda ln: ln.x0)
+        size, base, angle = row[0].size, row[0].base, row[0].angle
+        around = [other for step in (-1, 1) for r in rows[n + step:n + 7 * step:step] if r is not row
+                  for other in r if other.angle == angle and filled(other) and 0.5 * size < abs(other.base - base) <= 2 * size]
+        for k, first in enumerate(row):
+            if id(first) in gone:
+                continue
+            beside = [o for o in around if near(o.size, first.size, 0.05 * first.size) and near(o.x0, first.x0, 0.2 * first.size)]
+            for o in beside:
+                pieces = [p for p in row[k:] if p.x1 <= o.x1 + 0.2 * first.size]
+                if len(pieces) < 2 or not near(pieces[-1].x1, o.x1, 0.2 * first.size) or any(
+                        not near(p.size, first.size, 0.05 * first.size) for p in pieces):
+                    continue
+                chars = [c for p in pieces for c in p.chars]
+                starts = {id(p.chars[0]) for p in pieces}
+                gaps = [b.x0 - a.x1 for a, b in zip(chars, chars[1:]) if b.space is True or id(b) in starts]
+                if min(gaps) < 0.5 * first.size or max(gaps) > (12 if len(gaps) > 1 else 7) * first.size or max(gaps) - min(gaps) > 0.3 * max(gaps):
+                    continue
+                # With two words there's only one gap: then the lines on both sides have to fit.
+                if len(gaps) == 1 and (len({b.base > base for b in beside}) < 2
+                                       or any(not c.text.isalpha() for c in chars[:1])):
+                    continue
+                for piece in pieces[1:]:
+                    first.merge(piece)
+                    gone.add(id(piece))
+                break
+    return [line for line in lines if id(line) not in gone] if gone else lines
+
+
+def _with_marks(lines, rules=None):
+    """A bullet or a number ("1.", "2.3") that stands by itself, joined with the
+    text of its list's point to its right. Word's bullet of the second
+    level, an "o" in Courier, becomes the bullet it stands for."""
+    out, taken = [], set()
+    for n, line in enumerate(lines):  # (sorted: what is on the same baseline is near)
+        if id(line) in taken:
+            continue
+        out.append(line)
+        if len(line.chars) > 8 or not LONE_MARK.fullmatch(line.text):
+            continue
+        beside = [o for o in lines[max(n - 12, 0):n + 13] if o is not line and o.angle == line.angle and o.x0 >= line.x1
+                  and abs(o.base - line.base) <= 0.25 * max(o.size, line.size)]
+        after = min(beside, key=lambda o: o.x0, default=None)
+        if (after is None or id(after) in taken or after.x0 - line.x1 > 4 * after.size or LONE_MARK.fullmatch(after.text)
+                or not any(c.text.isalpha() for c in after.chars) or _ruled_between(rules, line, after.chars[0])):
+            continue
+        if any(o is after for o in out):
+            out = [o for o in out if o is not after]
+        taken.add(id(after))
+        line.merge(after)
+    for line in out:
+        first = line.chars[0]
+        if first.text == "o" and len(line.chars) > 1 and line.chars[1].space and line.chars[1].font != first.font \
+                and b"courier" in (first.font if isinstance(first.font, bytes) else str(first.font).encode()).lower():
+            first.text = "◦"
+    return out
+
+
 def _missed_spaces(line):
     """Spaces pdfium took for part of a word (in narrow type, or closed-up
     lines): gaps as wide as the line's other spaces, when its letters have none."""
@@ -677,7 +759,7 @@ def lines_of(chars, rules=()):
         else:
             cur = Line(char)
             lines.append(cur)
-    lines = _merge_pieces(lines, rules)
+    lines = _with_marks(_rejoin_spread(_merge_pieces(lines, rules)), rules)
     for line in lines:
         _missed_spaces(line)
         if any(right_to_left(c.text) for c in line.chars):
@@ -820,6 +902,20 @@ class Page:
         self.chars, self.links = chars, links
         self.lines = lines_of(chars, rules)
         self.blocks = blocks_of(self.lines)
+
+
+class Plain:
+    """A page's characters and the lines drawn on it, without what takes
+    longer to find out (lines and blocks of text, which letters show): all
+    that tables.Read needs. From a pdfium page and its text page."""
+
+    def __init__(self, page, textpage):
+        self.geometry = Geometry(_shown_box(page), page.get_rotation())
+        self.width, self.height = self.geometry.width, self.geometry.height
+        self.chars = _chars(textpage, self.geometry)
+        _images, _rules, self.shapes, self.edges, spaces = _drawn(page, self.geometry, edges=True)
+        _put_spaces(self.chars, spaces)
+        self.chars, _dropped = _dedupe(self.chars)
 
 
 def _strip_text(pdf, page):
@@ -1486,7 +1582,9 @@ def _drawn(page, geometry, edges=False, smallest=24):
             if y1 - y0 >= 4:
                 if x1 - x0 <= 3:
                     rules.append(((x0 + x1) / 2, y0, y1))
-                elif raw.FPDFPath_CountSegments(obj) in (4, 5):  # a rectangle: its two sides
+                elif raw.FPDFPath_CountSegments(obj) in (4, 5) and not any(  # a rectangle: its two sides
+                        raw.FPDFPathSegment_GetType(raw.FPDFPath_GetPathSegment(obj, n)) != raw.FPDF_SEGMENT_LINETO
+                        for n in (1, 2, 3)):  # (two lines drawn as one path have a second start)
                     rules.extend([(x0, y0, y1), (x1, y0, y1)])
             if edges and (x1 - x0 >= 1 or y1 - y0 >= 1):
                 _sides(obj, placed(obj, parent), geometry, sides)
@@ -1606,8 +1704,10 @@ def encode(image, quality=85):
     """(bytes, "png" or "jpeg"): whichever is smaller."""
     jpeg = saved(image.convert("RGB"), "JPEG", quality=quality, optimize=True)
     quick = len(saved(image, "PNG", compress_level=1))
-    if quick > 4 * len(jpeg) and quick > 0.25 * image.width * image.height * len(image.getbands()):
-        return jpeg, "jpeg"  # a photo: no need to pack it as well as can be
+    # Packing it as well as can be is slow and makes a PNG half as large at best; but how
+    # well the quick way packs flat colours differs between systems.
+    if quick > 3 * len(jpeg) and quick > 0.05 * image.width * image.height * len(image.getbands()):
+        return jpeg, "jpeg"
     png = saved(image, "PNG", optimize=True)
     return (jpeg, "jpeg") if len(jpeg) < len(png) else (png, "png")
 

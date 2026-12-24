@@ -7,7 +7,8 @@ too: a tick box is often a character of a symbol font (Wingdings, Webdings,
 ZapfDingbats) whose code says nothing, or something wrong, about its look.
 """
 
-MIN_SIDE = 4.5      # points: the smallest tick box, measured inside its outline
+MIN_SIDE = 3.5      # points: the smallest tick box, measured inside its outline
+MIN_CIRCLE = 4.5    # ...and the smallest circle: a smaller one is a letter
 MAX_SIDE = 20       # ...and the largest
 MAX_OUTLINE = 2.5   # points: a thicker outline is a picture or white lettering
 
@@ -186,7 +187,7 @@ def tick_marks(dark, pt):
             continue
         if _is_square(dark, x0, y0, x1, y1) and int(dark[y0 + 1:y1 - 1, x0 + 1:x1 - 1].sum()) <= 2:
             kind = "square"
-        elif _is_circle(dark, x0, y0, x1, y1):
+        elif min(x1 - x0, y1 - y0) >= round(MIN_CIRCLE * pt) and _is_circle(dark, x0, y0, x1, y1):
             kind = "circle"
         else:
             continue

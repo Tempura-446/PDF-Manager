@@ -4,6 +4,7 @@ certsign.py, its CLI commands, the GUI tools and the reader's endpoints."""
 
 import datetime as dt
 import json
+import re
 import socket
 import threading
 import urllib.error
@@ -112,6 +113,13 @@ def test_invisible_signature(tmp_path, pfx, doc):
     assert info["visible"] is False and info["page"] is None and info["box"] is None
     (sig,) = certsign.verify(out)
     assert sig["status"] == "valid-untrusted" and sig["page"] is None and sig["box"] is None
+
+
+def test_the_time_told_is_the_one_in_the_signature(tmp_path, pfx, doc):
+    out = tmp_path / "signed.pdf"
+    certsign.sign(doc, out, pfx, PFX_PASSWORD)
+    earlier = re.sub(rb"(/M \(D(?::|\\072))\d{4}", rb"\g<1>2001", out.read_bytes())
+    assert certsign._signing_time(earlier, "Signature1", None).year == 2001
 
 
 def test_unsigned_document_has_no_signatures(doc):

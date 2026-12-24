@@ -11,8 +11,8 @@ from pathlib import Path
 from pdfmanager import filefacts
 from pdfmanager.server.common import (
     MARKUPS_IN_HEADER, RecentFiles, SavedOver, UserError,
-    _bool, _byte_range, _download_headers, _file_stamp, _parse_multipart,
-    _replace_file, _safe_name, gui_hook, lazy_module, reveal_in_file_manager,
+    _bool, _byte_range, _download_headers, _file_stamp, _keep_protected,
+    _parse_multipart, _replace_file, _safe_name, gui_hook, lazy_module, reveal_in_file_manager,
 )
 from pdfmanager.server.ai_study_routes import AiStudyRoutesMixin
 from pdfmanager.server.companion_routes import CompanionRoutesMixin, _COMPANION_SYNC_LOCK
@@ -203,8 +203,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
                 layers.save_visibility(src, out, hidden, password)
             else:
                 layers.flatten_layers(src, out, hidden=hidden, password=password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)  # stays protected
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf")
 
@@ -344,6 +343,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
             name = fields.get("name") or "document.pdf"
             if what == "summary":
                 comments.summary_pdf(comments.collect(src, password), out, name)
+                _keep_protected(src, out, password)
                 return self._send(HTTPStatus.OK, out.read_bytes(), "application/pdf")
             if what == "markdown":
                 group_by = fields.get("group_by") or "page"
@@ -366,8 +366,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
                 raise UserError("choose the comments file (.xfdf) to add")
             (Path(tmp) / "in.xfdf").write_bytes(xfdf)
             added, skipped = comments.import_xfdf(src, Path(tmp) / "in.xfdf", out, password)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)  # stays protected
+            _keep_protected(src, out, password)
             return self._send(HTTPStatus.OK, out.read_bytes(), "application/pdf",
                               {"X-Pdfm-Added": str(added), "X-Pdfm-Skipped": ",".join(skipped)})
 
@@ -523,8 +522,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
                 require_permanent=require_permanent, verify_visual=verify_visual,
                 visual_report=visual_report,
             )
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)  # stays protected
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         summary = textedit.summarize_report(report)
         headers = {
@@ -598,8 +596,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
             src, out = Path(tmp) / "file.pdf", Path(tmp) / "edited.pdf"
             src.write_bytes(uploads[0][2])
             pageimages.edit_images(src, out, changes, password, pictures)
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)  # stays protected
+            _keep_protected(src, out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf")
 
@@ -620,8 +617,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
             src, out = Path(tmp) / "file.pdf", Path(tmp) / "marked.pdf"
             src.write_bytes(uploads[0][2])
             added = markup.apply(src, out, changes, password, fields.get("author"))
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)  # stays protected
+            _keep_protected(src, out, password)
             data = out.read_bytes()
             # How its changeable markups are now, for the reader (which then doesn't send the
             # whole file again to ask); left out when it's too much for a header.
@@ -694,13 +690,14 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
                 paths.append(path)
             out = Path(tmp) / "arranged.pdf"
             core.arrange(paths[0], out, plan, inserts=paths[1:], password=password)
-            if password and core.open_pdf(paths[0], password).is_encrypted:
-                core.encrypt(out, out, password)  # stays protected
+            _keep_protected(paths[0], out, password)
             data = out.read_bytes()
         return self._send(HTTPStatus.OK, data, "application/pdf")
 
     def _crop(self, body):
-        """Apply an interactive visual crop rectangle to selected pages and return the PDF."""
+        """Apply an interactive visual crop rectangle to selected pages and
+        return the PDF; X-Pdfm-Note says where something that was to be
+        removed is still in the file."""
         fields, uploads = _parse_multipart(self.headers.get("Content-Type", ""), body)
         if not uploads:
             raise UserError("no file")
@@ -719,7 +716,7 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
             src = Path(tmp) / "in.pdf"
             out = Path(tmp) / "cropped.pdf"
             src.write_bytes(uploads[0][2])
-            crop.crop_pages(
+            done = crop.crop_pages(
                 src,
                 out,
                 rect,
@@ -728,11 +725,12 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
                 pages_spec=pages_spec,
                 password=password,
                 trim_permanently=trim_permanently,
+                turned=int(fields.get("turned") or 0),
             )
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             data = out.read_bytes()
-        return self._send(HTTPStatus.OK, data, "application/pdf")
+        return self._send(HTTPStatus.OK, data, "application/pdf",
+                          {"X-Pdfm-Note": urllib.parse.quote(crop.left_words(done.left))})
 
     def _reader_compare(self, body):
         """Compute a structured JSON diff summary for the Reader's interactive split-view diff mode."""
@@ -835,7 +833,6 @@ class ReaderRoutesMixin(EbookRoutesMixin, LibraryRoutesMixin, CompanionRoutesMix
                 password=password,
                 description=description,
             )
-            if password and core.open_pdf(src, password).is_encrypted:
-                core.encrypt(out, out, password)
+            _keep_protected(src, out, password)
             result_bytes = out.read_bytes()
         return self._send(HTTPStatus.OK, result_bytes, "application/pdf")

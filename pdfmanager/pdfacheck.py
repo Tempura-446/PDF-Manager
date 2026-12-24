@@ -28,7 +28,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from pdfmanager import core, progress
+from pdfmanager import core, icc, progress
 
 LEVELS = ("1a", "1b", "2a", "2b", "2u", "3a", "3b", "3u")
 DEFAULT_LEVEL = "2b"
@@ -42,12 +42,13 @@ CLAUSE = {
     "limits": ("6.1.12", "6.1.13"), "attachments": ("6.1.11", "6.8"),
     "optional": ("6.1.13", "6.9"), "intent": ("6.2.2", "6.2.3"), "colour": ("6.2.3", "6.2.4.3"),
     "image": ("6.2.4", "6.2.8"), "xobject": ("6.2.5", "6.2.9"), "extgstate": ("6.2.8", "6.2.5"),
-    "rendering": ("6.2.9", "6.2.6"), "font-embed": ("6.3.4", "6.2.11.4"),
-    "font-subset": ("6.3.5", "6.2.11.4"), "unicode": ("6.3.8", "6.2.11.7"),
+    "rendering": ("6.2.9", "6.2.6"), "font-embed": ("6.3.4", "6.2.11.4.1"),
+    "font-subset": ("6.3.5", "6.2.11.4.2"), "font-map": ("6.3.3.2", "6.2.11.3.2"),
+    "font-widths": ("6.3.6", "6.2.11.5"), "font-codes": ("6.3.7", "6.2.11.6"), "font-zero": ("6.3.5", "6.2.11.8"), "unicode": ("6.3.8", "6.2.11.7"),
     "transparency": ("6.4", "6.2.10"), "annot-type": ("6.5.2", "6.3.1"),
     "annot-flags": ("6.5.3", "6.3.2"), "annot-look": ("6.5.3", "6.3.3"),
     "action": ("6.6.1", "6.5.1"), "trigger": ("6.6.2", "6.5.2"), "metadata": ("6.7.2", "6.6.2.1"),
-    "info": ("6.7.3", "6.6.2.3"), "pdfaid": ("6.7.11", "6.6.4"), "structure": ("6.8", "6.7"),
+    "info": ("6.7.3", "6.6.2.3"), "schema": ("6.7.9", "6.6.2.3.1"), "pdfaid": ("6.7.11", "6.6.4"), "structure": ("6.8", "6.7"),
     "form": ("6.9", "6.4"),
 }
 
@@ -108,6 +109,28 @@ def _xmp_value(root, prefix, name):
             item = node.find(".//rdf:li", NS)
             return ((item.text if item is not None else node.text) or "").strip()
     return None
+
+
+# The vocabularies (XML namespaces) of the 2005 XMP specification and of
+# PDF/A itself, which need no explaining; "xmlns" and RDF's own aside.
+KNOWN_WORDS = tuple(NS.values()) + (
+    "http://ns.adobe.com/xap/1.0/", "http://ns.adobe.com/photoshop/1.0/", "http://ns.adobe.com/camera-raw-settings/1.0/",
+    "http://ns.adobe.com/tiff/1.0/", "http://ns.adobe.com/exif/1.0/", "http://ns.adobe.com/xmp/1.0/DynamicMedia/",
+    "http://www.aiim.org/pdfa/ns/", "http://www.w3.org/XML/1998/namespace")
+
+
+def _unknown_words(root):
+    """The properties of an XMP packet from vocabularies PDF/A doesn't know
+    and the packet doesn't describe (an extension schema)."""
+    rdf = f"{{{NS['rdf']}}}"
+    described = {(el.text or "").strip() for el in root.iter("{http://www.aiim.org/pdfa/ns/schema#}namespaceURI")}
+    found = []
+    for description in root.findall(f".//{rdf}RDF/{rdf}Description"):
+        for name in [el.tag for el in description] + list(description.attrib):
+            space, _, word = name[1:].partition("}") if name.startswith("{") else ("", "", name)
+            if space and space not in described and not space.startswith(KNOWN_WORDS):
+                found.append(word)
+    return list(dict.fromkeys(found))
 
 
 def _claimed(xmp_bytes):
@@ -189,6 +212,7 @@ class _Checker:
         self.issues = _Issues(part)
         self.seen = set()          # streams and dictionaries already checked
         self.fonts = set()
+        self._profiles = set()     # those looked at
         self.oi_space = None       # colour space of the PDF/A output intent profile
         self.page_transparent = False
 
@@ -204,6 +228,7 @@ class _Checker:
         for number, page in enumerate(pages, 1):
             progress.report(number - 1, len(pages), "checking page")
             self.page(page, number)
+        self.letters()
         self.objects()
         return self.issues.items()
 
@@ -237,6 +262,7 @@ class _Checker:
     def metadata(self):
         root = self.pdf.Root
         meta = root.get("/Metadata")
+        self.own_metadata = meta.objgen if isinstance(meta, self.pk.Stream) else None
         if meta is None or not isinstance(meta, self.pk.Stream):
             self.add("pdfaid", "The file has no XMP metadata, so it doesn't say it's PDF/A.")
             return
@@ -258,6 +284,10 @@ class _Checker:
         elif conf != self.conf.upper():
             self.add("pdfaid", f"The file says its conformance level is {conf or 'missing'}, not "
                                f"{self.conf.upper()}.")
+        unknown = _unknown_words(xmp)
+        if unknown:
+            self.add("schema", "The XMP metadata uses words PDF/A doesn't know and doesn't explain them "
+                               f"({', '.join(unknown[:3])}{'…' if len(unknown) > 3 else ''}).")
         info = self.pdf.trailer.get("/Info")
         if info is None:
             return
@@ -468,6 +498,7 @@ class _Checker:
             else:
                 self.page_transparent = True
         resources = obj.get("/Resources")
+        self.group_colours(group, resources, number)
         try:
             instructions = self.pk.parse_content_stream(page, self.OPERATORS)
         except self.pk.PdfError:
@@ -480,14 +511,23 @@ class _Checker:
                                          "document says which colours to blend in (no output "
                                          "intent, no group colour space).", number)
 
+    def group_colours(self, group, resources, page):
+        """The colours a transparency group is blended in."""
+        if isinstance(group, self.pk.Dictionary) and "/CS" in group:
+            resources = resources if isinstance(resources, self.pk.Dictionary) else self.pk.Dictionary()
+            self.device_colours(self.colour_space(group.CS, resources) - self.defaults(resources), page)
+
+    def defaults(self, resources):
+        """The device colour spaces the resources give a meaning."""
+        spaces = resources.get("/ColorSpace")
+        return {k[len("/Default"):] for k in spaces.keys() if k.startswith("/Default")} \
+            if isinstance(spaces, self.pk.Dictionary) else set()
+
     OPERATORS = "rg RG k K g G cs CS Tf Do gs sh ri BI ID EI"
 
     def content(self, instructions, resources, page):
         resources = resources if isinstance(resources, self.pk.Dictionary) else self.pk.Dictionary()
-        defaults = set()
-        spaces = resources.get("/ColorSpace")
-        if isinstance(spaces, self.pk.Dictionary):
-            defaults = {k[len("/Default"):] for k in spaces.keys() if k.startswith("/Default")}
+        defaults = self.defaults(resources)
         used = set()
         for instruction in instructions:
             if isinstance(instruction, self.pk.ContentStreamInlineImage):
@@ -558,6 +598,8 @@ class _Checker:
             return set()
         if isinstance(space, self.pk.Array) and len(space):
             family = str(space[0])
+            if family == "/ICCBased" and len(space) > 1:
+                self.profile(space[1])
             if family == "/Indexed" and len(space) > 1:
                 return self.colour_space(space[1], resources, depth + 1)
             if family in ("/Separation", "/DeviceN") and len(space) > 2:
@@ -565,6 +607,23 @@ class _Checker:
             if family == "/Pattern" and len(space) > 1:
                 return self.colour_space(space[1], resources, depth + 1)
         return set()
+
+    def profile(self, stream):
+        """The profile that says which colours a picture or drawing has."""
+        if not isinstance(stream, self.pk.Stream) or stream.objgen in self._profiles:
+            return
+        self._profiles.add(stream.objgen)
+        try:
+            said = icc.about(stream.read_bytes())
+        except self.pk.PdfError:
+            said = None
+        if said is None:
+            self.add("colour", "A colour profile in the file is damaged.")
+        elif said[0] > (2 if self.part == 1 else 4):
+            self.add("colour", f"A colour profile in the file is of ICC version {said[0]}; "
+                               f"PDF/A-{self.part} allows up to version {2 if self.part == 1 else 4}.")
+        elif said[1] not in ("prtr", "mntr", "scnr", "spac") or said[2] not in ("RGB", "CMYK", "GRAY", "Lab"):
+            self.add("colour", "A colour profile in the file isn't one for pictures or drawings.")
 
     def inline_image(self, image, used, page):
         image = getattr(image, "obj", image)  # pikepdf's PdfInlineImage: its dictionary, names spelled out
@@ -598,6 +657,7 @@ class _Checker:
             else:
                 self.page_transparent = True
         inner = xobject.get("/Resources", resources)
+        self.group_colours(group, inner, page)
         try:
             instructions = self.pk.parse_content_stream(xobject, self.OPERATORS)
         except self.pk.PdfError:
@@ -697,10 +757,24 @@ class _Checker:
                 and re.match(r"^[A-Z]{6}\+", str(font.get("/BaseFont", "")).lstrip("/")):
             self.add("font-subset", f"The subset of the font {name} doesn't list its glyphs "
                                     "(CIDSet).", page)
-        elif self.part == 1 and files == ["/FontFile"] and "/CharSet" not in desc \
+        elif self.part == 1 and kind in ("/Type1", "/MMType1") and "/CharSet" not in desc \
                 and re.match(r"^[A-Z]{6}\+", str(font.get("/BaseFont", "")).lstrip("/")):
             self.add("font-subset", f"The subset of the font {name} doesn't list its characters "
                                     "(CharSet).", page)
+        if self.part >= 2 and kind == "/Type0" and files and "/CIDSet" in desc and not self._lists_all(target, desc):
+            self.add("font-subset", f"The list of letters (CIDSet) of the font {name} isn't complete.", page)
+        if files == ["/FontFile2"] and kind == "/Type0" and "/CIDToGIDMap" not in target:
+            self.add("font-map", f"The font {name} doesn't say how its codes lead to its letters "
+                                 "(CIDToGIDMap).", page)
+        if files and kind == "/TrueType":
+            symbolic = bool(int(desc.get("/Flags", 0)) & 4)
+            encoding = font.get("/Encoding")
+            base = encoding.get("/BaseEncoding") if isinstance(encoding, self.pk.Dictionary) else encoding
+            if symbolic and encoding is not None:
+                self.add("font-codes", f"The font {name} has a table of codes of its own, and the file "
+                                       "names another (Encoding).", page)
+            elif not symbolic and base not in ("/WinAnsiEncoding", "/MacRomanEncoding"):
+                self.add("font-codes", f"The font {name} doesn't say what its codes stand for (Encoding).", page)
         if self.conf in ("u", "a") and "/ToUnicode" not in font:
             encoding = font.get("/Encoding")
             if isinstance(encoding, self.pk.Dictionary):
@@ -709,6 +783,38 @@ class _Checker:
             if not simple:
                 self.add("unicode", f"The text in {name} can't be read as Unicode (no ToUnicode map).",
                          page)
+
+    def _lists_all(self, cid_font, descriptor):
+        from pdfmanager import pdfafonts
+
+        try:
+            listed, held = descriptor.CIDSet.read_bytes(), pdfafonts.held_cids(cid_font)
+        except Exception:
+            return True  # can't be told here
+        return all(cid // 8 < len(listed) and listed[cid // 8] & (0x80 >> cid % 8) for cid in held)
+
+    def letters(self):
+        """The letters shown: each as wide inside its font as the file says,
+        and none of them the "no such letter" sign."""
+        from pdfmanager import pdfafonts
+
+        used = pdfafonts.shown(self.pdf)
+        for entry, program in pdfafonts.programs(used):
+            name = pdfafonts.base_name(entry.font) or "a font"
+            try:
+                wrong = pdfafonts.wrong_widths(entry, program)
+            except Exception:
+                continue  # can't be told here
+            if self.part == 1 and entry.font.get("/Subtype") == "/TrueType" and len(program.tables()) > 1 \
+                    and int(pdfafonts.descriptor_of(entry.font).get("/Flags", 0)) & 4:
+                self.add("font-codes", f"The font {name} has more than one table of codes.")
+            if wrong:
+                self.add("font-widths", f"The letters of the font {name} are of other widths inside the "
+                                        "font than the file says.")
+        for entry in used.values():
+            if entry.zero and pdfafonts.embedded(entry.font):
+                self.add("font-zero", "The page shows a letter the font "
+                                      f"{pdfafonts.base_name(entry.font) or 'used'} doesn't have (.notdef).")
 
     def annotations(self, annots, page):
         allowed = ANNOTS_1 if self.part == 1 else None
@@ -789,6 +895,15 @@ class _Checker:
             self.add("limits", "The file has more objects than PDF/A allows (8,388,607).")
 
     def _stream(self, stream):
+        if stream.get("/Type") == "/Metadata" and stream.get("/Subtype") == "/XML" \
+                and stream.objgen != self.own_metadata:
+            try:
+                unknown = _unknown_words(ET.fromstring(stream.read_bytes()))
+            except ET.ParseError:
+                unknown = ["not well-formed"]
+            if unknown:
+                self.add("schema", "The metadata of a picture or another part of the file uses words PDF/A "
+                                   "doesn't know and doesn't explain them.")
         if any(k in stream for k in ("/F", "/FFilter", "/FDecodeParms")) \
                 and stream.get("/Type") != "/EmbeddedFile":
             self.add("stream", "A stream's data is kept in another file.")

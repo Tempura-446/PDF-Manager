@@ -129,6 +129,24 @@ def targets():
         return f"can't list: {exc}"
 
 
+def tools_shown(page):
+    """Wait until the page shows its tools; if it doesn't, say what it is doing (then fail)."""
+    try:
+        page.wait_for_selector('.tools button[data-op="rotate"]', state="attached", timeout=30000)
+    except Exception:
+        try:
+            log("the page without tools:", page.evaluate("""() => ({
+              address: location.pathname, state: document.readyState, tools: document.querySelectorAll('.tools button').length,
+              helper: navigator.serviceWorker?.controller?.state ?? null, scripts: document.scripts.length,
+              loaded: performance.getEntriesByType('resource').map((r) => [r.name.split('/').pop().split('?')[0], Math.round(r.startTime), Math.round(r.responseEnd)]),
+            })"""))
+        except Exception as exc:
+            log("the page doesn't answer:", exc)
+        log("targets:", [(kind, (url or "").split("#")[0]) for kind, url in targets()] if isinstance(targets(), list) else targets())
+        log("app.log:\n" + app_log())
+        raise
+
+
 def window_handles(title_part="ZPDF"):
     """Visible top-level windows whose title contains ``title_part``."""
     user32 = ctypes.windll.user32
@@ -149,7 +167,7 @@ def window_handles(title_part="ZPDF"):
 
 def exercise(page, pdf):
     """Use the app: run a tool, then read the PDF in the reader."""
-    page.wait_for_selector('.tools button[data-op="rotate"]', state="attached", timeout=30000)
+    tools_shown(page)
     log("app page:", page.title())
     page.dispatch_event('.tools button[data-op="rotate"]', 'click')
     page.set_input_files("#file-input", str(pdf))
@@ -298,7 +316,7 @@ def run(mode):
             log("restarted:", old_pid, "->", new_pid)
             # The new copy's page has a new token.
             browser, page = connect_app(p, not_token=token, what="the restarted app page")
-            page.wait_for_selector('.tools button[data-op="rotate"]', state="attached", timeout=30000)
+            tools_shown(page)
             # Close the window like a person would (the app window's only page).
             page.close()
         else:
@@ -333,7 +351,7 @@ def close_at_once(times=5):
         wait_for(debugging_ready, 90, "the window's debugging port")
         with sync_playwright() as p:
             _browser, page = connect_app(p)
-            page.wait_for_selector('.tools button[data-op="rotate"]', state="attached", timeout=30000)
+            tools_shown(page)
             page.close()
         closed = time.monotonic()
         try:

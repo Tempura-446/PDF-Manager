@@ -4,6 +4,49 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.7.0
+
+**Two things to look at if you used an earlier version:**
+
+- **"Trim permanently" in the reader left everything it cut off in the file**, and often a blank page. If you trimmed something away so that others can't see it, do it again from the original.
+- **"Remove hidden data" and "Make safe" could leave what they removed in the file's data** (an attached file, a comment, a script): no reader shows it, but it could be dug out. Make files again that you gave to others for that reason.
+
+Fewer dead ends:
+
+- **PDF/A without Ghostscript (`pdfafix.py`, `pdfafonts.py`, `icc.py`)**: ZPDF makes it from all 174 files of our test set by itself, and veraPDF, the reference checker, accepts every one. (3.6.0 made 141, of which 80 were accepted.) Fonts that aren't in the file are replaced by the nearest one with the same widths, CMYK colours stay what they are, and pictures from phones keep their colours. PDF/A-1, which allows no transparency, works for 128 of the 174. ZPDF's own check of PDF/A knows more of the rules, too.
+- **Redact covers words fully when their font is missing (`redactcontent.py`)**: in a scan whose invisible text names a font that is neither in the file nor on the computer (mostly Chinese, Japanese and Korean scans, on a computer without fonts for them), the black bar over a word found by searching was only 3 points high. The word could still be read in the picture, and the check said "clean". If you redacted such scans by searching for words, look at them again.
+- **Redact keeps pages as text (`redact.py`)**: tinted table rows, frames, faxes, CMYK pictures and Chinese, Japanese and Korean text no longer turn a page into a picture: 9 of 366 redacted pages did, instead of 137. Of a plain filled rectangle that a redaction covers in part, only that part is cut out now. False alarms in the check at the end are gone, and it is a good deal faster.
+- **Make Fillable (`formfind.py`)** finds more of a scanned form, also when the page lies askew, and no longer puts fields on charts, contents lists, filled-in tables and footnotes: on 60 ordinary documents 285 fields instead of 826.
+
+Nothing gets lost on the way (`carry.py`):
+
+- **Deleting, extracting, splitting, merging and rearranging pages** dropped a document's layers (what was hidden then showed), the tags screen readers need, its own page numbers (i, ii, 1, 2...) and its language, and mostly attached files too. They stay now, as far as they are about the pages that stay. Split and Extract leave attached files out on purpose.
+- **Several pages per sheet and booklets** keep bookmarks, layers, links and the title, and show text typed into a form.
+- **Translation, print fixes and the comics translator** keep bookmarks, form fields, comments, attached files and the rest of the document.
+- **Automatic filing that sets a title (`filing.py`)** removed a file's password, its bookmarks and its form fields. It changes only the title and the other details now, and leaves signed files alone.
+- **What the reader makes from a protected file is protected too**: print fixes, a translated comics page, a redline and a summary of comments weren't.
+- **Crop in the reader** keeps bookmarks, form fields and the title, takes what's trimmed out of the file and tells you where it can't. Crop margins can remove what is cut off as well.
+
+Better text in Word, web pages, Markdown and e-books (`layout.py`):
+
+- **Lists stay lists, with their own marks**: a bullet or number set apart from its text is read with it, "(b)" doesn't become "1.", and a phone number that begins with "(209)" isn't a list.
+- **Justified lines of a few long words stay whole**; their words could end up in the wrong order.
+
+Faster (a mixed file of 204 pages, four processor cores):
+
+- **Text 5 s (was 12 s), Redline 4 s (8 s), tagging 10 s (18 s), Redact 15 s (19 s), PowerPoint 11 s (15 s)**, Remove hidden data, Make safe and Flatten 3 s (5 s). Fonts are read once per document instead of on every page (`engines.py`).
+- **Pages full of photos** become a web page, PowerPoint file or e-book four to five times as fast, with the same result.
+- Deleting, reversing, splitting and merging pages of a tagged file take two to three times as long as before (1.7 s instead of 0.6 s to delete): that is what keeping the tags costs.
+
+And:
+
+- **Undo works right after a change too (`reader-save.js`)**: Ctrl+Z was ignored while a change was still being written or the page was shown again, and of several quick presses some were lost.
+- **After an update, ZPDF runs its new interface right away (`sw.js`)**: the first start after an update still showed the one before. This update is the last where that happens: close ZPDF and open it once more to have everything new.
+- **The batch comics translator works again**: it failed every time.
+- The time shown after signing is the one in the signature.
+- `zpdf crop --remove` takes pages; an address that can't be found is said in plain words.
+- **A release whose Mac file didn't get built gets it later by itself (`follow-release.yml`)**: GitHub sometimes has no Mac free for it.
+
 ## 3.6.0
 
 The Android app starts again:

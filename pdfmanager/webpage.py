@@ -964,6 +964,8 @@ class _Writer:
         self.body, self.bold_body, self.numbers, self.page = body, bold_body, numbers, page
         self.running = running  # ids of running lines kept: never headings
         self.out, self.list_kind, self.first_heading = [], None, ""
+        self.numbered = ("", 0)  # how the open list is numbered, and its last number
+        self.marks = {m.group(0).strip() for m in (layout.LIST_ITEM.match(ln.text) for ln in page.lines) if m}
         self.last_line = None  # (index in out, line, closing tag, heading): to join pieces
         # The same content, not as HTML, for the other writers (PDF → Word):
         # {"kind": "heading"|"paragraph"|"item"|"table"|"image", ...}; see flow().
@@ -1039,6 +1041,9 @@ class _Writer:
         if (words >= 8 and text.endswith((".", ".”", '."', ".’"))) or \
                 (text[0] in _OPENING_QUOTE and text[-1] in "”\"’»" and words >= 8):
             return 0
+        numbered = layout.LIST_ITEM.match(text)
+        if numbered and not numbered.group(1):
+            return 0  # a point of a list, however large
         if size > self.body * 1.5:
             return 1
         if size > self.body * 1.2:
@@ -1055,7 +1060,6 @@ class _Writer:
             return 3
         if not bold or len(lines) > 1 or len(text) > 80 or words > 12 or beside:
             return 0
-        numbered = layout.LIST_ITEM.match(text)
         introduces = self._introduces(lines, after)
         if numbered:
             # "3. Fees and charges" over its text, not an item of a list.
@@ -1073,13 +1077,35 @@ class _Writer:
         if after is None:
             return False
         first, text = lines[0], " ".join(ln.text for ln in after)
+        number = re.match(r"(\d{1,2})\.\s", first.text)
+        if number and text.startswith(number.group(1) + ".1"):
+            return True  # "2. Contents" over "2.1 The first of them"
         if after[0].angle != first.angle or all(c.bold for ln in after for c in ln.chars):
             return False
         if len(after) < 2 and len(text.split()) < 8:
             return False
-        if layout.LIST_ITEM.match(text) or abs(after[0].x0 - first.x0) > 1.5 * first.size:
+        # (Under its number, or under the word after it.)
+        words = [c.x0 for c in first.chars[1:6] if c.space and layout.LIST_ITEM.match(first.text)][:1]
+        if layout.LIST_ITEM.match(text) and not number \
+                or min(abs(after[0].x0 - x) for x in [first.x0, *words]) > 1.5 * first.size:
             return False
         return 0 < after[0].base - lines[-1].base <= 3.5 * first.size
+
+    def _in_a_list(self, marker):
+        """Whether the letter a line begins with is one of a row of them:
+        "a)" or "(i)", or one whose neighbour begins another line. The "E."
+        of a name, the "(F)" before a fax number and the "(8)" of "eight
+        (8) weeks" are not."""
+        mark, whole = marker.group(1), marker.group(0).strip()
+        if not mark or mark in ("1", "a", "A", "i", "I") or (mark.isdigit() and not whole.startswith("(")):
+            return True
+        if mark.isdigit():
+            return any(whole.replace(mark, str(int(mark) + k), 1) in self.marks for k in (-1, 1))
+        row = [_ROMAN] if mark.lower() in _ROMAN else []
+        if len(mark) == 1:
+            row.append("abcdefghijklmnopqrstuvwxyz")
+        near = {r[k] for r in row for k in (r.index(mark.lower()) - 1, r.index(mark.lower()) + 1) if 0 <= k < len(r)}
+        return any(whole.replace(mark, n if mark.islower() else n.upper(), 1) in self.marks for n in near)
 
     def _close_list(self):
         if self.list_kind:
@@ -1138,21 +1164,29 @@ class _Writer:
             return
         level = 0 if any(id(ln) in self.running for ln in lines) else self._level(lines, after)
         marker = layout.LIST_ITEM.match(text)
+        broken = (marker and (marker.group(1) or "").isdigit() and text[marker.end():][:1].islower()
+                  and int(marker.group(1)) > max(20, self.numbered[1] + 1) and self._unfinished() is not None)
+        if broken or (marker and not self._in_a_list(marker)):
+            marker = None  # a line that happens to begin with a number ("... of" "360. day year") or an initial
+        value = ""
         if level:
             self._close_list()
             tag = f"h{level}"
             body = self._inline(segments, heading=True)
             self.first_heading = self.first_heading or html.unescape(re.sub(r"<[^>]+>", "", body))
         elif marker:
-            ordered = bool(marker.group(1))
-            kind = "ol" if ordered else "ul"
-            if self.list_kind != kind:
+            style, number = _numbering(marker.group(1), self.numbered if self.list_kind == "ol" else None)
+            kind = "ol" if style else "ul"
+            if self.list_kind != kind or (style and style != self.numbered[0]):
                 self._close_list()
-                start = ""
-                if ordered and marker.group(1).isdigit() and marker.group(1) != "1":
-                    start = f' start="{int(marker.group(1))}"'
-                self.out.append(f"<{kind}{start}>")
+                attributes = f' type="{style}"' if style and style != "1" else ""
+                if number > 1:
+                    attributes += f' start="{number}"'
+                self.out.append(f"<{kind}{attributes}>")
                 self.list_kind = kind
+            elif style and number != self.numbered[1] + 1:
+                value = f' value="{number}"'
+            self.numbered = (style, number)
             whole = segments
             segments = _drop_marker(segments, marker.end())
             tag, body = "li", self._inline(segments)
@@ -1161,7 +1195,7 @@ class _Writer:
             tag, body = "p", self._inline(segments)
         if not body:
             return
-        index = self._unfinished() if tag == "p" and text[:1].islower() else None
+        index = self._unfinished() if tag == "p" and (broken or text[:1].islower()) else None
         if index is not None:
             # The rest of a paragraph that went on in the next column, or
             # after a picture set into it.
@@ -1185,7 +1219,7 @@ class _Writer:
             self.last_line = None
             return
         closing = f"</{tag}>"
-        self.out.append(f"<{tag}>{body}{closing}")
+        self.out.append(f"<{tag}{value}>{body}{closing}")
         item = {"kind": "heading" if level else "item" if tag == "li" else "paragraph", "level": level,
                 "segments": [(t, c) for t, c in (whole if tag == "li" else segments)],
                 "links": self.page.links}
@@ -1220,6 +1254,28 @@ class _Writer:
     def finish(self):
         self._close_list()
         return self.out
+
+
+_ROMAN = ("i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx").split()
+
+
+def _numbering(mark, before=None):
+    """How a list is numbered whose point begins with ``mark`` ("3", "b",
+    "IV"; None for a bullet): HTML's type for it and the number it stands
+    for. ``before``: the same of the point above. "i" after "h" goes on
+    from it, and is a Roman one anywhere else."""
+    if not mark:
+        return "", 0
+    if mark.isdigit():
+        return "1", int(mark)
+    style = "a" if mark.islower() else "A"
+    letter = ord(mark.lower()) - 96 if len(mark) == 1 and mark.isascii() else 0
+    if letter and before == (style, letter - 1):
+        return style, letter
+    roman = _ROMAN.index(mark.lower()) + 1 if mark.lower() in _ROMAN else 0
+    if roman and (not letter or mark.lower() == "i" or before == ("i" if style == "a" else "I", roman - 1)):
+        return "i" if style == "a" else "I", roman
+    return (style, letter) if letter else ("1", 1)
 
 
 def _drop_marker(segments, length):

@@ -73,7 +73,7 @@ def _page_segments(textpage, view):
     buf = ctypes.create_string_buffer(128)
     flags = ctypes.c_int()
     ox, oy = ctypes.c_double(), ctypes.c_double()
-    fonts = {}
+    looks = {}  # {text object: (its size, whether it's bold)}, the same for all its characters
     loose = raw.FS_RECTF()
     segs, cur, space = [], None, False
     for i in range(count):
@@ -91,20 +91,18 @@ def _page_segments(textpage, view):
         else:
             left, bottom, right, top = textpage.get_charbox(i)
         raw.FPDFText_GetCharOrigin(textpage, i, ctypes.byref(ox), ctypes.byref(oy))
-        size = raw.FPDFText_GetFontSize(textpage, i)
+        drawn = ctypes.cast(raw.FPDFText_GetTextObject(textpage, i), ctypes.c_void_p).value
+        look = looks.get(drawn) if drawn else None
+        if look is None:
+            raw.FPDFText_GetFontInfo(textpage, i, buf, 128, ctypes.byref(flags))
+            lower = buf.value.lower()
+            look = looks[drawn] = raw.FPDFText_GetFontSize(textpage, i), (
+                any(w in lower for w in (b"bold", b"black", b"heavy", b"semibold", b"demi"))
+                or bool(flags.value & (1 << 18)) or raw.FPDFText_GetFontWeight(textpage, i) >= 600)
+        size, bold = look
         glyph = max(top - bottom, right - left)
         if size <= 0 or (glyph > 0 and not 0.3 * glyph <= size <= 6 * glyph):
             size = glyph if glyph > 0 else 10.0
-        raw.FPDFText_GetFontInfo(textpage, i, buf, 128, ctypes.byref(flags))
-        name = buf.value
-        bold = fonts.get((name, flags.value))
-        if bold is None:
-            lower = name.lower()
-            bold = any(w in lower for w in (b"bold", b"black", b"heavy", b"semibold", b"demi")) \
-                or bool(flags.value & (1 << 18))
-            fonts[(name, flags.value)] = bold
-        if not bold and raw.FPDFText_GetFontWeight(textpage, i) >= 600:
-            bold = True
         # in seen coordinates
         (l, b, r, t) = view.rect((left, bottom, right, top))
         bx, by = view.point(ox.value, oy.value)
@@ -438,56 +436,53 @@ def _text_blocks(lines, body):
 
 
 # --------------------------------------------------------------------------
-# Tables (pdfplumber) as grids of cells
+# Tables as grids of cells
 # --------------------------------------------------------------------------
 
-def _plumber_tables(ppage, view):
-    """Tables on a pdfplumber page: [{"box", "rows", "plumber"}] in seen
-    coordinates. Ruled tables come with the boxes of their cells, row by row
-    (None where a merged cell covers one); borderless ones get theirs from
-    the text later ("rows": None). "plumber": the box in pdfplumber's
-    coordinates."""
+def _tables_on(page, view):
+    """The tables of a page (a pdfmanager.layout.Plain), found as
+    the converters find them: [{"box", "rows"}] in seen coordinates. Ruled
+    tables come with the boxes of their cells, row by row (None where a
+    merged cell covers one); borderless ones get theirs from the text later
+    ("rows": None)."""
     from pdfmanager import tables
 
-    found = []
-    try:
-        settings = dict(tables.RULED, explicit_vertical_lines=tables._closing_edges(ppage))
-        for table in ppage.find_tables(settings):
-            raw_rows = table.extract()
-            if tables._stacked(raw_rows) or not tables._tidy(raw_rows):
-                continue
-            rows = []
-            for row in table.rows:
-                rows.append([view.rect(tables._pdf_bbox(ppage, c)) if c else None for c in row.cells])
-            found.append({"box": view.rect(tables._pdf_bbox(ppage, table.bbox)), "rows": rows,
-                          "plumber": table.bbox})
-        words = [w for w in ppage.extract_words(extra_attrs=["size"])
-                 if w.get("upright", True)
-                 and not any(tables._inside(w, t["plumber"]) for t in found)]
-        for run in tables._runs(tables._lines(words)):
-            table = tables._aligned_table(run)
-            if table:
-                box = view.rect(tables._pdf_bbox(ppage, table["bbox"]))
-                if not any(_overlap(box, t["box"]) > 0.5 * _area(box) for t in found):
-                    found.append({"box": box, "rows": None, "plumber": table["bbox"]})
-    except Exception:  # pdfplumber trips on some damaged pages: no tables then
-        return found
+    def seen(box):
+        return view.rect(page.geometry.back(box))
+
+    read = tables.Read(page)
+    found, taken = [], []
+    settings = dict(tables.RULED, explicit_vertical_lines=tables._closing_edges(read))
+    for table in read.find_tables(settings):
+        raw_rows = table.extract()
+        if tables._stacked(raw_rows) or not tables._tidy(raw_rows):
+            continue
+        found.append({"box": seen(table.bbox), "rows": [[seen(c) if c else None for c in row.cells] for row in table.rows]})
+        taken.append(table.bbox)
+    words = [w for w in tables._words(read) if w.get("upright", True) and not any(tables._inside(w, box) for box in taken)]
+    for run in tables._runs(tables._lines(words)):
+        table = tables._aligned_table(run)
+        if table:
+            box = seen(table["bbox"])
+            if not any(_overlap(box, t["box"]) > 0.5 * _area(box) for t in found):
+                found.append({"box": box, "rows": None})
     return found
 
 
-def _may_have_tables(segs, units):
-    """Whether a page is worth searching for tables (pdfplumber is slow): it
-    has ruled lines or boxes, or several lines with wide gaps in them."""
+def _may_have_tables(segs, drawn):
+    """Whether a page is worth searching for tables (it takes a while): it
+    has ruled lines or boxes (``drawn``: how many things are drawn on it), or
+    several lines with wide gaps in them."""
     if not segs:
         return False
-    if sum(1 for u in units if u.kind == "path") >= 4:
+    if drawn >= 4:
         return True
     rows = Counter(round(s.base) for s in segs if s.role is None)
     return sum(1 for n in rows.values() if n >= 2) >= 3
 
 
 def _ruled_grid(rows):
-    """Cells with their column and row spans, from pdfplumber's cell boxes."""
+    """Cells with their column and row spans, from the boxes of the cells."""
     cells = [c for row in rows for c in row if c]
     if not cells:
         return []
