@@ -279,3 +279,35 @@ def test_their_standard_encodings_can_be_redacted(tmp_path, cmap, order, codec, 
     report = redact.redact(path, tmp_path / "o.pdf", terms=[name])
     assert report == {1: 1} and report.pictures == {} and report.proof["clean"]
     assert _text(tmp_path / "o.pdf").split() == words.replace(name, "").split()
+
+
+def test_words_in_letters_without_a_shape_are_covered_whole(tmp_path):
+    """A scan with an invisible text layer in a font this computer doesn't have: pdfium gives such letters a
+    sliver of a box, and the bar over a found word was a sliver too, with the word still to be read in the scan.
+    (Here: a font whose letters are empty, so that it's the same on every computer.)"""
+    import numpy as np
+    import pypdfium2 as pdfium
+
+    from pdfmanager import redact
+
+    pdf = pikepdf.new()
+    page = _page(pdf, b"q 400 0 0 200 0 0 cm /Im Do Q BT 3 Tr /F 16 Tf 20 120 Td (keep SECRET this) Tj ET", size=(400, 200))
+    scan = pdf.make_stream(bytes([90]) * 80 * 40, Type=Name.XObject, Subtype=Name.Image, Width=80, Height=40,
+                           ColorSpace=Name.DeviceGray, BitsPerComponent=8)
+    page.Resources.XObject = Dictionary(Im=scan)
+    empty = pdf.make_stream(b"600 0 0 0 0 0 d1")
+    names = sorted({c for c in "keep SECRET this" if c != " "})
+    page.Resources.Font.F = pdf.make_indirect(Dictionary(
+        Type=Name.Font, Subtype=Name.Type3, FontBBox=[0, 0, 0, 0], FontMatrix=[0.001, 0, 0, 0.001, 0, 0], FirstChar=0, LastChar=127,
+        Widths=Array([600] * 128), CharProcs=Dictionary({f"/{c}": empty for c in names}), Resources=Dictionary(),
+        Encoding=Dictionary(Type=Name.Encoding, Differences=Array([x for c in names for x in (ord(c), Name("/" + c))]))))
+    path = _saved(pdf, tmp_path / "e.pdf")
+    assert _text(path).strip() == "keep SECRET this"
+    (box,) = redact.find_text(path, ["SECRET"])[0]
+    assert box[1] <= 117 and box[3] >= 132, box  # a letter of 16 points standing at 120
+    report = redact.redact(path, tmp_path / "o.pdf", terms=["SECRET"])
+    assert report == {1: 1} and report.proof["clean"]
+    seen = np.asarray(pdfium.PdfDocument(tmp_path / "o.pdf")[0].render(scale=2).to_pil().convert("L"))
+    under = seen[int((200 - 132) * 2):int((200 - 117) * 2), 70 * 2:123 * 2]  # SECRET: 68 to 125.6 across
+    assert under.max() < 30, under.max()
+    assert seen[(200 - 125) * 2, 30 * 2] > 60  # the scan around it stays

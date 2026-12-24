@@ -572,6 +572,10 @@ def _own(pdf, value):
         return pikepdf.Array([_own(pdf, v) for v in value])
     if isinstance(value, pikepdf.Dictionary):
         return pikepdf.Dictionary({k: _own(pdf, v) for k, v in value.items()})
+    if isinstance(value, pikepdf.Name):  # (the last pikepdf for Python 3.10 refuses a name read from another file)
+        return Name(str(value))
+    if isinstance(value, pikepdf.String):
+        return pikepdf.String(bytes(value))
     return value
 
 
@@ -1348,9 +1352,42 @@ def page_texts(textpage):
     return readings
 
 
+_FLAT = 0.01  # a letter's box is flat when one side is less than this share of the other
+
+
+def _flat(box):
+    wide, high = box[2] - box[0], box[3] - box[1]
+    return wide <= _FLAT * high or high <= _FLAT * wide
+
+
+def letter_box(textpage, index):
+    """(x0, y0, x1, y1) of a letter on a pdfium text page. For one without
+    a shape (its font isn't in the file, and this computer has none with
+    that letter) pdfium says a sliver a thousandth of its size high: then
+    the room it takes up in the line, so that a box around it covers it."""
+    from ctypes import byref, c_double
+
+    import pypdfium2.raw as raw
+
+    box = textpage.get_charbox(index)
+    if not _flat(box):
+        return box
+    room = textpage.get_charbox(index, loose=True)
+    if not _flat(room):
+        return room
+    # A font that doesn't say how high its letters are either: from its size.
+    x, y, m = c_double(), c_double(), raw.FS_MATRIX()
+    if not (raw.FPDFText_GetCharOrigin(textpage, index, byref(x), byref(y)) and raw.FPDFText_GetMatrix(textpage, index, byref(m))):
+        return room
+    size = raw.FPDFText_GetFontSize(textpage, index)
+    ends = [(x.value + share * size * m.c, y.value + share * size * m.d) for share in (-0.2, 0.8)]
+    return (min(room[0], *(px for px, _ in ends)), min(room[1], *(py for _, py in ends)),
+            max(room[2], *(px for px, _ in ends)), max(room[3], *(py for _, py in ends)))
+
+
 def _chars(textpage):
     """[(character, (x0, y0, x1, y1))] of a pdfium text page, with None
-    boxes for spaces and line breaks."""
+    boxes for spaces and line breaks. (See ``letter_box``.)"""
     from ctypes import byref, c_double
 
     import pypdfium2.raw as pdfium_c
@@ -1373,7 +1410,8 @@ def _chars(textpage):
             append((" ", None))
         else:
             get_box(tp_raw, i, *into)
-            append((ch, (x0.value, y0.value, x1.value, y1.value)))
+            box = (x0.value, y0.value, x1.value, y1.value)
+            append((ch, letter_box(textpage, i) if _flat(box) else box))
     return chars
 
 
@@ -1473,8 +1511,6 @@ def left_under(textpage, areas, share=0.5):
     for index, (ch, box) in enumerate(_chars(textpage)):
         if box is None:
             continue
-        if box[2] - box[0] <= 0 or box[3] - box[1] <= 0:  # a letter without a shape: where it stands
-            box = textpage.get_charbox(index, loose=True)
         size = (box[2] - box[0]) * (box[3] - box[1])
         for a in filed.spanning(box[1], box[3]):
             wide, high = min(a[2], box[2]) - max(a[0], box[0]), min(a[3], box[3]) - max(a[1], box[1])

@@ -138,9 +138,15 @@ def _distinct(boxes, slack=1.0):
 
 def _match_boxes(textpage, start, end):
     """One box per line of a match."""
+    import pypdfium2.raw as raw
+
+    from pdfmanager import redactcontent
+
     lines = []
     for i in range(start, end):
-        x0, y0, x1, y1 = textpage.get_charbox(i)
+        code = raw.FPDFText_GetUnicode(textpage, i)
+        letter = code > 32 and not chr(code).isspace() and raw.FPDFText_IsGenerated(textpage, i) != 1
+        x0, y0, x1, y1 = redactcontent.letter_box(textpage, i) if letter else textpage.get_charbox(i)
         if x1 - x0 <= 0 and y1 - y0 <= 0:
             continue  # spaces and line breaks pdfium adds itself
         line = next((ln for ln in lines if y0 < ln[3] and y1 > ln[1]), None)
