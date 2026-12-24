@@ -765,7 +765,14 @@ class HandlerBase(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
+        self._answering = True
         self.end_headers()
+
+    _answering = False  # an answer has been started
+
+    def parse_request(self):  # (each request on the connection begins here)
+        self._answering = False
+        return super().parse_request()
 
     def _json(self, body):
         """Parse a JSON request body and ensure it is a JSON object."""
@@ -780,6 +787,8 @@ class HandlerBase(BaseHTTPRequestHandler):
     def _error(self, status, message):
         # The request body may not have been read; don't reuse the connection.
         self.close_connection = True
+        if self._answering:
+            return  # Part of a file is on its way: it ends here, so the page sees it isn't whole.
         self._send(status, {"error": message})
 
     def _host_ok(self):

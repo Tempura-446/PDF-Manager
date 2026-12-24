@@ -309,6 +309,31 @@ def test_an_unexpected_fault_on_a_get_is_answered(server, monkeypatch):
 
 # ---- the administrator's update folder ----------------------------------------------
 
+def test_a_fault_halfway_through_a_file_doesnt_end_up_in_it(server, app, tmp_path, monkeypatch):
+    path = tmp_path / "big.pdf"
+    path.write_bytes(b"%PDF-1.4\n" + b"x" * ((1 << 20) + 100))
+    ident = app.RequestHandlerClass.opened.add(path)
+    real = Path.open
+    opened = []
+
+    def gone(self, *args, **kwargs):  # the drive goes away after the first piece
+        if self.name == "big.pdf" and args == ("rb",):
+            opened.append(1)
+            if len(opened) > 1:
+                raise OSError("the drive is gone")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", gone)
+    conn = http.client.HTTPConnection("127.0.0.1", app.server_address[1], timeout=20)
+    conn.request("GET", f"/api/file/{ident}", headers={"X-Pdfm-Token": app.token})
+    answer = conn.getresponse()
+    assert answer.status == 200
+    with pytest.raises(http.client.IncompleteRead) as cut:
+        answer.read()
+    assert b"HTTP/1" not in cut.value.partial and b"error" not in cut.value.partial
+    conn.close()
+
+
 @pytest.fixture
 def update_folder(tmp_path, monkeypatch):
     """An administrator's folder with two releases, on a computer that may not use the network."""
