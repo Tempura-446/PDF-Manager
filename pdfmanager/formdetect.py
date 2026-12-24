@@ -33,6 +33,10 @@ BOX_GLYPHS = set("☐□▢❏❐❑❒⬜")
 CIRCLE_GLYPHS = set("○◯❍⚪")
 SIGNATURE = re.compile(r"\b(signature|signed|sign here|unterschrift|firma)\b", re.I)
 DATE_SIGNED = re.compile(r"\b(date\s+(of\s+)?(signed|signature)|(signed|signature)\s+date)\b", re.I)
+# What stands under a line to write on.
+CAPTION = re.compile(r"\b(signature|signed|sign|signatory|initials|name|print(ed)?|date|title|position|capacity|address|place|"
+                     r"city|phone|telephone|e-?mail|witness|applicant|guardian|parent|unterschrift|datum|ort|firma|fecha|nombre|"
+                     r"nom|prénom|lieu|cargo)\b", re.I)
 DATE_ORDER = re.compile(r"\b(mm|dd|yyyy|yy)([/.\-])(mm|dd)\2(yyyy|yy|dd)\b", re.I)
 BIRTH_DATE = re.compile(r"\b(dob|date of birth|birth\s*date)\b", re.I)
 # (A question or a mix of things to give isn't answered with a date alone.)
@@ -1609,8 +1613,14 @@ def _is_note_rule(words, x0, x1, y, page_w, page_h, pt):
         return False
     under = [w for w in words.band(y + pt, y + 20 * pt) if w[0] >= x0 - 6 * pt]
     first = min(under, key=lambda w: (round((w[1] - y) / (8 * pt)), w[0]), default=None)
-    return first is not None and abs(first[0] - x0) <= 8 * pt \
-        and bool(re.match(r"(\d{1,3}|[*†‡§]+|[¹²³⁴⁵⁶⁷⁸⁹⁰]+)(?![\d.,/)])", first[4]))
+    if first is None or abs(first[0] - x0) > 8 * pt \
+            or not re.match(r"(\d{1,3}|[*†‡§]+|[¹²³⁴⁵⁶⁷⁸⁹⁰]+)(?![\d.,/)])", first[4]):
+        return False
+    # "*Signature of applicant" says what to write on the line: a few words that end where the line does.
+    said = [w for w in under if abs((w[1] + w[3]) - (first[1] + first[3])) <= 12 * pt]
+    caption = " ".join(w[4] for w in sorted(said, key=lambda w: w[0]))
+    return not (max(w[2] for w in said) <= x1 + 6 * pt and len(said) <= 8 and not caption.endswith((".", ";"))
+                and CAPTION.search(caption))
 
 
 def _digit_marks(ink, inner, pt, widest=None):

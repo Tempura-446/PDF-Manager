@@ -16,7 +16,7 @@ from pdfmanager.core.carry import carry_over, copy_bookmarks, copy_title, keep_l
 from pdfmanager.core.io import (
     PAPER_SIZES, POINTS_PER_INCH, POINTS_PER_MM,
     _own_contents, _reorder_pages, _shared_objects, _write, _writer_from_pages,
-    clone_document, open_pdf,
+    clone_document, drop_unseen_pages, open_pdf,
 )
 
 def parse_paper_size(spec):
@@ -226,6 +226,7 @@ def arrange(path, output, plan, inserts=(), password=None):
         if readers[0].metadata:
             writer.add_metadata({k: v for k, v in readers[0].metadata.items() if isinstance(v, str)})
         carry_over(writer, [(readers[source], page) for source, page, _ in wanted], readers[0])
+        drop_unseen_pages(writer)
     # A copied page is its own page dictionary: turning it leaves the other alone.
     for page, (_, _, turn) in zip(writer.pages, wanted):
         if turn:
@@ -330,7 +331,7 @@ def _unturned(margins, rotation):
             180: (right, top, left, bottom), 270: (bottom, right, top, left)}[quarter_turn(rotation)]
 
 
-def crop(path, output, margins, pages=None, visual=True, password=None):
+def crop(path, output, margins, pages=None, password=None, *, visual=True):
     """Trim ``margins`` (left, bottom, right, top) in points from what each
     page shows (its crop box). ``visual`` margins are as the page is shown,
     so "top" is the top of a page that is turned by /Rotate; otherwise they

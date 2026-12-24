@@ -66,11 +66,42 @@ def _names(**entries):
 
 # -- layers ---------------------------------------------------------------------------------------------------
 
-def keep_layers(writer, source):
+def keep_layers(writer, source, *copies):
     """The layers of ``source`` (a reader or writer), whose pages were merged
-    into those of ``writer``."""
+    into those of ``writer``. Pages of ``copies`` of it were too: what is on
+    a layer there goes on the same layer."""
     with contextlib.suppress(PyPdfError, AttributeError, KeyError, TypeError, ValueError, IndexError, RecursionError):
-        _layers(writer, [source])
+        _layers(writer, [source, *(copy for copy in copies if not _on_the_same_layers(writer, source, copy))])
+
+
+def _on_the_same_layers(writer, source, copy):
+    """Let what came into ``writer`` from ``copy`` use the layers of
+    ``source``. Returns whether that is done for all of them."""
+    layers, twins = (_get(_get(_root(doc), "/OCProperties"), "/OCGs", ArrayObject) for doc in (source, copy))
+    known, new, instead = _new(writer, source), _new(writer, copy), {}
+    if len(layers) != len(twins):
+        return False
+    for layer, twin in zip(layers, twins):
+        if new(twin) is None:
+            continue
+        if known(layer) is None or _get(layer.get_object(), "/Name", str) != _get(twin.get_object(), "/Name", str):
+            return False
+        instead[new(twin).idnum] = known(layer)
+    ahead = list(writer._objects) if instead else []
+    while ahead:
+        holder = ahead.pop()
+        if isinstance(holder, DictionaryObject):
+            items = [(key, holder.raw_get(key)) for key in holder]
+        elif isinstance(holder, ArrayObject):
+            items = list(enumerate(list.__iter__(holder)))
+        else:
+            continue
+        for key, value in items:
+            if not isinstance(value, IndirectObject):
+                ahead.append(value)
+            elif value.idnum in instead:
+                holder[key] = instead[value.idnum]
+    return True
 
 
 def _layers(writer, readers):

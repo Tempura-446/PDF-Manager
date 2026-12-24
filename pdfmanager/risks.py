@@ -20,6 +20,7 @@ other programs would do with the file, and for what the person may click.
 import re
 from urllib.parse import urlsplit
 
+import pikepdf
 from pypdf.generic import ArrayObject, DictionaryObject, StreamObject
 
 from pdfmanager import core, looks
@@ -280,10 +281,11 @@ def _risky_actions(root, pages):
     return found[::-1]
 
 
-def _attached(root, pages):
-    """[(name, how to take it out)] for the files attached to the document
-    and to its pages. One that is both in the document's list and associated
-    with a part of it (/AF) comes once, from the list: see _associated."""
+def _attached(root, pages, objects=()):
+    """[(name, how to take it out)] for the files attached to the document,
+    to its pages and to anything on them (``objects``: all there is in the
+    document). One that is both in the document's list and associated with a
+    part of it (/AF) comes once, from the list: see _associated."""
     out, listed = [], set()
     names = _get(root, "/Names")
     if isinstance(names, DictionaryObject):
@@ -298,27 +300,54 @@ def _attached(root, pages):
             if isinstance(annot, DictionaryObject) and annot.get("/Subtype") == "/FileAttachment":
                 out.append((_file_name(annot.get("/FS")), ("annot", annots, annot)))
                 listed.add(id(_get(annot, "/FS")))
-    for array, spec in _associated(root, pages):
+    for array, spec in _associated(root, pages, objects):
         if id(spec) not in listed:
             listed.add(id(spec))
             out.append((_file_name(spec), ("annot", array, spec)))
     return out
 
 
-def _associated(root, pages):
-    """(the array, the file in it) for each file associated with the document
-    or with a page (/AF)."""
-    for holder in (root, *pages):
-        array = _get(holder, "/AF")
+def _associated(root, pages, objects=()):
+    """(the array, the file in it) for each file associated with the document,
+    with a page or with one of ``objects``: a picture, a form, a comment, a
+    part of a tagged text (/AF). After those, (None, the file) for any other
+    file among the objects, whatever leads to it."""
+    for holder in (root, *pages, *objects):
+        array = _get(holder, "/AF") if isinstance(holder, DictionaryObject) else None
         for ref in array if isinstance(array, ArrayObject) else ():
             spec = ref.get_object()
             if isinstance(spec, DictionaryObject):
                 yield array, spec
+    for spec in objects:
+        if isinstance(spec, DictionaryObject) and isinstance(_get(spec, "/EF"), DictionaryObject):
+            yield None, spec
+
+
+def attached_files(path, password, reader):
+    """``_attached`` of a file that is only looked at, with what is attached
+    to parts of its pages. (To go through all of a long document with pypdf
+    takes a while; whether there's anything to find, pikepdf knows at once.)"""
+    root = reader.trailer["/Root"].get_object()
+    known = _attached(root, reader.pages)
+    try:
+        with core.open_pikepdf(path, password) as pdf:
+            embedded = sum(1 for thing in pdf.objects if isinstance(thing, (pikepdf.Dictionary, pikepdf.Stream))
+                           and ("/EF" in thing or "/AF" in thing and thing.get("/Type") not in ("/Catalog", "/Page")))
+    except (core.PdfManagerError, pikepdf.PdfError, ValueError, OSError):
+        embedded = len(known) + 1
+    if embedded <= len(known):
+        return known
+    writer = core.clone_document(reader)
+    return _attached(writer._root_object, writer.pages, writer._objects)
 
 
 def _dissociate(writer, spec):
     """Take a file out of every part of the document it is associated with
-    (/AF): one left would keep it in the file."""
+    (/AF): one left would keep it in the file. Whatever else leads to it
+    finds only its name."""
+    for key in ("/EF", "/RF"):
+        if isinstance(spec, DictionaryObject) and key in spec:
+            del spec[key]
     for holder in writer._objects:
         array = _get(holder, "/AF") if isinstance(holder, DictionaryObject) else None
         if isinstance(array, ArrayObject) and any(ref.get_object() is spec for ref in array):
@@ -401,7 +430,7 @@ def check(path, password=None):
 
     for _, _, kind, example in _risky_actions(root, reader.pages)[::-1]:
         note(kind, example)
-    for name, _ in _attached(root, reader.pages):
+    for name, _ in attached_files(path, password, reader):
         if runnable(name):
             note("attachments", name)
     for example in _misleading(path, password, reader):
@@ -470,7 +499,7 @@ def make_safe(path, output, password=None):
     # Name tree pairs go last and from the back, so the earlier indexes hold.
     for holder, key in sorted(emptied, key=lambda item: -item[1]):
         del holder[key - 1:key + 1]
-    for name, (how, holder, at) in sorted(_attached(root, writer.pages),
+    for name, (how, holder, at) in sorted(_attached(root, writer.pages, writer._objects),
                                           key=lambda item: -(item[1][2] if item[1][0] == "tree" else 0)):
         if not runnable(name):
             continue
@@ -479,7 +508,7 @@ def make_safe(path, output, password=None):
             del holder[at - 1:at + 1]
         else:
             _dissociate(writer, _get(at, "/FS") if at.get("/Subtype") == "/FileAttachment" else at)
-            for i in range(len(holder) - 1, -1, -1):
+            for i in range(len(holder or ()) - 1, -1, -1):
                 if holder[i].get_object() is at:
                     del holder[i]
         removed["attachments"] += 1

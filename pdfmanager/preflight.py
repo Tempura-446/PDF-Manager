@@ -31,7 +31,7 @@ from pypdf.generic import (
 )
 
 from pdfmanager import core
-from pdfmanager.core.geometry import _transform_annotations
+from pdfmanager.core.geometry import _transform_annotations, _visible_box
 from pdfmanager.core.io import _own_contents
 
 PT_PER_MM = 72.0 / 25.4
@@ -1233,6 +1233,20 @@ def _ghostscript_bin():
     return None
 
 
+def _hide_outside(page, shown):
+    """Before a page gets larger than what it showed (``shown``): the
+    comments and form fields that were out of sight stay so."""
+    x0, y0, x1, y1 = _box_tuple(shown)
+    for ref in page.get("/Annots") or ():
+        annot = ref.get_object()
+        rect = annot.get("/Rect") if isinstance(annot, DictionaryObject) else None
+        if rect is None or len(rect) != 4:
+            continue
+        ax0, ay0, ax1, ay1 = _box_tuple(RectangleObject([float(v) for v in rect]))
+        if max(ax0, ax1) <= x0 or min(ax0, ax1) >= x1 or max(ay0, ay1) <= y0 or min(ay0, ay1) >= y1:
+            annot[NameObject("/F")] = NumberObject(int(annot.get("/F", 0)) | 2)
+
+
 def fix(
     input_path,
     output_path,
@@ -1275,10 +1289,12 @@ def fix(
     for out_page in writer.pages:
         _own_contents(out_page, shared)
         old = out_page.mediabox
-        w, h = float(old.width), float(old.height)
-        if target_size and (abs(w - target_size[0]) > 1.0 or abs(h - target_size[1]) > 1.0):
+        if target_size and (abs(float(old.width) - target_size[0]) > 1.0 or abs(float(old.height) - target_size[1]) > 1.0):
             # In the middle of a page of the usual size, showing what it showed before.
             tw, th = target_size
+            old = _visible_box(out_page)
+            w, h = float(old.width), float(old.height)
+            _hide_outside(out_page, old)
             corner = f"{float(old.left)} {float(old.bottom)} {w} {h} re W n\n".encode("ascii")
             move = Transformation().translate((tw - w) / 2.0 - float(old.left), (th - h) / 2.0 - float(old.bottom))
             content = out_page.get_contents()

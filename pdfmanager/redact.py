@@ -360,7 +360,14 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
     # propagated into document-wide sanitization and post-redaction verification.
     box_terms = _extract_box_terms(path, coord_boxes, password)
     # ("remove" makes its writer from the file without what is under the boxes)
-    writer = core.clone_document(reader) if method == "image" or not areas else None
+    writer = None
+    if method == "image" and areas:
+        from pdfmanager import redactcontent
+
+        spared = redactcontent.only_drawn(path, password, areas)
+        writer = core.clone_document(PdfReader(spared) if spared else reader)
+    elif not areas:
+        writer = core.clone_document(reader)
     pictures, bookmarks = {}, 0
     if areas:
         removed_widgets = set()
@@ -482,9 +489,9 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
 def _drop_annotations(page, areas):
     """Remove the comments, links and form fields on ``page`` that touch
     one of ``areas`` (and the pop-ups of removed comments); ``areas`` can
-    also be a function that says whether one with that box goes. Returns ids
-    of removed form widgets."""
-    goes = areas if callable(areas) else lambda box: any(
+    also be a function that says whether one goes, from its box and itself.
+    Returns ids of removed form widgets."""
+    goes = areas if callable(areas) else lambda box, _annot: any(
         box[0] < a[2] and box[2] > a[0] and box[1] < a[3] and box[3] > a[1] for a in areas)
     annots = page.get("/Annots")
     annots = annots.get_object() if annots is not None else None
@@ -501,7 +508,7 @@ def _drop_annotations(page, areas):
         except (TypeError, ValueError):
             x0 = y0 = x1 = y1 = 0.0
         box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-        if goes(box):
+        if goes(box, annot):
             gone.add(getattr(ref, "idnum", id(annot)))
             if annot.get("/Subtype") == "/Widget":
                 widgets.add(getattr(ref, "idnum", None))
@@ -1145,9 +1152,17 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
     before_att = len(found)
     att_incomplete = False
     try:
-        for name, _ in risks._attached(root, reader.pages):
+        others = {}  # what is attached to a page, or to something on one
+        for name, (how, _holder, at) in risks.attached_files(path, password, reader):
             search(name, f"the name of an attached file ({name})")
-        for name, contents in (reader.attachments or {}).items():
+            if how != "tree":
+                spec = risks._get(at, "/FS") if at.get("/Subtype") == "/FileAttachment" else at
+                files = risks._get(spec, "/EF") if isinstance(spec, DictionaryObject) else None
+                data = next((risks._get(files, key) for key in ("/F", "/UF") if key in files), None) \
+                    if isinstance(files, DictionaryObject) else None
+                if data is not None:
+                    others.setdefault(name, []).append(data.get_data())
+        for name, contents in (*(reader.attachments or {}).items(), *others.items()):
             for data in contents if isinstance(contents, list) else [contents]:
                 raw_att = bytes(data)
                 if _inspect_attachment_bytes(

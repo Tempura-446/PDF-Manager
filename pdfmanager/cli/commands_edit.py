@@ -63,22 +63,27 @@ def _crop_margins(values):
 def run_crop(a, src, out, pw):
     if a.auto == bool(a.margins):
         raise core.PdfManagerError("give the margins to trim (-m) or --auto, not both")
-    said = []
+    def cropped(to):
+        if a.auto:
+            return core.trim_margins(src, to, padding=a.padding * core.POINTS_PER_MM,
+                                     same=a.same, pages=a.pages, password=pw)
+        return core.crop(src, to, _crop_margins(a.margins), a.pages, pw)
+
+    said, left = [], {}
+    if a.remove:
+        from pdfmanager import crop, pageranges
+
+        pages = pageranges.parse_page_ranges(a.pages, len(core.open_pdf(src, pw).pages)) if a.pages else None
+        report, left = crop.crop_and_remove(cropped, out, pages and sorted({n + 1 for n in pages}))
+    else:
+        report = cropped(out)
     if a.auto:
-        report = core.trim_margins(src, out, padding=a.padding * core.POINTS_PER_MM,
-                                   same=a.same, pages=a.pages, password=pw)
         blank = report["blank"]
         if blank:
             pages = ", ".join(map(str, blank))
             said.append(f"page{'s' if len(blank) > 1 else ''} {pages} {'are' if len(blank) > 1 else 'is'} blank "
                         f"and {'were' if len(blank) > 1 else 'was'} left as is")
-    else:
-        core.crop(src, out, _crop_margins(a.margins), a.pages, pw)
     if a.remove:
-        from pdfmanager import crop, pageranges
-
-        pages = pageranges.parse_page_ranges(a.pages, len(core.open_pdf(out).pages)) if a.pages else None
-        left = crop.remove_outside(out, out, pages and sorted({n + 1 for n in pages}))
         said.append(crop.left_words(left) or "what was cut off is no longer in the file")
     return f"{out}  ({'; '.join(said)})" if said else out
 

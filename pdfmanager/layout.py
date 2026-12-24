@@ -658,7 +658,7 @@ def _rejoin_spread(lines):
             continue
         row.sort(key=lambda ln: ln.x0)
         size, base, angle = row[0].size, row[0].base, row[0].angle
-        around = [other for step in (-1, 1) for r in rows[n + step:n + 7 * step:step] if r is not row
+        around = [other for r in rows[max(0, n - 6):n] + rows[n + 1:n + 7]
                   for other in r if other.angle == angle and filled(other) and 0.5 * size < abs(other.base - base) <= 2 * size]
         for k, first in enumerate(row):
             if id(first) in gone:

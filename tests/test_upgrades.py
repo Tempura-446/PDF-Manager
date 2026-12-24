@@ -19,6 +19,7 @@ from pypdf.generic import ContentStream
 from reportlab.lib.pagesizes import A4, letter
 from reportlab.pdfgen import canvas
 
+from faketime import FakeTime
 from pdfmanager import core, gui, organize, watch
 from pdfmanager.cli import main
 
@@ -604,57 +605,54 @@ def test_cli_gui_falls_back_to_browser(monkeypatch):
 
 
 class _FakeProc:
-    def __init__(self, exit_after=None):
-        self.start, self.exit_after = time.monotonic(), exit_after
+    def __init__(self, clock, exit_after=None):
+        self.clock, self.start, self.exit_after = clock, clock.now, exit_after
 
     def poll(self):
-        done = self.exit_after is not None and time.monotonic() - self.start >= self.exit_after
+        done = self.exit_after is not None and self.clock.now - self.start >= self.exit_after
         return 0 if done else None
 
     def wait(self, timeout=None):
         return 0
 
 
-def test_wait_until_closed():
-    handler = type("H", (), {"last_seen": time.monotonic(), "closed_at": None})
-    t = time.monotonic()
+def _app(monkeypatch, at=()):
+    """(the clock that the app's waiting goes by, its handler)."""
+    clock = FakeTime(at=at)
+    monkeypatch.setattr(gui, "time", clock)
+    return clock, type("H", (), {"last_seen": clock.now, "closed_at": None})
+
+
+def test_wait_until_closed(monkeypatch):
+    clock, handler = _app(monkeypatch)
     gui.wait_until_closed(handler, idle=0.2, poll=0.05)  # browser tab: no pings -> done
-    assert 0.2 <= time.monotonic() - t < 1
+    assert 0.2 <= clock.passed < 0.35
     # App window closed after a while: done at once, pings or not.
-    handler.last_seen = time.monotonic() + 100
-    t = time.monotonic()
-    gui.wait_until_closed(handler, _FakeProc(exit_after=5.3), poll=0.05)
-    assert time.monotonic() - t < 6
+    clock, handler = _app(monkeypatch)
+    handler.last_seen = clock.now + 100
+    gui.wait_until_closed(handler, _FakeProc(clock, exit_after=5.3), poll=0.05)
+    assert 5.3 <= clock.passed < 5.45
     # Browser handed the window to a running copy: wait for the pings to stop.
-    handler.last_seen = time.monotonic()
-    t = time.monotonic()
-    gui.wait_until_closed(handler, _FakeProc(exit_after=0), idle_handed_off=0.3, poll=0.05)
-    assert 0.3 <= time.monotonic() - t < 1
+    clock, handler = _app(monkeypatch)
+    gui.wait_until_closed(handler, _FakeProc(clock, exit_after=0), idle_handed_off=0.3, poll=0.05)
+    assert 0.3 <= clock.passed < 0.45
 
 
-def test_closing_the_window_stops_the_app_even_if_the_browser_lingers():
+def test_closing_the_window_stops_the_app_even_if_the_browser_lingers(monkeypatch):
     """Edge can keep running in the background after its window is closed;
     the page's goodbye is what counts."""
-    handler = type("H", (), {"last_seen": time.monotonic(), "closed_at": None})
-    lingering = _FakeProc(exit_after=None)  # never exits
-    threading.Timer(0.3, lambda: setattr(handler, "closed_at", time.monotonic())).start()
-    t = time.monotonic()
+    clock, handler = _app(monkeypatch, at=[(0.3, lambda: setattr(handler, "closed_at", clock.now))])
+    lingering = _FakeProc(clock, exit_after=None)  # never exits
     gui.wait_until_closed(handler, lingering, poll=0.05, grace=0.2)
-    assert 0.5 <= time.monotonic() - t < 2
+    assert 0.5 <= clock.passed < 0.65
 
 
-def test_a_reload_is_not_closing():
-    handler = type("H", (), {"last_seen": time.monotonic(), "closed_at": None})
-
-    def reload():
-        handler.closed_at = time.monotonic()
-        time.sleep(0.05)
-        handler.last_seen = time.monotonic()  # the reloaded page asks for its data
-
-    threading.Timer(0.1, reload).start()
-    t = time.monotonic()
+def test_a_reload_is_not_closing(monkeypatch):
+    clock, handler = _app(monkeypatch, at=[
+        (0.1, lambda: setattr(handler, "closed_at", clock.now)),
+        (0.15, lambda: setattr(handler, "last_seen", clock.now))])  # the reloaded page asks for its data
     gui.wait_until_closed(handler, poll=0.05, grace=0.2, idle=1.0)
-    assert time.monotonic() - t >= 1.0  # ended by the idle timeout, not the goodbye
+    assert 1.15 <= clock.passed < 1.3  # ended by the idle timeout, not the goodbye
 
 
 def test_bye_needs_the_token(server):
@@ -712,7 +710,7 @@ def test_app_window_uses_edge_or_chrome(tmp_path, monkeypatch):
     class Proc(_FakeProc):
         def __init__(self, args, **kw):
             launched.append(args)
-            super().__init__(exit_after=0)
+            super().__init__(FakeTime(), exit_after=0)
 
     monkeypatch.setattr(gui, "find_app_browser", lambda: None)
     assert gui.run_app_window() is False
