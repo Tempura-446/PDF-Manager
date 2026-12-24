@@ -40,6 +40,7 @@ Faster (a mixed file of 204 pages, four processor cores):
 And:
 
 - **Undo works right after a change too (`reader-save.js`)**: Ctrl+Z was ignored while a change was still being written or the page was shown again, and of several quick presses some were lost.
+- **After an update, ZPDF runs its new interface right away (`sw.js`)**: the first start after an update still showed the one before. This update is the last where that happens: close ZPDF and open it once more to have everything new.
 - **The batch comics translator works again**: it failed every time.
 - The time shown after signing is the one in the signature.
 - `zpdf crop --remove` takes pages; an address that can't be found is said in plain words.

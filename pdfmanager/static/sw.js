@@ -2,7 +2,7 @@
 // Lightweight offline-shell service worker for ZPDF Mobile / PWA Companion.
 // Caches ONLY static UI assets (/static/*); NEVER caches /api/* user documents.
 
-const CACHE_NAME = "zpdf-shell-v1";
+const CACHE_NAME = "zpdf-shell-v2";
 const SHELL_URLS = [
   "/",
   "/manifest.webmanifest",
@@ -36,17 +36,16 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/")) return;
 
   if (url.pathname.startsWith("/static/")) {
+    // The app's own answer first, the kept copy only when it can't be reached:
+    // the other way round, an updated app ran its old code when first started.
     event.respondWith(
-      caches.match(req).then((cached) => {
-        const fetched = fetch(req).then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => undefined);
-          }
-          return res;
-        }).catch(() => cached);
-        return cached || fetched;
-      })
+      fetch(req).then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          event.waitUntil(caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => undefined));
+        }
+        return res;
+      }).catch(async () => (await caches.match(req)) || Response.error())
     );
   }
 });
