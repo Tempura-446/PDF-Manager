@@ -6,7 +6,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
-from pdfmanager import layout
+from pdfmanager import layout, tables
 
 
 def _lines(path, draw):
@@ -73,3 +73,30 @@ def test_the_sides_of_a_box_still_keep_its_text_apart(tmp_path):
         c.drawString(130, 600, "No.")
         c.drawString(152, 600, "12")
     assert _lines(tmp_path / "a.pdf", draw) == ["No.", "12"]
+
+
+def test_the_lean_page_for_tables_reads_the_same_letters_and_lines(tmp_path):
+    """layout.Plain leaves out what the table search doesn't need; what it does need is the same."""
+    import pypdfium2 as pdfium
+
+    def draw(c):
+        c.setFont("Helvetica", 11)
+        for k, words in enumerate((("Name", "Amount"), ("Bolts", "120"), ("Nuts", "80"))):
+            c.drawString(76, 605 - 20 * k, words[0])
+            c.drawString(186, 605 - 20 * k, words[1])
+        for x in (72, 180, 300):
+            c.line(x, 560, x, 620)
+        for y in (560, 580, 600, 620):
+            c.line(72, y, 300, y)
+
+    path = tmp_path / "t.pdf"
+    _lines(path, draw)
+    with layout.Document(path, edges=True) as doc:
+        page = doc.page(0)
+        read = tables._page_tables(tables.Read(page))
+    pdf = pdfium.PdfDocument(path)
+    sheet = pdf[0]
+    plain = layout.Plain(sheet, sheet.get_textpage())
+    assert [(c.text, c.x0, c.base) for c in plain.chars] == [(c.text, c.x0, c.base) for c in page.chars]
+    assert tables._page_tables(tables.Read(plain)) == read
+    assert read[0]["rows"] == [["Name", "Amount"], ["Bolts", "120"], ["Nuts", "80"]]

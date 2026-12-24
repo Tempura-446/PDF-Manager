@@ -54,6 +54,8 @@ RULED = {"vertical_strategy": "lines", "horizontal_strategy": "lines",
          "snap_tolerance": 3, "join_tolerance": 3, "intersection_tolerance": 3}
 
 MIN_ALIGNED_LINES = 3      # a borderless table needs this many lines
+# What the points of a list begin with, "o" and symbol fonts' own characters (as Word has them) included.
+LIST_MARK = re.compile(r"[" + re.escape(layout.BULLETS) + "o\ue000-\uf8ff]|\\(?([0-9]{1,3}|[a-zA-Z]|[ivxIVX]{1,5})[.)]")
 SEGMENT_GAP = 1.0          # white space between columns, in font sizes
 MAX_LINE_GAP = 2.2         # a larger gap between lines (in line heights) ends a table
 PROSE_CELL_CHARS = 32      # cells this long on average read like prose, not a table
@@ -328,6 +330,9 @@ def _aligned_table(run):
             and bold(run[0]) and bold(run[1]) and not bold(run[2])):
         merged[1] = [f"{a} {b}".strip() for a, b in zip(merged[0], merged[1])]
         del merged[0]
+    # Nor is a list: marks ("•", "1.", "b)"), each with its text beside it.
+    if len(columns) == 2 and all(LIST_MARK.fullmatch(cells[0]) for cells in merged if cells[0]):
+        return None
     # Mostly one cell per row isn't a table.
     if sum(1 for cells in merged if sum(1 for c in cells if c) >= 2) < max(2, len(merged) // 2):
         return None
@@ -447,30 +452,41 @@ def _words(page):
     not split a word."""
     from pdfplumber.utils import extract_words
 
-    layers, keep = [], []  # per layer: {line key: [characters]}, [characters]
+    # Per layer: {line key: [characters]}, {line key: [left, right end of them]}, [characters]
+    layers, reach, keep = [], [], []
     for run in _runs_of_chars(page.chars):
         inked = [c for c in run if c["text"].strip()]
         k = 0
         while True:
             if k == len(layers):
                 layers.append({})
+                reach.append({})
                 keep.append([])
-            twins, clash = set(), False
+            twins, clash, ends = set(), False, reach[k]
             for c in inked:
-                key = round(c["top"] / 4)
-                for o in (o for row in (key - 1, key, key + 1) for o in layers[k].get(row, ())):
-                    if abs(o["top"] - c["top"]) > 0.5 * max(float(c.get("size") or 0), 1.0) or not _overlap(o, c):
-                        continue
-                    if o["text"] == c["text"] and abs(o["x0"] - c["x0"]) <= 1:
-                        twins.add(id(c))  # drawn twice: bold made by overprinting
-                    else:
-                        clash = True
+                key, left, right = round(c["top"] / 4), c["x0"], c["x1"]
+                for row in (key - 1, key, key + 1):
+                    end = ends.get(row)
+                    if end is None or left >= end[1] or right <= end[0]:
+                        continue  # beside all of them, as most are
+                    for o in layers[k][row]:
+                        if o["x1"] <= left or o["x0"] >= right \
+                                or abs(o["top"] - c["top"]) > 0.5 * max(float(c.get("size") or 0), 1.0) \
+                                or not _overlap(o, c):
+                            continue
+                        if o["text"] == c["text"] and abs(o["x0"] - left) <= 1:
+                            twins.add(id(c))  # drawn twice: bold made by overprinting
+                        else:
+                            clash = True
             if not clash:
                 break
             k += 1
         for c in run:
             if id(c) not in twins:
-                layers[k].setdefault(round(c["top"] / 4), []).append(c)
+                key = round(c["top"] / 4)
+                layers[k].setdefault(key, []).append(c)
+                end = reach[k].setdefault(key, [c["x0"], c["x1"]])
+                end[0], end[1] = min(end[0], c["x0"]), max(end[1], c["x1"])
                 keep[k].append(c if c.get("size") == run[0].get("size") else {**c, "size": run[0].get("size")})
     if not keep:
         return []

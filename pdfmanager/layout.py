@@ -39,7 +39,9 @@ from pdfmanager.pageranges import parse_page_ranges
 
 LIGATURES = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"}
 BULLETS = "•◦▪▫‣⁃●○■□►▸–-*·"
-LIST_ITEM = re.compile(r"^(?:[" + re.escape(BULLETS) + r"]\s+|\(?(\d{1,3}|[a-zA-Z])[.)]\s+)")
+LIST_ITEM = re.compile(r"^(?:[" + re.escape(BULLETS) + r"]\s+|\(?(\d{1,3}|[a-zA-Z]|[ivx]{2,5}|[IVX]{2,5})[.)]\s+)")
+LONE_MARK = re.compile(r"[•◦▪▫‣⁃●○■□►▸o\uf0b7\uf0a7]|\(?(\d{1,3}|[a-zA-Z]|[ivx]{2,5})[.)]"
+                       r"|\d{1,2}(\.\d{1,2}){1,3}\.?")
 GAP = 1.5  # font sizes of white space that split a line into pieces
 _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f￾￿]")
 
@@ -683,6 +685,35 @@ def _rejoin_spread(lines):
     return [line for line in lines if id(line) not in gone] if gone else lines
 
 
+def _with_marks(lines, rules=None):
+    """A bullet or a number ("1.", "2.3") that stands by itself, joined with the
+    text of its list's point to its right. Word's bullet of the second
+    level, an "o" in Courier, becomes the bullet it stands for."""
+    out, taken = [], set()
+    for n, line in enumerate(lines):  # (sorted: what is on the same baseline is near)
+        if id(line) in taken:
+            continue
+        out.append(line)
+        if len(line.chars) > 8 or not LONE_MARK.fullmatch(line.text):
+            continue
+        beside = [o for o in lines[max(n - 12, 0):n + 13] if o is not line and o.angle == line.angle and o.x0 >= line.x1
+                  and abs(o.base - line.base) <= 0.25 * max(o.size, line.size)]
+        after = min(beside, key=lambda o: o.x0, default=None)
+        if (after is None or id(after) in taken or after.x0 - line.x1 > 4 * after.size or LONE_MARK.fullmatch(after.text)
+                or not any(c.text.isalpha() for c in after.chars) or _ruled_between(rules, line, after.chars[0])):
+            continue
+        if any(o is after for o in out):
+            out = [o for o in out if o is not after]
+        taken.add(id(after))
+        line.merge(after)
+    for line in out:
+        first = line.chars[0]
+        if first.text == "o" and len(line.chars) > 1 and line.chars[1].space and line.chars[1].font != first.font \
+                and b"courier" in (first.font if isinstance(first.font, bytes) else str(first.font).encode()).lower():
+            first.text = "◦"
+    return out
+
+
 def _missed_spaces(line):
     """Spaces pdfium took for part of a word (in narrow type, or closed-up
     lines): gaps as wide as the line's other spaces, when its letters have none."""
@@ -728,7 +759,7 @@ def lines_of(chars, rules=()):
         else:
             cur = Line(char)
             lines.append(cur)
-    lines = _rejoin_spread(_merge_pieces(lines, rules))
+    lines = _with_marks(_rejoin_spread(_merge_pieces(lines, rules)), rules)
     for line in lines:
         _missed_spaces(line)
         if any(right_to_left(c.text) for c in line.chars):
@@ -871,6 +902,20 @@ class Page:
         self.chars, self.links = chars, links
         self.lines = lines_of(chars, rules)
         self.blocks = blocks_of(self.lines)
+
+
+class Plain:
+    """A page's characters and the lines drawn on it, without what takes
+    longer to find out (lines and blocks of text, which letters show): all
+    that tables.Read needs. From a pdfium page and its text page."""
+
+    def __init__(self, page, textpage):
+        self.geometry = Geometry(_shown_box(page), page.get_rotation())
+        self.width, self.height = self.geometry.width, self.geometry.height
+        self.chars = _chars(textpage, self.geometry)
+        _images, _rules, self.shapes, self.edges, spaces = _drawn(page, self.geometry, edges=True)
+        _put_spaces(self.chars, spaces)
+        self.chars, _dropped = _dedupe(self.chars)
 
 
 def _strip_text(pdf, page):

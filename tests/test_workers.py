@@ -272,6 +272,16 @@ def _result(tool, path, folder):
         cbz.pdf_to_cbz(path, folder / "book.cbz", dpi=50)
         with zipfile.ZipFile(folder / "book.cbz") as made:
             return [(name, made.read(name)) for name in made.namelist()]
+    if tool == "looks":
+        from pdfmanager import looks
+
+        with pikepdf.open(path) as pdf:
+            for number in (2, 9):  # two pages lose what is on them
+                pdf.pages[number].Contents = pdf.make_stream(b"")
+            pdf.save(folder / "spoilt.pdf")
+        assert looks.Before(path).changed(path) == []
+        return (looks.Before(path).changed(folder / "spoilt.pdf"), looks.changed_pages(path, folder / "spoilt.pdf"),
+                looks.changed_pages(folder / "spoilt.pdf", path, lost_only=True))
     if tool == "tag":
         from pdfmanager import accessibility
 
@@ -282,7 +292,7 @@ def _result(tool, path, folder):
     raise ValueError(tool)
 
 
-@pytest.mark.parametrize("tool", ["tables", "clauses", "headings", "compare", "images", "cbz", "tag"])
+@pytest.mark.parametrize("tool", ["tables", "clauses", "headings", "compare", "images", "cbz", "tag", "looks"])
 def test_a_tool_gives_the_same_with_workers(tool, long_pdf, tmp_path, monkeypatch):
     results = []
     for count in ("1", "2"):
