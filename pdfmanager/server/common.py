@@ -569,10 +569,11 @@ def _safe_name(name):
 
 
 def _keep_protected(src, out, password):
-    """What is made from a password-protected file gets the same password."""
+    """What is made from a password-protected file gets the same password
+    (``src``: that file, or several of which one is protected)."""
     from pdfmanager import core
 
-    if password and core.open_pdf(src, password).is_encrypted:
+    if password and any(core.open_pdf(one, password).is_encrypted for one in (src if isinstance(src, tuple) else (src,))):
         core.encrypt(out, out, password)
 
 

@@ -1,7 +1,10 @@
 # Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
 """What is left of a drawing outside redaction boxes: redactcontent.py puts
 it in place of the drawing, so that nothing of its shape can be found under
-a box. Points and boxes (x0, y0, x1, y1) are in page space."""
+a box. And what is left of one inside a page's frame (``within``), for
+trimcontent.py. Points and boxes (x0, y0, x1, y1) are in page space."""
+
+import math
 
 import numpy as np
 
@@ -161,3 +164,73 @@ def stroke_outside(pieces, closed, areas, grow):
         begin, steps = chains.pop()
         chains[0] = (begin, steps + chains[0][1])
     return chains
+
+
+# -- inside a frame ---------------------------------------------------------------------------
+
+SLACK = 2.0  # points a shape may reach beyond the box it is cut to
+
+
+def _between(p, q, t):
+    return tuple(a + (b - a) * t for a, b in zip(p, q))
+
+
+def _beyond(points, box):
+    """Whether all the points are on the far side of one of the box's edges."""
+    return any(all(p[axis] <= box[axis] for p in points) or all(p[axis] >= box[axis + 2] for p in points)
+               for axis in (0, 1))
+
+
+def _bent(start, points, box, far, depth=60):
+    """A curve in pieces that are inside ``far`` or a straight line beyond an edge of ``box``."""
+    hull = [start, *points]
+    if _beyond(hull, box) or not depth:
+        return [("l", [points[-1]])]
+    if all(far[0] <= p[0] <= far[2] and far[1] <= p[1] <= far[3] for p in hull):
+        return [("c", list(points))]
+    a, b, c = (_between(p, q, 0.5) for p, q in zip(hull, points))
+    ab, bc = _between(a, b, 0.5), _between(b, c, 0.5)
+    middle = _between(ab, bc, 0.5)
+    return _bent(start, (a, ab, middle), box, far, depth - 1) + _bent(middle, (bc, c, points[-1]), box, far, depth - 1)
+
+
+def within(start, steps, closed, box):
+    """What it takes to draw the shape along ``steps`` ([("l" or "c", points)])
+    from ``start`` the same inside ``box``: (start, steps), or None for
+    nothing. Where it runs outside, it goes along an edge a little beyond the
+    box instead, so what it encloses in the box stays the same as well. A
+    point is (x, y) and whatever else is to be known of it, which is worked
+    out for the new ones too."""
+    far = (box[0] - SLACK, box[1] - SLACK, box[2] + SLACK, box[3] + SLACK)
+    here, pieces = start, []
+    for how, points in steps:
+        pieces += _bent(here, points, box, far) if how == "c" else [(how, points)]
+        here = points[-1]
+    steps = pieces
+    for axis, side in ((0, 0), (0, 2), (1, 1), (1, 3)):
+        edge, sign = far[side], -1 if side < 2 else 1
+        if closed and steps and steps[-1][1][-1] != start:
+            steps = [*steps, ("l", [start])]
+        first, here, kept = None, start, []
+        for how, points in steps:
+            there = points[-1]
+            inside, then = ((p[axis] - edge) * sign <= 0 for p in (here, there))
+            if inside and first is None:
+                first = here
+            if inside != then:
+                at = list(_between(here, there, (edge - here[axis]) / (there[axis] - here[axis])))
+                at[axis] = edge
+                if first is None:
+                    first = tuple(at)
+                else:
+                    kept.append(("l", [tuple(at)]))
+            if then:
+                kept.append((how, points))
+            here = there
+        # (Going out and back in at the same place leaves the same point twice.)
+        kept = [step for step, last in zip(kept, [first, *(points[-1] for _, points in kept)])
+                if step[0] != "l" or math.dist(step[1][0], last) > 1e-9]
+        if first is None or not kept:
+            return None
+        start, steps = first, kept
+    return start, steps

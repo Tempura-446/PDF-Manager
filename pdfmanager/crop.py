@@ -7,6 +7,8 @@ still in the file, for anyone who looks for it or widens the frame again.
 """
 
 import io
+import tempfile
+from pathlib import Path
 
 from pypdf import PdfReader
 from pypdf.generic import ArrayObject, DictionaryObject, RectangleObject
@@ -111,10 +113,14 @@ def crop_pages(
         for name in ("/TrimBox", "/BleedBox", "/ArtBox"):
             if name in page:
                 del page[name]
-    core._write(writer, output_path)
     if not trim_permanently:
+        core._write(writer, output_path)
         return Cropped(targets)
-    return Cropped(targets, remove_outside(output_path, output_path, targets))
+    # (Should removing fail, no file is left that looks finished and isn't.)
+    with tempfile.TemporaryDirectory(prefix="pdfm-crop-") as folder:
+        cropped = Path(folder) / "cropped.pdf"
+        core._write(writer, cropped)
+        return Cropped(targets, remove_outside(cropped, output_path, targets))
 
 
 def remove_outside(path, output, pages=None, password=None):
@@ -136,10 +142,24 @@ def remove_outside(path, output, pages=None, password=None):
             if name in page:
                 del page[name]
         widgets |= _drop_annotations(page, lambda box: box[2] <= x0 or box[0] >= x1 or box[3] <= y0 or box[1] >= y1)
+        if number not in left and any(_over_the_edge(ref.get_object(), frame) for ref in page.get("/Annots") or ()):
+            left[number] = "a comment or a form field crosses the edge"
     _prune_fields(writer, widgets)
     _forget_descriptions(writer, emptied)
     core._write(writer, output)
     return {number + 1: why for number, why in sorted(left.items())}
+
+
+def _over_the_edge(annot, frame):
+    """Whether a comment or form field that stays has a part outside the
+    frame (a link shows nothing; the box of a pop-up is where it opens)."""
+    if annot.get("/Subtype") in ("/Link", "/Popup"):
+        return False
+    try:
+        x0, y0, x1, y1 = (float(v) for v in annot["/Rect"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return min(x0, x1) < frame[0] - 1 or min(y0, y1) < frame[1] - 1 or max(x0, x1) > frame[2] + 1 or max(y0, y1) > frame[3] + 1
 
 
 def left_words(left):
@@ -180,7 +200,7 @@ def _forget_descriptions(writer, emptied):
                 ahead.append((kid, page))
             elif isinstance(kid, DictionaryObject):
                 marks.append((number(kid) or page, int(kid["/MCID"])))
-            else:
+            elif isinstance(kid, (int, float)):  # (else nothing: an element that was deleted)
                 marks.append((page, int(kid)))
         if marks and all(mark and mark[1] in gone.get(mark[0], ()) for mark in marks):
             for key in ("/ActualText", "/Alt", "/E", "/T"):

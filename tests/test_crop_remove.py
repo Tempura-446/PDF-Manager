@@ -191,18 +191,19 @@ def test_redaction_blacks_out_part_of_any_of_them(tmp_path, kind):
     assert np.abs(before - after)[beside].max() < 40
 
 
-def test_drawings_outside_go_and_those_across_the_edge_stay(tmp_path):
+def test_drawings_outside_go_and_those_across_the_edge_are_cut(tmp_path):
     pdf = pikepdf.new()
     _page(pdf, "1 0 0 rg 10 210 50 50 re f 0 0 1 rg 100 100 m 150 260 l 200 100 l h f 5 5 11 11 re 60 90 20 20 re f "
                "0 G 2 w 20 20 m 20 290 l S 240 20 m 240 290 l S")
     path = _saved(pdf, tmp_path / "d.pdf")
     crop.crop_pages(path, tmp_path / "a.pdf", FRAME)
-    crop.crop_pages(path, tmp_path / "b.pdf", FRAME, trim_permanently=True)
+    assert crop.crop_pages(path, tmp_path / "b.pdf", FRAME, trim_permanently=True).left == {}
     assert _same(tmp_path / "a.pdf", tmp_path / "b.pdf")
     with pikepdf.open(tmp_path / "b.pdf") as pdf:
         said = pdf.pages[0].Contents.read_bytes()
     assert b"10 210 50 50 re" not in said and b"5 5 11 11 re" not in said and b"20 290 l" not in said
-    assert b"150 260 l" in said and b"60 90 20 20 re" in said and b"240 290 l" in said
+    assert b"60 90 20 20 re" in said and b"100 100 m" in said and b"200 100 l" in said
+    assert b"260 l" not in said and b"240 290 l" not in said  # the top of the triangle, the end of the line
 
 
 def test_letters_go_by_what_is_seen_of_them(tmp_path):

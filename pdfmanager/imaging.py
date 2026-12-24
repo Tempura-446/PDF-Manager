@@ -733,6 +733,8 @@ def _cmyk_from_rgb(r, g, b):
 
 def _convert_values(values, target):
     """Convert 1 (gray), 3 (rgb) or 4 (cmyk) colour components."""
+    if len(values) == 4 and target == "cmyk":
+        return tuple(values)  # (by way of RGB they would come back as other inks)
     if len(values) == 1:
         rgb = (values[0],) * 3
     elif len(values) == 3:

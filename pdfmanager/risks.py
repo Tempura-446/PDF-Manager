@@ -297,6 +297,7 @@ def _attached(root, pages):
             annot = ref.get_object()
             if isinstance(annot, DictionaryObject) and annot.get("/Subtype") == "/FileAttachment":
                 out.append((_file_name(annot.get("/FS")), ("annot", annots, annot)))
+                listed.add(id(_get(annot, "/FS")))
     for array, spec in _associated(root, pages):
         if id(spec) not in listed:
             listed.add(id(spec))
@@ -313,6 +314,15 @@ def _associated(root, pages):
             spec = ref.get_object()
             if isinstance(spec, DictionaryObject):
                 yield array, spec
+
+
+def _dissociate(writer, spec):
+    """Take a file out of every part of the document it is associated with
+    (/AF): one left would keep it in the file."""
+    for holder in writer._objects:
+        array = _get(holder, "/AF") if isinstance(holder, DictionaryObject) else None
+        if isinstance(array, ArrayObject) and any(ref.get_object() is spec for ref in array):
+            array[:] = [ref for ref in array if ref.get_object() is not spec]
 
 
 def _host(address):
@@ -465,12 +475,10 @@ def make_safe(path, output, password=None):
         if not runnable(name):
             continue
         if how == "tree":
-            spec = holder[at].get_object()
-            for array, other in list(_associated(root, writer.pages)):  # the same file once more
-                if other is spec:
-                    array[:] = [ref for ref in array if ref.get_object() is not spec]
+            _dissociate(writer, holder[at].get_object())
             del holder[at - 1:at + 1]
         else:
+            _dissociate(writer, _get(at, "/FS") if at.get("/Subtype") == "/FileAttachment" else at)
             for i in range(len(holder) - 1, -1, -1):
                 if holder[i].get_object() is at:
                     del holder[i]

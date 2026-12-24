@@ -544,9 +544,9 @@ def _dots(image, width, height):
         copy.Filter = _own(pdf, image.Filter)
         if "/DecodeParms" in image:
             copy.DecodeParms = _own(pdf, image.DecodeParms)
-        pdf.add_blank_page(page_size=(width, height))
+        pdf.add_blank_page(page_size=(72, 72))  # (any size will do; a page can't be as large as some scans)
         pdf.pages[0].Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(P=pdf.make_indirect(copy)))
-        pdf.pages[0].Contents = pdf.make_stream(b"%d 0 0 %d 0 0 cm /P Do" % (width, height))
+        pdf.pages[0].Contents = pdf.make_stream(b"72 0 0 72 0 0 cm /P Do")
         data = io.BytesIO()
         pdf.save(data)
     try:
@@ -707,7 +707,7 @@ class _Pictures:
 # -- content streams -------------------------------------------------------------------------
 
 class _State:
-    __slots__ = ("ctm", "font", "size", "tc", "tw", "tz", "tl", "ts", "lw")
+    __slots__ = ("ctm", "font", "size", "tc", "tw", "tz", "tl", "ts", "lw", "dash")
 
     def __init__(self, ctm):
         self.ctm = ctm
@@ -716,6 +716,7 @@ class _State:
         self.tc = self.tw = self.tl = self.ts = 0.0
         self.tz = 100.0
         self.lw = 1.0
+        self.dash = ()  # the lengths of a dashed line's dashes and gaps
 
     def copy(self):
         new = _State(self.ctm)
@@ -864,6 +865,8 @@ class Scrubber:
                 state.ctm = _mul(tuple(_num(v) for v in ops), state.ctm)
             elif op == "w" and ops:
                 state.lw = _num(ops[0], 1.0)
+            elif op == "d" and ops and isinstance(ops[0], pikepdf.Array):
+                state.dash = tuple(_num(v) for v in ops[0])
             elif op == "gs" and ops:
                 self._extgstate(_resource(resources, "/ExtGState", ops[0]), state)
             elif op == "BT":
@@ -952,6 +955,9 @@ class Scrubber:
             return
         if "/LW" in gstate:
             state.lw = _num(gstate.LW, state.lw)
+        dash = gstate.get("/D")
+        if isinstance(dash, pikepdf.Array) and len(dash) and isinstance(dash[0], pikepdf.Array):
+            state.dash = tuple(_num(v) for v in dash[0])
         font = gstate.get("/Font")
         if isinstance(font, pikepdf.Array) and len(font) == 2:
             state.font, state.size = font[0], _num(font[1])

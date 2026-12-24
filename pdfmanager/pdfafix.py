@@ -322,19 +322,35 @@ def _colours(pdf, notes):
             resources.ColorSpace = spaces = pikepdf.Dictionary()
         if "/DefaultCMYK" not in spaces:
             spaces.DefaultCMYK = space
+        # (These may be written straight into the resources, where they aren't objects of their own.)
+        for kind in ("/ExtGState", "/Shading", "/Pattern"):
+            named = resources.get(kind)
+            for item in named.values() if isinstance(named, pikepdf.Dictionary) else ():
+                _uncalled_for(item, space)
     for obj in pdf.objects:
         group = obj.get("/Group") if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)) else None
         for group in (group, obj):
             if isinstance(group, pikepdf.Dictionary) and group.get("/S") == "/Transparency" \
                     and group.get("/CS") == "/DeviceCMYK":
                 group.CS = space
-        if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)) and "/ShadingType" in obj \
-                and obj.get("/ColorSpace") == "/DeviceCMYK":
-            obj.ColorSpace = space
-        # Overprinting "only the inks named" is for bare CMYK, not one with a profile.
-        if isinstance(obj, pikepdf.Dictionary) and obj.get("/OPM") == 1:
-            obj.OPM = 0
+        _uncalled_for(obj, space)
     notes.append("the CMYK colours stay as they are, with a profile that says which colours they are")
+
+
+def _uncalled_for(item, space):
+    """What of a shading, a pattern or a graphics state speaks of bare CMYK."""
+    import pikepdf
+
+    if isinstance(item, (pikepdf.Dictionary, pikepdf.Stream)) and "/ShadingType" in item \
+            and item.get("/ColorSpace") == "/DeviceCMYK":
+        item.ColorSpace = space
+    if not isinstance(item, pikepdf.Dictionary):
+        return
+    # Overprinting "only the inks named" is for bare CMYK, not one with a profile.
+    if item.get("/OPM") == 1:
+        item.OPM = 0
+    for part in (item.get("/Shading"), item.get("/ExtGState")) if "/PatternType" in item else ():
+        _uncalled_for(part, space)
 
 
 def _drawing_settings(pdf):

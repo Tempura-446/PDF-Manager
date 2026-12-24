@@ -4,16 +4,19 @@ cut off"): the way redaction takes out what lies under a box, turned around.
 
 What shows inside the frame stays as it is. Letters go when less than a third
 of them is inside, and drawings and pictures when none of them is; the hidden
-part of a picture is blanked. A shape that crosses the frame stays whole.
+part of a picture is blanked. A shape that crosses the frame is cut a little
+beyond it.
 """
 
 import io
+import math
 
 import pikepdf
 
-from pdfmanager import core, engines, looks, progress
-from pdfmanager.redactcontent import (_STROKES, _TEXT_OPS, Scrubber, Unsupported, _bbox, _chars, _hits,
-                                      _op, _overlaps, _resource)
+from pdfmanager import core, engines, looks, progress, redactshapes
+from pdfmanager.redactcontent import (_FILL_OF, _STROKE_OF, _STROKES, _TEXT_OPS, Scrubber, Unsupported, _bbox, _chars,
+                                      _hits, _n, _num, _op, _overlaps, _resource)
+from pdfmanager.redactshapes import SLACK
 
 FAR = 1e6  # beyond any page
 SCALE = 1.0  # pixels per point the kept part is compared with
@@ -29,7 +32,7 @@ class Trimmer(Scrubber):
         super().__init__(pdf, [(-FAR, -FAR, FAR, y0), (-FAR, y1, FAR, FAR), (-FAR, y0, x0, y1), (x1, y0, FAR, y1)])
         self.ink = ink
         self.slivers = []  # boxes of letters that went although a bit of them showed
-        self.left = None   # why a picture is still in the file with its hidden part
+        self.left = None   # why a picture or a drawing is still in the file with its hidden part
 
     def _boxes(self):
         return b""
@@ -85,37 +88,176 @@ class Trimmer(Scrubber):
         return super()._form(form, state, resources)
 
     def _paint_path(self, path, clip, paint, op, state, out, marked):
-        """Leave out the parts of a path that are all outside."""
-        kept = path
-        if op != "n" and path:
-            grow = 0.0
-            if op in _STROKES:  # (twice the half width: corners stick out)
-                grow = state.lw * max(abs(v) for v in state.ctm[:4]) * 1.5
-            parts = []
-            for item in path:
-                if item[2] or not parts:
-                    parts.append([])
-                parts[-1].append(item)
-            kept = []
-            for part in parts:
-                points = [p for item in part for p in item[1]]
-                box = _bbox(points) if points else None
-                if box is None or _overlaps((box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow), self.frame):
-                    kept += part
-        if len(kept) == len(path):
-            out.extend(item[0] for item in path)
+        """Leave out the parts of a path that are all outside, and cut those
+        that cross the frame a little beyond it."""
+        parts = []
+        for item in path:
+            if item[2] or not parts:
+                parts.append([])
+            parts[-1].append(item)
+        close = op in ("s", "b", "b*") and bool(parts)
+        if close:
+            op, paint = _CLOSED[op], _op([], _CLOSED[op])
+            parts[-1] = [*parts[-1], (_op([], "h"), [], False)]
+        painted, clipped = [], []
+        if op != "n":
+            both = op in _FILL_OF and any(crosses and (state.dash or not _is_closed(part)) for part, crosses in
+                                          zip(parts, self._crossing(parts, op, state)))
+            for one in (_FILL_OF[op], _STROKE_OF[op]) if both else (op,):  # filled and drawn around: one after the other
+                kept = self._kept(parts, one, state)
+                painted.append((kept, _op([], one) if both else paint))
+        if clip is not None:
+            clipped = self._kept(parts, "W", state)
+        whole = [[item[0] for item in part] for part in parts]
+        if all(kept == whole for kept, _ in painted) and (clip is None or clipped == whole) and len(painted) < 2:
+            out.extend(ins for part in whole for ins in part)
             if clip is not None:
                 out.append(clip)
             out.append(paint)
             return
         self._touch(marked)
-        if kept:
-            out.extend(item[0] for item in kept)
-            out.append(paint)
+        for kept, how in painted:
+            if any(kept):
+                out.extend(ins for part in kept for ins in part)
+                out.append(how)
         if clip is not None:  # what it clips goes on being clipped
-            out.extend(item[0] for item in path)
+            out.extend(ins for part in clipped for ins in part)
             out.append(clip)
             out.append(_op([], "n"))
+
+    def _reach(self, op, state):
+        """The frame and as much around it as a line drawn there can reach into it."""
+        grow = 0.5
+        if op in _STROKES:  # (twice the half width: corners stick out)
+            grow += state.lw * max(abs(v) for v in state.ctm[:4]) * 1.5
+        return self.frame[0] - grow, self.frame[1] - grow, self.frame[2] + grow, self.frame[3] + grow
+
+    def _crossing(self, parts, op, state):
+        """For each part of a path, whether it is both inside and outside."""
+        near = self._reach(op, state)
+        far = [v + s for v, s in zip(near, (-SLACK, -SLACK, SLACK, SLACK))]
+        for part in parts:
+            points = [p for item in part for p in item[1]]
+            box = _bbox(points) if points else None
+            yield bool(box) and _overlaps(_solid(box), near) and not (
+                far[0] <= box[0] and far[1] <= box[1] and box[2] <= far[2] and box[3] <= far[3])
+
+    def _kept(self, parts, op, state):
+        """The instructions that draw each part of a path as far as it is needed
+        inside the frame ([] for a part all outside). ``op`` "W": a path that clips."""
+        near, done = self._reach(op, state), []
+        for part, crosses in zip(parts, self._crossing(parts, op, state)):
+            whole = [item[0] for item in part]
+            points = [p for item in part for p in item[1]]
+            if not points or not crosses:
+                away = points and not _overlaps(_solid(_bbox(points)), near)
+                # (A path that clips everything away goes on doing that.)
+                done.append(whole if not away else self._nothing(part[0], state) if op == "W" else [])
+            elif op == "W" and redactshapes.rectangle(points) is not None:
+                done.append(whole)  # the frame of some picture or column: nothing to be learned from it
+            else:
+                cut = self._cut(part, op, state, near)
+                if cut is None:
+                    self.left = "a dashed line crosses the edge" if state.dash and op in _STROKES else "a drawing crosses the edge"
+                done.append(whole if cut is None else cut or (self._nothing(part[0], state) if op == "W" else []))
+        return done
+
+    @staticmethod
+    def _nothing(item, state):
+        """An outline that encloses nothing, where a part of a path began."""
+        x, y = (item[0].operands[k] for k in (0, 1))
+        return [_op([x, y], "m"), _op([x, y], "l"), _op([], "h")]
+
+    def _cut(self, part, op, state, near):
+        """What draws the part of a path the same inside ``near``; None when that isn't known."""
+        first = part[0][0]
+        operator = str(first.operator)
+        digits = _digits(state.ctm)
+        if operator == "re" and all(p == part[0][1][0] for item in part[1:] for p in item[1]):
+            part = part[:1]  # (closed once more, by hand)
+        if operator == "re" and len(part) == 1 and not (state.dash and op in _STROKES):
+            corners = _both(first, part[0][1])
+            found = redactshapes.within(corners[0], [("l", [p]) for p in corners[1:]], True, near)
+            if found is None:
+                return []
+            level = any(abs(a) <= 1e-9 and abs(b) <= 1e-9 for a, b in (state.ctm[1:3], (state.ctm[0], state.ctm[3])))
+            if level:  # still a rectangle, which viewers draw sharper than other shapes
+                values = [found[0], *(p for _, points in found[1] for p in points)]
+                (x0, x1), (y0, y1) = ((min(p[k] for p in values), max(p[k] for p in values)) for k in (2, 3))
+                wide, high = (_num(first.operands[k]) for k in (2, 3))
+                return [_op([_n(v, digits) for v in (x1 if wide < 0 else x0, y1 if high < 0 else y0,
+                                                     x0 - x1 if wide < 0 else x1 - x0, y0 - y1 if high < 0 else y1 - y0)], "re")]
+        else:
+            if operator != "m":
+                return None
+            start = here = _both(first, part[0][1])[0]
+            steps = []
+            closed = _is_closed(part)
+            for at, (ins, points, _) in enumerate(part[1:], 2):
+                how, to = str(ins.operator), _both(ins, points)
+                if how == "h":
+                    if at != len(part):
+                        return None  # (goes on from its first point: hardly ever seen)
+                    break
+                if how == "l":
+                    steps.append(("l", to))
+                else:
+                    steps.append(("c", [here, *to] if how == "v" else [to[0], to[1], to[1]] if how == "y" else to))
+                here = to[-1]
+            if state.dash and op in _STROKES:
+                return self._cut_dashed(start, steps, closed, state, near, digits)
+            found = redactshapes.within(start, steps, closed or op not in _STROKES, near) if steps else None
+            if found is None:
+                return []
+            if closed or op not in _STROKES:
+                again = found[1][-1] == ("l", [found[0]]) and len(found[1]) > 1  # (back to the start, as "h" goes)
+                found = found[0], (found[1][:-1] if again else found[1]) + [None] * closed
+        return [_op([_n(v, digits) for v in found[0][2:]], "m"),
+                *(_op([], "h") if step is None else _op([_n(v, digits) for p in step[1] for v in p[2:]], step[0])
+                  for step in (found[1] if operator != "re" else [*found[1], None]))]
+
+    @staticmethod
+    def _cut_dashed(start, steps, closed, state, near, digits):
+        """A straight dashed line begins a whole number of dashes later, so that
+        the ones that show stay where they are."""
+        if closed or len(steps) != 1 or steps[0][0] != "l":
+            return None
+        found = redactshapes.within(start, steps, False, near)
+        if found is None:
+            return []
+        end, (_, (last,)) = steps[0][1][0], found[1][-1]
+        length = math.dist(start[2:], end[2:])
+        round_ = sum(state.dash) * (2 if len(state.dash) % 2 else 1)
+        if round_ > 0 and length > 0:
+            begins = math.floor(math.dist(start[2:], found[0][2:]) / round_) * round_
+            start = tuple(a + (b - a) * begins / length for a, b in zip(start, end))
+        else:
+            start = found[0]
+        return [_op([_n(v, digits) for v in point[2:]], how) for point, how in ((start, "m"), (last, "l"))]
+
+
+_CLOSED = {"s": "S", "b": "B", "b*": "B*"}
+
+
+def _is_closed(part):
+    return str(part[-1][0].operator) in ("h", "re")
+
+
+def _solid(box):
+    """A box that has some width and height (a level line has none, and overlaps nothing)."""
+    return box[0] - 1e-6, box[1] - 1e-6, box[2] + 1e-6, box[3] + 1e-6
+
+
+def _digits(ctm):
+    """How many decimals a number needs to be exact enough on the page."""
+    scale = max(abs(v) for v in ctm[:4])
+    return min(max(4, 4 + math.ceil(math.log10(scale))), 6) if scale > 0 else 4
+
+
+def _both(ins, points):
+    """The points of an instruction as (x, y on the page, x, y as written)."""
+    written = Scrubber._path_points(str(ins.operator), ins.operands, (1, 0, 0, 1, 0, 0))
+    return [(*p, *q) for p, q in zip(points, written)]
 
 
 def _ink(path, password, frames):
