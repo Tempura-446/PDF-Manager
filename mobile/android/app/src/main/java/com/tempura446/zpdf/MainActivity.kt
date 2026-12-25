@@ -2,9 +2,10 @@
 package com.tempura446.zpdf
 
 import android.annotation.SuppressLint
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -43,11 +44,13 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import androidx.core.os.LocaleListCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
@@ -63,6 +66,7 @@ import kotlin.math.max
  */
 class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsSheet.Host, AppSettingsSheet.Host {
     override val activity: android.app.Activity get() = this
+    private val ui get() = UiTokens.of(this)
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var homeContainer: LinearLayout
@@ -76,6 +80,9 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
     private lateinit var recentsRecycler: RecyclerView
     private lateinit var emptyStateCard: LinearLayout
     private lateinit var openFab: TextView
+    private lateinit var backHomeChip: View
+    private var builtLook = ""
+    private var settingsSheet: Dialog? = null
     override var latestUpdateInfo: UpdateInfo? = null
     private var pendingInstallApk: File? = null
     @Volatile
@@ -107,7 +114,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                 } else {
                     Toast.makeText(
                         this,
-                        "Enable 'Install unknown apps' for ZPDF to install updates in-app.",
+                        getString(R.string.update_allow),
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -121,8 +128,8 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             val name = result.data?.getStringExtra(QrPairScannerActivity.EXTRA_SCANNED_NAME)?.trim()
             if (url.isNotEmpty()) {
                 val saved = PairedComputersStore.upsert(this, url, name)
-                showHomeScreen("Paired with ${saved.name} via QR code!")
-                Toast.makeText(this, "Paired with ${saved.name}!", Toast.LENGTH_SHORT).show()
+                showHomeScreen(getString(R.string.connected_with, saved.name))
+                Toast.makeText(this, getString(R.string.connected_with, saved.name), Toast.LENGTH_SHORT).show()
                 showDesktopHubSheet()
             }
         }
@@ -157,7 +164,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             return
         }
         // Android closed the app while the file picker was in front, and the work to do with it.
-        Toast.makeText(this, "Android closed ZPDF in the meantime, so no PDF was made. Please start again.", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, getString(R.string.scan_lost), Toast.LENGTH_LONG).show()
         bgExecutor.execute {
             try {
                 val empty = contentResolver.openInputStream(destUri)?.use { it.read() } == -1
@@ -173,17 +180,17 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             activeCameraPhotoUri = null
             if (ok && uri != null) {
                 scannedPhotoUris.add(uri)
-                AlertDialog.Builder(this)
-                    .setTitle("Captured ${scannedPhotoUris.size} page(s)")
-                    .setMessage("Scan another page with the camera, or finish and save as a multi-page PDF?")
-                    .setPositiveButton("Scan Next Page") { _, _ -> launchCameraScanPage() }
-                    .setNeutralButton("Finish & Save PDF") { _, _ ->
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(resources.getQuantityString(R.plurals.photographed, scannedPhotoUris.size, scannedPhotoUris.size))
+                    .setMessage(getString(R.string.photo_more))
+                    .setPositiveButton(getString(R.string.next_page)) { _, _ -> launchCameraScanPage() }
+                    .setNeutralButton(getString(R.string.save_pdf)) { _, _ ->
                         val pages = scannedPhotoUris.toList()
                         scannedPhotoUris.clear()
                         pendingToolAction = { destUri -> runImagesToPdf(pages, destUri, enhance = true) }
                         createToolOutputLauncher.launch("ZPDF_Scan_${System.currentTimeMillis() / 1000}.pdf")
                     }
-                    .setNegativeButton("Discard") { _, _ -> scannedPhotoUris.clear() }
+                    .setNegativeButton(getString(R.string.throw_away)) { _, _ -> scannedPhotoUris.clear() }
                     .show()
             } else if (scannedPhotoUris.isNotEmpty()) {
                 val pages = scannedPhotoUris.toList()
@@ -204,23 +211,23 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
     private val pickMergePdfsLauncher =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.size < 2) {
-                if (uris.isNotEmpty()) Toast.makeText(this, "Select at least 2 PDF files to merge.", Toast.LENGTH_SHORT).show()
+                if (uris.isNotEmpty()) Toast.makeText(this, getString(R.string.merge_two), Toast.LENGTH_SHORT).show()
                 return@registerForActivityResult
             }
             pendingToolAction = { destUri ->
-                Toast.makeText(this, "Merging ${uris.size} PDFs…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.working), Toast.LENGTH_SHORT).show()
                 bgExecutor.execute {
                     try {
                         val n = MobilePdfTools.mergePdfs(this, uris, destUri)
                         runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                            Toast.makeText(this, "Merged $n PDFs!", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, resources.getQuantityString(R.plurals.merged, n, n), Toast.LENGTH_SHORT).show()
                             OfflinePdfActivity.launch(this, destUri)
                         }
                     } catch (e: Exception) {
                         runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                            Toast.makeText(this, "Merge failed: ${e.message}", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, getString(R.string.merge_failed, e.said(this)), Toast.LENGTH_LONG).show()
                         }
                     }
                 }
@@ -232,36 +239,36 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { srcUri ->
             if (srcUri == null) return@registerForActivityResult
             val input = EditText(this).apply {
-                hint = "e.g. 1-3, 5"
+                hint = "1-3, 5"
             }
-            AlertDialog.Builder(this)
-                .setTitle("Extract / Split Pages")
-                .setMessage("Enter page numbers or ranges to extract into a new PDF (e.g. 1-3, 5):")
-                .setView(input)
-                .setPositiveButton("Extract") { _, _ ->
+            MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.extract_title))
+                .setMessage(getString(R.string.extract_ask))
+                .setView(UiTokens.inQuestion(input))
+                .setPositiveButton(getString(R.string.extract)) { _, _ ->
                     val spec = input.text.toString().trim()
                     if (spec.isEmpty()) return@setPositiveButton
                     pendingToolAction = { destUri ->
-                        Toast.makeText(this, "Extracting pages $spec…", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, getString(R.string.working), Toast.LENGTH_SHORT).show()
                         bgExecutor.execute {
                             try {
                                 val count = MobilePdfTools.extractPages(this, srcUri, spec, destUri)
                                 runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                                    Toast.makeText(this, "Extracted $count page(s)!", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(this, resources.getQuantityString(R.plurals.extracted, count, count), Toast.LENGTH_SHORT).show()
                                     OfflinePdfActivity.launch(this, destUri)
                                 }
                             } catch (e: Exception) {
                                 runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                                    Toast.makeText(this, "Extract failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(this, getString(R.string.extract_failed, e.said(this)), Toast.LENGTH_LONG).show()
                                 }
                             }
                         }
                     }
                     createToolOutputLauncher.launch("ZPDF_Extract_${System.currentTimeMillis() / 1000}.pdf")
                 }
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(getString(R.string.cancel), null)
                 .show()
         }
 
@@ -269,7 +276,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { srcUri ->
             if (srcUri == null) return@registerForActivityResult
             pendingToolAction = { destUri ->
-                Toast.makeText(this, "Compressing PDF offline…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.working), Toast.LENGTH_SHORT).show()
                 bgExecutor.execute {
                     try {
                         val (origB, newB) = MobilePdfTools.compressPdf(this, srcUri, destUri)
@@ -278,7 +285,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                             if (isFinishing || isDestroyed) return@runOnUiThread
                             Toast.makeText(
                                 this,
-                                "Compressed PDF (${savedPct}% smaller)!",
+                                getString(R.string.compressed, savedPct),
                                 Toast.LENGTH_LONG
                             ).show()
                             OfflinePdfActivity.launch(this, destUri)
@@ -286,7 +293,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                     } catch (e: Exception) {
                         runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                            Toast.makeText(this, "Compress failed: ${e.message}", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, getString(R.string.compress_failed, e.said(this)), Toast.LENGTH_LONG).show()
                         }
                     }
                 }
@@ -299,36 +306,36 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             if (srcUri == null) return@registerForActivityResult
             val input = EditText(this).apply {
                 inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-                hint = "Enter new AES-256 password"
+                hint = getString(R.string.password_new)
             }
-            AlertDialog.Builder(this)
-                .setTitle("Password-Protect PDF (AES-256)")
-                .setMessage("Encrypt this PDF 100% offline with a password:")
-                .setView(input)
-                .setPositiveButton("Protect") { _, _ ->
+            MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.protect_title))
+                .setMessage(getString(R.string.protect_ask))
+                .setView(UiTokens.inQuestion(input))
+                .setPositiveButton(getString(R.string.protect)) { _, _ ->
                     val pw = input.text.toString()
                     if (pw.isEmpty()) return@setPositiveButton
                     pendingToolAction = { destUri ->
-                        Toast.makeText(this, "Encrypting PDF with AES-256…", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, getString(R.string.working), Toast.LENGTH_SHORT).show()
                         bgExecutor.execute {
                             try {
                                 MobilePdfTools.protectPdf(this, srcUri, destUri, userPassword = pw)
                                 runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                                    Toast.makeText(this, "Saved AES-256 encrypted PDF!", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(this, getString(R.string.protected_done), Toast.LENGTH_LONG).show()
                                     OfflinePdfActivity.launch(this, destUri)
                                 }
                             } catch (e: Exception) {
                                 runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                                    Toast.makeText(this, "Protect failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(this, getString(R.string.protect_failed, e.said(this)), Toast.LENGTH_LONG).show()
                                 }
                             }
                         }
                     }
                     createToolOutputLauncher.launch("ZPDF_Protected_${System.currentTimeMillis() / 1000}.pdf")
                 }
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(getString(R.string.cancel), null)
                 .show()
         }
 
@@ -336,7 +343,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { srcUri ->
             if (srcUri == null) return@registerForActivityResult
             pendingToolAction = { destUri ->
-                Toast.makeText(this, "Running on-device OCR (100% offline)…", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, getString(R.string.recognizing), Toast.LENGTH_LONG).show()
                 bgExecutor.execute {
                     try {
                         val (pages, lines) = OfflineOcrEngine.ocrPdfToSearchablePdf(this, srcUri, destUri)
@@ -344,7 +351,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                             if (isFinishing || isDestroyed) return@runOnUiThread
                             Toast.makeText(
                                 this,
-                                "Searchable PDF saved ($pages pages, $lines OCR lines)!",
+                                resources.getQuantityString(R.plurals.searchable_done, pages, pages),
                                 Toast.LENGTH_LONG
                             ).show()
                             OfflinePdfActivity.launch(this, destUri)
@@ -352,7 +359,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                     } catch (e: Exception) {
                         runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                            Toast.makeText(this, "OCR failed: ${e.message}", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, getString(R.string.ocr_failed, e.said(this)), Toast.LENGTH_LONG).show()
                         }
                     }
                 }
@@ -364,37 +371,37 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { srcUri ->
             if (srcUri == null) return@registerForActivityResult
             val input = EditText(this).apply {
-                hint = "CONFIDENTIAL"
-                setText("CONFIDENTIAL")
+                hint = getString(R.string.confidential)
+                setText(getString(R.string.confidential))
             }
-            AlertDialog.Builder(this)
-                .setTitle("Add Diagonal Watermark")
-                .setMessage("Stamp a translucent watermark across every page offline:")
-                .setView(input)
-                .setPositiveButton("Apply") { _, _ ->
+            MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.watermark_title))
+                .setMessage(getString(R.string.watermark_ask))
+                .setView(UiTokens.inQuestion(input))
+                .setPositiveButton(getString(R.string.add)) { _, _ ->
                     val label = input.text.toString().trim()
                     if (label.isEmpty()) return@setPositiveButton
                     pendingToolAction = { destUri ->
-                        Toast.makeText(this, "Applying watermark offline…", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, getString(R.string.working), Toast.LENGTH_SHORT).show()
                         bgExecutor.execute {
                             try {
                                 val pages = MobilePdfTools.watermarkPdf(this, srcUri, destUri, label)
                                 runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                                    Toast.makeText(this, "Watermarked $pages page(s)!", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(this, resources.getQuantityString(R.plurals.watermarked, pages, pages), Toast.LENGTH_LONG).show()
                                     OfflinePdfActivity.launch(this, destUri)
                                 }
                             } catch (e: Exception) {
                                 runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                                    Toast.makeText(this, "Watermark failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(this, getString(R.string.watermark_failed, e.said(this)), Toast.LENGTH_LONG).show()
                                 }
                             }
                         }
                     }
                     createToolOutputLauncher.launch("ZPDF_Watermarked_${System.currentTimeMillis() / 1000}.pdf")
                 }
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(getString(R.string.cancel), null)
                 .show()
         }
 
@@ -404,14 +411,14 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data) ?: return@registerForActivityResult
             val pdfUri = scanResult.pdf?.uri ?: return@registerForActivityResult
             val pageCount = scanResult.pdf?.pageCount ?: 1
-            Toast.makeText(this, "Saving $pageCount-page neural scan…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.working), Toast.LENGTH_SHORT).show()
             bgExecutor.execute {
                 try {
                     val scanDir = File(filesDir, "scans").apply { mkdirs() }
                     val outFile = File(scanDir, "ZPDF_Scan_${System.currentTimeMillis() / 1000}.pdf")
                     contentResolver.openInputStream(pdfUri)?.use { input ->
                         outFile.outputStream().use { output -> input.copyTo(output, bufferSize = 65536) }
-                    } ?: throw IllegalStateException("Cannot read scanned PDF")
+                    } ?: throw IllegalStateException(getString(R.string.cant_read))
                     val persistedUri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", outFile)
                     val desktopUrl = savedServerUrl()
                     var beamed = false
@@ -426,9 +433,9 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                     runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
                         val msg = if (beamed) {
-                            "Saved $pageCount-page scan & beamed to ZPDF Desktop!"
+                            resources.getQuantityString(R.plurals.scan_saved_sent, pageCount, pageCount)
                         } else {
-                            "Saved $pageCount-page scanned PDF!"
+                            resources.getQuantityString(R.plurals.scan_saved, pageCount, pageCount)
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                         OfflinePdfActivity.launch(this, persistedUri)
@@ -436,7 +443,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                 } catch (e: Exception) {
                     runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "Save scan failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.save_failed, e.said(this)), Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -509,18 +516,64 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        rootFrame = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0E1117"))
+        rootFrame = FrameLayout(this)
+        companionContainer = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            visibility = View.GONE
+        }
+        rootFrame.addView(companionContainer)
+        buildHome()
+        setContentView(rootFrame)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
 
-        // === 1. NATIVE MATERIAL 3 HOME & BOOKSHELF ===
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (companionContainer.visibility == View.VISIBLE) {
+                    if (webView?.canGoBack() == true) webView?.goBack() else showHomeScreen(null)
+                } else {
+                    finish()
+                }
+            }
+        })
+
+        // Paint Native Home immediately (0ms black screen!)
+        showHomeScreen(null)
+
+        // Handle zpdf://pair?url=... QR / deep-link pairing or local file VIEW intents
+        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+            if (tryHandlePairDeepLink(intent.data!!)) return
+            OfflinePdfActivity.launch(this, intent.data)
+            return
+        }
+
+        // Quiet background update check (24h cooldown, non-blocking, zero telemetry)
+        if (UpdateChecker.shouldAutoCheckNow(this)) {
+            checkUpdatesAsync(showToastIfUpToDate = false)
+        }
+    }
+
+    /** Everything that isn't the computer's page, in the colours and the language of now. */
+    private fun buildHome() {
+        builtLook = UiTokens.builtFor(this)
+        UiTokens.paintSystemBars(this)
+        rootFrame.setBackgroundColor(UiTokens.color(ui.BG_CANVAS))
+        companionContainer.setBackgroundColor(UiTokens.color(ui.BG_CANVAS))
+
         homeContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
+            setBackgroundColor(UiTokens.color(ui.BG_CANVAS))
         }
 
         // Top Header Bar with Official ZPDF Seal Icon + Tactile Vector Action Pills
@@ -544,22 +597,27 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             text = "ZPDF"
             textSize = if (narrow) 17f else 20f
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            // Beside long button names the badge alone says it, better than "ZP…"
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                alpha = if ((layout?.getEllipsisCount(0) ?: 0) > 0) 0f else 1f
+            }
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
         })
         if (!narrow) headerTitles.addView(TextView(this).apply {
-            text = "Offline Library"
+            text = getString(R.string.home_subtitle)
             textSize = 12.5f
-            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+            setTextColor(UiTokens.color(ui.TEXT_MUTED))
         })
 
         val toolsPill = UiTokens.iconTextPill(
             this,
-            iconRes = R.drawable.ic_zpdf_tools,
-            label = "Tools",
-            fillHex = UiTokens.SURFACE_ELEVATED,
-            textHex = UiTokens.TEXT_PRIMARY,
-            strokeHex = UiTokens.BORDER_SUBTLE,
+            iconRes = if (narrow) null else R.drawable.ic_zpdf_tools,
+            label = getString(R.string.tools),
+            fillHex = ui.SURFACE_ELEVATED,
+            textHex = ui.TEXT_PRIMARY,
+            strokeHex = ui.BORDER_SUBTLE,
             minHeightDp = 44,
         ) { showOfflineToolsSheet() }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -569,15 +627,15 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         }
 
         lanStatusPill = TextView(this).apply {
-            text = "Desktop"
+            text = getString(R.string.computer)
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             gravity = Gravity.CENTER
             minimumHeight = dp(44)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_CARD, 12, UiTokens.BORDER_SUBTLE)
+            background = UiTokens.rippleBg(this@MainActivity, ui.SURFACE_CARD, 12, ui.BORDER_SUBTLE)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            contentDescription = "Open ZPDF Desktop Companion Hub"
+            contentDescription = getString(R.string.computer_say)
             setOnClickListener {
                 showDesktopHubSheet()
             }
@@ -589,8 +647,8 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         val settingsBtn = UiTokens.iconButton(
             this,
             iconRes = R.drawable.ic_zpdf_settings,
-            contentDesc = "App Settings, Updates and About",
-            fillHex = UiTokens.SURFACE_CARD,
+            contentDesc = getString(R.string.settings),
+            fillHex = ui.SURFACE_CARD,
             sizeDp = 44,
             iconPaddingDp = 10,
         ) { showAppSettingsSheet() }
@@ -605,7 +663,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         updateBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_CARD, 12, UiTokens.ACCENT_GREEN)
+            background = UiTokens.shapeBg(this@MainActivity, ui.SURFACE_CARD, 12, ui.ACCENT_GREEN)
             setPadding(dp(14), dp(10), dp(10), dp(10))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -617,8 +675,8 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         // Subtle status banner (hidden unless connecting or error)
         lanBanner = TextView(this).apply {
             textSize = 13f
-            setTextColor(UiTokens.color(UiTokens.ACCENT_AMBER))
-            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_CARD, 12, UiTokens.BORDER_STRONG)
+            setTextColor(UiTokens.color(ui.ACCENT_AMBER))
+            background = UiTokens.shapeBg(this@MainActivity, ui.SURFACE_CARD, 12, ui.BORDER_STRONG)
             setPadding(dp(14), dp(10), dp(14), dp(10))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -630,14 +688,14 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
 
         // Search input (48dp accessible height)
         searchInput = EditText(this).apply {
-            hint = "Search your library…"
-            setHintTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            hint = getString(R.string.search_library)
+            setHintTextColor(UiTokens.color(ui.TEXT_MUTED))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             textSize = 14.5f
             isSingleLine = true
             minimumHeight = dp(48)
-            contentDescription = "Search your offline library"
-            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_CARD, 12, UiTokens.BORDER_SUBTLE)
+            contentDescription = getString(R.string.search_library)
+            background = UiTokens.shapeBg(this@MainActivity, ui.SURFACE_CARD, 12, ui.BORDER_SUBTLE)
             setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -664,7 +722,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         emptyStateCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = UiTokens.shapeBg(this@MainActivity, UiTokens.SURFACE_CARD, 16, UiTokens.BORDER_SUBTLE)
+            background = UiTokens.shapeBg(this@MainActivity, ui.SURFACE_CARD, 16, ui.BORDER_SUBTLE)
             setPadding(dp(24), dp(28), dp(24), dp(24))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -672,22 +730,22 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             ).apply { setMargins(dp(16), dp(16), dp(16), dp(16)) }
         }
         emptyStateCard.addView(TextView(this).apply {
-            text = "Read & Edit. 100% Offline."
+            text = getString(R.string.empty_title)
             textSize = 19f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             gravity = Gravity.CENTER
         })
         emptyStateCard.addView(TextView(this).apply {
-            text = "Open PDFs, CBZ comics & manga, images, or Markdown/text notes with continuous scroll, offline search, ink signing, camera scan, and zero tracking."
+            text = getString(R.string.empty_text)
             textSize = 14f
             setLineSpacing(4f, 1.25f)
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
             gravity = Gravity.CENTER
             setPadding(0, dp(10), 0, dp(20))
         })
         emptyStateCard.addView(TextView(this).apply {
-            text = "Open Local File"
+            text = getString(R.string.open_a_file)
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -702,13 +760,13 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             setOnClickListener { openDocLauncher.launch(OfflinePdfActivity.SUPPORTED_MIMES) }
         })
         emptyStateCard.addView(TextView(this).apply {
-            text = "Camera Scan & Offline PDF Tools"
+            text = getString(R.string.empty_tools)
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             gravity = Gravity.CENTER
             minimumHeight = dp(48)
-            background = UiTokens.rippleBg(this@MainActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
+            background = UiTokens.rippleBg(this@MainActivity, ui.SURFACE_ELEVATED, 12, ui.BORDER_SUBTLE)
             setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -747,13 +805,13 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
 
         // Extended FAB ("Open File") — 52dp height, tactile RippleDrawable
         openFab = TextView(this).apply {
-            text = "+  Open File"
+            text = getString(R.string.open_file_plus)
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             minimumHeight = dp(52)
-            contentDescription = "Open a local PDF, CBZ, image, or text file"
+            contentDescription = getString(R.string.open_file_say)
             background = UiTokens.rippleBg(this@MainActivity, UiTokens.BRAND_PRIMARY, 26)
             elevation = dp(8).toFloat()
             setPadding(dp(22), dp(14), dp(22), dp(14))
@@ -765,22 +823,13 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             setOnClickListener { openDocLauncher.launch(OfflinePdfActivity.SUPPORTED_MIMES) }
         }
 
-        // === 2. DESKTOP LAN COMPANION WEBVIEW CONTAINER ===
-        companionContainer = FrameLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            visibility = View.GONE
-            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
-        }
-        val backHomeChip = UiTokens.iconTextPill(
+        backHomeChip = UiTokens.iconTextPill(
             this,
             iconRes = R.drawable.ic_zpdf_back,
-            label = "Library",
-            fillHex = UiTokens.SURFACE_FLOATING,
-            textHex = UiTokens.TEXT_PRIMARY,
-            strokeHex = UiTokens.BORDER_STRONG,
+            label = getString(R.string.library),
+            fillHex = ui.SURFACE_FLOATING,
+            textHex = ui.TEXT_PRIMARY,
+            strokeHex = ui.BORDER_STRONG,
             minHeightDp = 44,
         ) { showHomeScreen(null) }.apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -790,42 +839,42 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             ).apply { setMargins(dp(12), 0, 0, dp(16)) }
         }
         companionContainer.addView(backHomeChip)
+        rootFrame.addView(homeContainer, 0)
+        rootFrame.addView(openFab, 1)
+    }
 
-        rootFrame.addView(homeContainer)
-        rootFrame.addView(openFab)
-        rootFrame.addView(companionContainer)
-        setContentView(rootFrame)
-
-        ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+    /** Day or night began, or the language changed: the home screen is built again, the computer's page stays. */
+    private fun refreshLook() {
+        if (builtLook.isEmpty() || builtLook == UiTokens.builtFor(this)) return
+        val atComputer = companionContainer.visibility == View.VISIBLE
+        val message = lanBanner.text.takeIf { lanBanner.visibility == View.VISIBLE }?.toString()
+        val asked = searchInput.text.toString()
+        rootFrame.removeView(homeContainer)
+        rootFrame.removeView(openFab)
+        companionContainer.removeView(backHomeChip)
+        buildHome()
+        searchInput.setText(asked)
+        renderUpdateBanner(latestUpdateInfo)
+        showHomeScreen(message)
+        if (atComputer) showComputersPage()
+        settingsSheet?.takeIf { it.isShowing }?.let {
+            it.dismiss()
+            showAppSettingsSheet()
         }
+    }
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (companionContainer.visibility == View.VISIBLE) {
-                    if (webView?.canGoBack() == true) webView?.goBack() else showHomeScreen(null)
-                } else {
-                    finish()
-                }
-            }
-        })
+    override fun onNightModeChanged(mode: Int) = refreshLook()
 
-        // Paint Native Home immediately (0ms black screen!)
-        showHomeScreen(null)
+    override fun onLocalesChanged(locales: LocaleListCompat) = refreshLook()
 
-        // Handle zpdf://pair?url=... QR / deep-link pairing or local file VIEW intents
-        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
-            if (tryHandlePairDeepLink(intent.data!!)) return
-            OfflinePdfActivity.launch(this, intent.data)
-            return
-        }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshLook()
+    }
 
-        // Quiet background update check (24h cooldown, non-blocking, zero telemetry)
-        if (UpdateChecker.shouldAutoCheckNow(this)) {
-            checkUpdatesAsync(showToastIfUpToDate = false)
-        }
+    override fun onStart() {
+        super.onStart()
+        refreshLook()
     }
 
     private fun tryHandlePairDeepLink(uri: Uri): Boolean {
@@ -834,19 +883,19 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             if (parsed != null) {
                 val (normUrl, name) = parsed
                 val displayHost = CompanionSync.parseBaseAndToken(normUrl).first
-                AlertDialog.Builder(this)
-                    .setTitle("Pair ZPDF Desktop?")
-                    .setMessage("Allow ZPDF to pair with \"$name\" ($displayHost) on your local Wi-Fi?")
-                    .setPositiveButton("Pair") { _, _ ->
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(getString(R.string.pair_question))
+                    .setMessage(getString(R.string.pair_which, name, displayHost))
+                    .setPositiveButton(getString(R.string.connect)) { _, _ ->
                         val saved = PairedComputersStore.upsert(this, normUrl, name)
-                        showHomeScreen("Paired with ${saved.name} via QR link!")
+                        showHomeScreen(getString(R.string.connected_with, saved.name))
                         showDesktopHubSheet()
                     }
-                    .setNegativeButton("Cancel", null)
+                    .setNegativeButton(getString(R.string.cancel), null)
                     .show()
                 return true
             }
-            Toast.makeText(this, "Blocked pairing link: only local Wi-Fi addresses are allowed.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.pair_blocked), Toast.LENGTH_LONG).show()
             return true
         }
         return false
@@ -881,14 +930,14 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
-                view.setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
+                view.setBackgroundColor(UiTokens.color(ui.BG_CANVAS))
                 setupWebView(view)
                 companionContainer.addView(view, 0)
                 webView = view
             }
         } catch (e: Exception) {
             Log.w("ZPDF", "No WebView", e)
-            showHomeScreen("Android System WebView is turned off or being updated. Turn it on or try again in a minute.")
+            showHomeScreen(getString(R.string.webview_off))
             null
         }
     }
@@ -940,7 +989,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) {
-                    showHomeScreen("Desktop server disconnected — tap Open File to read offline.")
+                    showHomeScreen(getString(R.string.connection_lost))
                 }
             }
         }
@@ -1025,30 +1074,34 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
     override fun onOcrPdf() = pickOcrPdfLauncher.launch(arrayOf("application/pdf"))
     override fun onWatermarkPdf() = pickWatermarkPdfLauncher.launch(arrayOf("application/pdf"))
 
-    override fun reopenAppSettingsSheet() = showAppSettingsSheet()
-
     private fun sendUriToDesktop(uri: Uri) {
         val url = savedServerUrl()
         if (url.isNullOrBlank()) {
-            Toast.makeText(this, "Pair a ZPDF Desktop PC first (tap Desktop in the header).", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.connect_first), Toast.LENGTH_LONG).show()
             showDesktopHubSheet()
             return
         }
-        Toast.makeText(this, "Sending file to ZPDF Desktop…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, getString(R.string.sending), Toast.LENGTH_SHORT).show()
         bgExecutor.execute {
             try {
                 val sentName = CompanionSync.sendFileToDesktop(this, url, uri)
                 runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, "Opened \"$sentName\" on ZPDF Desktop!", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, getString(R.string.sent, sentName), Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, "Send to Desktop failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, getString(R.string.send_failed, e.said(this)), Toast.LENGTH_LONG).show()
                 }
             }
         }
+    }
+
+    private fun showComputersPage() {
+        homeContainer.visibility = View.GONE
+        openFab.visibility = View.GONE
+        companionContainer.visibility = View.VISIBLE
     }
 
     private fun showHomeScreen(statusText: String? = null) {
@@ -1056,8 +1109,8 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         homeContainer.visibility = View.VISIBLE
         openFab.visibility = View.VISIBLE
         val hasUrl = savedServerUrl() != null
-        lanStatusPill.text = if (hasUrl) "● Desktop LAN" else "Pair Desktop"
-        lanStatusPill.setTextColor(if (hasUrl) Color.parseColor("#86EFAC") else Color.parseColor("#CBD5E1"))
+        lanStatusPill.text = if (hasUrl) getString(R.string.computer_on) else getString(R.string.computer)
+        lanStatusPill.setTextColor(UiTokens.color(if (hasUrl) ui.ACCENT_GREEN else ui.TEXT_SECONDARY))
         if (!statusText.isNullOrBlank()) {
             lanBanner.text = statusText
             lanBanner.visibility = View.VISIBLE
@@ -1093,10 +1146,10 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
     private fun rebuildChips() {
         chipsRow.removeAllViews()
         val items = listOf(
-            "All" to FILTER_ALL,
-            "Favorites" to FILTER_FAV,
+            getString(R.string.filter_all) to FILTER_ALL,
+            getString(R.string.filter_favorites) to FILTER_FAV,
             "PDF" to FILTER_PDF,
-            "CBZ & Docs" to FILTER_OTHER,
+            getString(R.string.filter_others) to FILTER_OTHER,
         )
         for ((label, key) in items) {
             val active = (key == activeFilter)
@@ -1106,12 +1159,12 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                 gravity = Gravity.CENTER
                 minimumHeight = dp(40)
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(if (active) Color.WHITE else UiTokens.color(UiTokens.TEXT_SECONDARY))
+                setTextColor(if (active) Color.WHITE else UiTokens.color(ui.TEXT_SECONDARY))
                 background = UiTokens.rippleBg(
                     this@MainActivity,
-                    if (active) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_CARD,
+                    if (active) UiTokens.BRAND_PRIMARY else ui.SURFACE_CARD,
                     18,
-                    strokeHex = if (active) null else UiTokens.BORDER_SUBTLE
+                    strokeHex = if (active) null else ui.BORDER_SUBTLE
                 )
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 isSelected = active
@@ -1133,12 +1186,12 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         val parsed = try { Uri.parse(url.trim()) } catch (_: Exception) { null }
         val scheme = (parsed?.scheme ?: "").lowercase()
         if (parsed == null || (scheme != "http" && scheme != "https") || !PairedComputersStore.isPrivateLanHost(parsed.host)) {
-            showHomeScreen("Blocked connection: ZPDF Companion only connects to local Wi-Fi computers.")
+            showHomeScreen(getString(R.string.pair_blocked))
             return
         }
         val attempt = ++connectAttemptId
         if (userInitiated) {
-            showHomeScreen("Connecting to $url…")
+            showHomeScreen(getString(R.string.connecting))
         }
         bgExecutor.execute {
             val reachable = try {
@@ -1160,12 +1213,10 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                 if (attempt != connectAttemptId || isFinishing || isDestroyed) return@runOnUiThread
                 val view = if (reachable) desktopView() else null
                 if (view != null) {
-                    homeContainer.visibility = View.GONE
-                    openFab.visibility = View.GONE
-                    companionContainer.visibility = View.VISIBLE
+                    showComputersPage()
                     view.loadUrl(url)
                 } else if (!reachable) {
-                    showHomeScreen("Could not reach desktop server (timed out). Long-press Desktop LAN to edit URL.")
+                    showHomeScreen(getString(R.string.connect_timeout))
                 }
             }
         }
@@ -1185,17 +1236,17 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                     when {
                         info == null -> Toast.makeText(
                             this,
-                            "Unable to check updates (offline or GitHub unreachable).",
+                            getString(R.string.update_offline),
                             Toast.LENGTH_SHORT
                         ).show()
                         info.isUpdateAvailable -> Toast.makeText(
                             this,
-                            "Update available: ZPDF v${info.latestVersion}",
+                            getString(R.string.update_there, info.latestVersion),
                             Toast.LENGTH_SHORT
                         ).show()
                         else -> Toast.makeText(
                             this,
-                            "You are on the latest version (v${info.currentVersion}).",
+                            getString(R.string.up_to_date, info.currentVersion),
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -1215,19 +1266,19 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         textCol.addView(TextView(this).apply {
-            text = "Update available: v${info.latestVersion}"
+            text = getString(R.string.update_there, info.latestVersion)
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
+            setTextColor(UiTokens.color(ui.ACCENT_GREEN))
         })
         val subText = TextView(this).apply {
-            text = "Installed v${info.currentVersion} · Tap to install update"
+            text = getString(R.string.update_have, info.currentVersion)
             textSize = 12f
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
         }
         textCol.addView(subText)
         val dlBtn = TextView(this).apply {
-            text = "Update"
+            text = getString(R.string.update_now)
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -1238,9 +1289,9 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             setOnClickListener { downloadAndInstallUpdate(info, subText) }
         }
         val dismissBtn = TextView(this).apply {
-            text = "Later"
+            text = getString(R.string.later)
             textSize = 12.5f
-            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+            setTextColor(UiTokens.color(ui.TEXT_MUTED))
             gravity = Gravity.CENTER
             minimumHeight = dp(40)
             setPadding(dp(10), dp(8), dp(6), dp(8))
@@ -1262,12 +1313,12 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             return
         }
         if (isDownloadingUpdate) {
-            Toast.makeText(this, "Update download already in progress…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.update_busy), Toast.LENGTH_SHORT).show()
             return
         }
         isDownloadingUpdate = true
-        statusView?.text = "Downloading ZPDF v${info.latestVersion}…"
-        Toast.makeText(this, "Downloading ZPDF v${info.latestVersion}…", Toast.LENGTH_SHORT).show()
+        statusView?.text = getString(R.string.update_loading, info.latestVersion)
+        Toast.makeText(this, getString(R.string.update_loading, info.latestVersion), Toast.LENGTH_SHORT).show()
         bgExecutor.execute {
             try {
                 val apkFile = UpdateChecker.downloadApk(
@@ -1279,24 +1330,24 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                 ) { pct ->
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
-                            statusView?.text = "Downloading ZPDF v${info.latestVersion}… $pct%"
+                            statusView?.text = getString(R.string.update_loading_percent, info.latestVersion, pct)
                         }
                     }
                 }
                 runOnUiThread {
                     isDownloadingUpdate = false
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    statusView?.text = "Downloaded v${info.latestVersion} · Opening installer…"
+                    statusView?.text = getString(R.string.update_opening)
                     launchApkInstaller(apkFile)
                 }
             } catch (e: SecurityException) {
                 runOnUiThread {
                     isDownloadingUpdate = false
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    statusView?.text = "Update verification failed — download blocked."
+                    statusView?.text = getString(R.string.update_unsafe)
                     Toast.makeText(
                         this,
-                        "Update integrity check failed: ${e.message ?: "checksum mismatch"}",
+                        getString(R.string.update_unsafe),
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -1304,10 +1355,10 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                 runOnUiThread {
                     isDownloadingUpdate = false
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    statusView?.text = "In-app download failed — opening browser…"
+                    statusView?.text = getString(R.string.update_browser)
                     Toast.makeText(
                         this,
-                        "In-app download failed (${e.message ?: "network error"}) — opening browser.",
+                        getString(R.string.update_browser),
                         Toast.LENGTH_LONG
                     ).show()
                     openExternalUrl(url)
@@ -1322,7 +1373,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
                 pendingInstallApk = apkFile
                 Toast.makeText(
                     this,
-                    "Allow ZPDF to install updates, then press Back to continue.",
+                    getString(R.string.update_allow),
                     Toast.LENGTH_LONG
                 ).show()
                 val settingsIntent = Intent(
@@ -1342,7 +1393,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         } catch (e: Exception) {
             Toast.makeText(
                 this,
-                "Unable to launch installer (${e.message ?: "error"}) — opening release page.",
+                getString(R.string.update_page),
                 Toast.LENGTH_LONG
             ).show()
             openExternalUrl(latestUpdateInfo?.apkDownloadUrl ?: UpdateChecker.RELEASES_WEB_URL)
@@ -1353,11 +1404,13 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (e: Exception) {
-            Toast.makeText(this, "Cannot open link: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.link_failed, e.said(this)), Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun showAppSettingsSheet() = AppSettingsSheet.show(this)
+    private fun showAppSettingsSheet() {
+        settingsSheet = AppSettingsSheet.show(this)
+    }
 
     private fun launchCameraScanPage() {
         try {
@@ -1367,24 +1420,24 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             activeCameraPhotoUri = uri
             takePhotoLauncher.launch(uri)
         } catch (e: Exception) {
-            Toast.makeText(this, "Camera unavailable: ${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.camera_failed, e.said(this)), Toast.LENGTH_LONG).show()
         }
     }
 
     private fun runImagesToPdf(uris: List<Uri>, destUri: Uri, enhance: Boolean) {
-        Toast.makeText(this, "Building PDF from ${uris.size} image(s)…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, getString(R.string.working), Toast.LENGTH_SHORT).show()
         bgExecutor.execute {
             try {
                 val pages = MobilePdfTools.imagesToPdf(this, uris, destUri, enhanceScan = enhance)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, "Created $pages-page PDF!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, resources.getQuantityString(R.plurals.scan_saved, pages, pages), Toast.LENGTH_SHORT).show()
                     OfflinePdfActivity.launch(this, destUri)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, "Scan to PDF failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, getString(R.string.save_failed, e.said(this)), Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -1433,7 +1486,7 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
         val nameInput = EditText(this).apply {
-            hint = "Computer name (e.g. Work PC, Home Mac)"
+            hint = getString(R.string.address_name)
             setText(prefillName ?: "")
         }
         val urlInput = EditText(this).apply {
@@ -1442,30 +1495,30 @@ class MainActivity : AppCompatActivity(), DesktopHubSheet.Host, OfflineToolsShee
         }
         box.addView(nameInput)
         box.addView(urlInput)
-        AlertDialog.Builder(this)
-            .setTitle("Pair ZPDF Desktop Computer")
-            .setMessage("Add a computer to your paired list (unlimited computers supported) or scan its QR code:")
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.address_title))
+            .setMessage(getString(R.string.address_ask))
             .setView(box)
-            .setPositiveButton("Pair & Activate") { _, _ ->
+            .setPositiveButton(getString(R.string.connect)) { _, _ ->
                 val url = urlInput.text.toString().trim()
                 val name = nameInput.text.toString().trim().ifEmpty { null }
                 val parsed = PairedComputersStore.parsePairingPayload(url)
                 if (parsed != null) {
                     val saved = PairedComputersStore.upsert(this, parsed.first, name ?: parsed.second)
-                    showHomeScreen("Paired with ${saved.name}.")
+                    showHomeScreen(getString(R.string.connected_with, saved.name))
                     showDesktopHubSheet()
                 } else {
                     Toast.makeText(
                         this,
-                        "Enter a private LAN ZPDF URL (e.g. http://192.168.1.20:8765/#token=...).",
+                        getString(R.string.address_wrong),
                         Toast.LENGTH_LONG
                     ).show()
                 }
             }
-            .setNeutralButton("Scan QR") { _, _ ->
+            .setNeutralButton(getString(R.string.scan_code)) { _, _ ->
                 qrPairLauncher.launch(Intent(this, QrPairScannerActivity::class.java))
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(getString(R.string.cancel), null)
             .show()
     }
 

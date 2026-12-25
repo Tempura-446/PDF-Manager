@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ZPDF" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#F87171</item>
+        <item name="colorOnPrimary">#3B1715</item>
+        <item name="colorPrimaryContainer">#3B1715</item>
+        <item name="colorSecondary">#60A5FA</item>
+        <item name="colorSurface">#131926</item>
+        <item name="colorOnSurface">#F8FAFC</item>
+        <item name="colorOnSurfaceVariant">#B4C0D3</item>
+        <item name="colorSurfaceContainerLow">#131926</item>
+        <item name="colorSurfaceContainer">#131926</item>
+        <item name="colorSurfaceContainerHigh">#1C2434</item>
+        <item name="colorSurfaceContainerHighest">#1C2434</item>
+        <item name="colorOutline">#3B4760</item>
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="android:windowBackground">#0B0F17</item>
+        <item name="android:statusBarColor">#0B0F17</item>
+        <item name="android:navigationBarColor">#0B0F17</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

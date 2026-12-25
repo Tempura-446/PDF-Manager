@@ -232,7 +232,8 @@ def test_android_v240_ocr_annotations_redaction_watermark_and_airdrop():
     assert "/api/file/" in sync_kt
     assert "/api/open/" not in sync_kt
     assert "zpdf_offline_bookmarks" in sync_kt
-    assert "Auto-Beam Phone Scans to Desktop" in main_kt
+    assert "R.string.autosend_on" in main_kt and "R.string.autosend_off" in main_kt
+    assert "setAutoBeamScansEnabled" in main_kt
 
     # Track 2: On-Device ML Kit OCR + Real PDF Sticky Notes
     assert "com.google.mlkit:text-recognition:16.0.1" in gradle_kts
@@ -263,8 +264,8 @@ def test_android_v240_ocr_annotations_redaction_watermark_and_airdrop():
     assert "BarcodeScanning.getClient" in qr_act_kt
     assert "parsePairingPayload" in store_kt
     assert "PairedComputersStore.upsert" in main_kt
-    assert "Scan QR Code" in main_kt
-    assert "PAIRED COMPUTERS" in main_kt
+    assert "R.string.scan_code" in main_kt and "launchQrPairScanner" in main_kt
+    assert "R.string.hub_computers" in main_kt
 
     # v2.5.1 Bug-Squash Hardening regressions
     assert "PairedComputersStore.getActive" in offline_kt

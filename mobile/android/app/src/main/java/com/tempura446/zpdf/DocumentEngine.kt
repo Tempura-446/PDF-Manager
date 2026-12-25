@@ -527,7 +527,7 @@ class PdfOfflineDocument private constructor(
             try {
                 appCtx.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(rawFile).use { output -> input.copyTo(output, bufferSize = 65536) }
-                } ?: throw IllegalStateException("Cannot read selected PDF")
+                } ?: throw IllegalStateException(context.getString(R.string.cant_read))
             } catch (e: Exception) {
                 try { rawFile.delete() } catch (_: Exception) {}
                 throw e
@@ -635,7 +635,7 @@ class CbzOfflineDocument private constructor(
             try {
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(cacheFile).use { output -> input.copyTo(output, bufferSize = 65536) }
-                } ?: throw IllegalStateException("Cannot read selected CBZ archive")
+                } ?: throw IllegalStateException(context.getString(R.string.cant_read))
                 val z = ZipFile(cacheFile)
                 zip = z
                 val entries = z.entries().asSequence()
@@ -652,7 +652,7 @@ class CbzOfflineDocument private constructor(
                     })
                     .toList()
                 if (entries.isEmpty()) {
-                    throw IllegalStateException("CBZ archive contains no images")
+                    throw IllegalStateException(context.getString(R.string.no_pictures))
                 }
                 return CbzOfflineDocument(title, cacheFile, z, entries)
             } catch (e: Exception) {
@@ -694,7 +694,7 @@ class ImageOfflineDocument private constructor(
     companion object {
         fun open(context: Context, uri: Uri, title: String): ImageOfflineDocument {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: throw IllegalStateException("Cannot read image")
+                ?: throw IllegalStateException(context.getString(R.string.cant_read))
             return ImageOfflineDocument(title, bytes)
         }
     }
@@ -771,7 +771,7 @@ class TextOfflineDocument private constructor(
         fun open(context: Context, uri: Uri, title: String): TextOfflineDocument {
             val text = context.contentResolver.openInputStream(uri)?.use {
                 it.bufferedReader(Charsets.UTF_8).readText()
-            } ?: throw IllegalStateException("Cannot read text document")
+            } ?: throw IllegalStateException(context.getString(R.string.cant_read))
             val lines = text.replace("\r\n", "\n").split("\n")
             val linesPerPage = 42
             val chunks = ArrayList<String>()
@@ -781,7 +781,7 @@ class TextOfflineDocument private constructor(
                 chunks.add(lines.subList(i, end).joinToString("\n"))
                 i = end
             }
-            if (chunks.isEmpty()) chunks.add("(Empty document)")
+            if (chunks.isEmpty()) chunks.add(context.getString(R.string.empty_document))
             return TextOfflineDocument(title, chunks)
         }
     }
@@ -997,7 +997,7 @@ class EpubOfflineDocument private constructor(
         private fun readZipText(zip: ZipFile, entry: ZipEntry, maxBytes: Long = 24L * 1024L * 1024L): String {
             if (".." in entry.name.split('/')) throw SecurityException("Unsafe ZIP path")
             val raw = zip.getInputStream(entry).use { it.readBytes() }
-            if (raw.size > maxBytes) throw IllegalStateException("ZIP entry too large")
+            if (raw.size > maxBytes) throw SaidException(R.string.too_large, "ZIP entry too large")
             return raw.toString(Charsets.UTF_8)
         }
 
@@ -1011,7 +1011,7 @@ class EpubOfflineDocument private constructor(
             try {
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(tmp).use { output -> input.copyTo(output) }
-                } ?: throw IllegalStateException("Cannot read EPUB file")
+                } ?: throw IllegalStateException(context.getString(R.string.cant_read))
 
                 val pages = ArrayList<String>()
                 var toc = ArrayList<TocEntry>()
@@ -1095,7 +1095,7 @@ class EpubOfflineDocument private constructor(
                         val chTitle = decodeHtmlEntities(
                             (titleMatch?.groupValues?.get(1)?.ifBlank { titleMatch.groupValues[2] } ?: "")
                                 .replace(TAG_RE, "")
-                        ).trim().ifBlank { "Chapter ${cIdx + 1}" }
+                        ).trim().ifBlank { context.getString(R.string.chapter, cIdx + 1) }
 
                         val plain = stripHtml(html)
                         if (plain.isBlank()) continue
@@ -1143,7 +1143,7 @@ class EpubOfflineDocument private constructor(
                     }
                     if (toc.isEmpty()) toc = fallbackToc
                 }
-                if (pages.isEmpty()) pages.add("(No readable chapters found in EPUB)")
+                if (pages.isEmpty()) pages.add(context.getString(R.string.empty_document))
                 return EpubOfflineDocument(resolvedTitle, pages, toc, headings)
             } finally {
                 try { tmp.delete() } catch (_: Exception) {}
@@ -1296,7 +1296,6 @@ class Fb2OfflineDocument private constructor(
                 walkSection(bodyEl, -1, buffer)
                 flushParas(buffer)
             }
-            if (allPages.isEmpty()) allPages.add("(No readable content found in FB2 e-book)")
             return ParsedFb2(bookTitle?.ifBlank { null }, allPages, toc, headings)
         }
 
@@ -1316,7 +1315,7 @@ class Fb2OfflineDocument private constructor(
             try {
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(tmp).use { output -> input.copyTo(output) }
-                } ?: throw IllegalStateException("Cannot read FB2 file")
+                } ?: throw IllegalStateException(context.getString(R.string.cant_read))
 
                 val rawBytes = tmp.readBytes()
                 val xmlBytes = if (rawBytes.size >= 4 &&
@@ -1326,16 +1325,17 @@ class Fb2OfflineDocument private constructor(
                         val entry = zip.entries().toList().firstOrNull {
                             !it.isDirectory && ".." !in it.name.split('/') &&
                                 (it.name.lowercase().endsWith(".fb2") || it.name.lowercase().endsWith(".xml"))
-                        } ?: throw IllegalStateException("No .fb2 document found in archive")
+                        } ?: throw IllegalStateException(context.getString(R.string.bad_file))
                         val b = zip.getInputStream(entry).use { it.readBytes() }
-                        if (b.size > 32 * 1024 * 1024) throw IllegalStateException("FB2 entry too large")
+                        if (b.size > 32 * 1024 * 1024) throw SaidException(R.string.too_large, "FB2 entry too large")
                         b
                     }
                 } else {
                     rawBytes
                 }
                 val parsed = parseFb2XmlDetailed(decodeFb2Bytes(xmlBytes))
-                return Fb2OfflineDocument(parsed.bookTitle ?: title, parsed.pages, parsed.toc, parsed.headings)
+                val pages = parsed.pages.ifEmpty { listOf(context.getString(R.string.empty_document)) }
+                return Fb2OfflineDocument(parsed.bookTitle ?: title, pages, parsed.toc, parsed.headings)
             } finally {
                 try { tmp.delete() } catch (_: Exception) {}
             }
@@ -1410,13 +1410,13 @@ class DocxOfflineDocument private constructor(
             try {
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(tmp).use { output -> input.copyTo(output) }
-                } ?: throw IllegalStateException("Cannot read DOCX file")
+                } ?: throw IllegalStateException(context.getString(R.string.cant_read))
 
                 val pages = ArrayList<String>()
                 val toc = ArrayList<TocEntry>()
                 ZipFile(tmp).use { zip ->
                     val docEntry = zip.getEntry("word/document.xml")
-                        ?: throw IllegalStateException("Invalid DOCX (missing word/document.xml)")
+                        ?: throw IllegalStateException(context.getString(R.string.bad_file))
                     val xml = zip.getInputStream(docEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
                     val sb = StringBuilder()
                     val charsPerPage = 1600
@@ -1444,7 +1444,7 @@ class DocxOfflineDocument private constructor(
                     }
                     if (sb.isNotEmpty()) pages.add(sb.toString().trim())
                 }
-                if (pages.isEmpty()) pages.add("(Empty Word document)")
+                if (pages.isEmpty()) pages.add(context.getString(R.string.empty_document))
                 return DocxOfflineDocument(title, pages, toc)
             } finally {
                 try { tmp.delete() } catch (_: Exception) {}

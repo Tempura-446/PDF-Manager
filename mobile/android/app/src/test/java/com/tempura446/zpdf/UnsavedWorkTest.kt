@@ -2,14 +2,15 @@
 package com.tempura446.zpdf
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.appcompat.app.AlertDialog
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -24,7 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowDialog
 
 /** Back, a closed app and a changed screen don't take scans and marks along. */
 @RunWith(RobolectricTestRunner::class)
@@ -45,7 +46,7 @@ class UnsavedWorkTest {
 
     private fun back(activity: ComponentActivity) = activity.onBackPressedDispatcher.onBackPressed()
 
-    private fun question(): AlertDialog? = ShadowAlertDialog.getLatestAlertDialog()?.takeIf { it.isShowing }
+    private fun question(): AlertDialog? = (ShadowDialog.getLatestDialog() as? AlertDialog)?.takeIf { it.isShowing }
 
     private fun press(which: Int) {
         question()!!.getButton(which).performClick()
@@ -119,7 +120,7 @@ class UnsavedWorkTest {
         activity.processedPageUris.addAll(listOf(page(1), page(2)))
         back(activity)
         assertFalse(activity.isFinishing)
-        assertEquals("Throw away 2 scanned pages?", shadowOf(question()!!).title.toString())
+        assertEquals("Throw away 2 scanned pages?", question()!!.findViewById<TextView>(androidx.appcompat.R.id.alertTitle)!!.text.toString())
         press(AlertDialog.BUTTON_POSITIVE)  // keep scanning
         assertFalse(activity.isFinishing)
         assertEquals(2, activity.processedPageUris.size)

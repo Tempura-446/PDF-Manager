@@ -3,16 +3,18 @@ package com.tempura446.zpdf
 
 import android.app.Application
 import android.util.Log
+import androidx.appcompat.app.AppCompatDelegate
 import com.google.mlkit.common.MlKit
 
 /**
- * Starts ML Kit (scanning, OCR, QR codes) for the app's screens. ML Kit's own way, a provider that
+ * Sets the chosen day or night colours, and starts ML Kit (scanning, OCR, QR codes) for the app's screens. ML Kit's own way, a provider that
  * the manifest takes out, ends the whole app at launch when anything in it fails: reading a PDF
  * must not depend on it. Here such a failure only leaves those three without it.
  */
 class ZpdfApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        AppCompatDelegate.setDefaultNightMode(AppLook.nightMode(this))
         try {
             MlKit.initialize(this)
         } catch (e: Throwable) {

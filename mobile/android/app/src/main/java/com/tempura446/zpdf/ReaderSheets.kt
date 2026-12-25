@@ -26,10 +26,10 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
-import android.app.AlertDialog
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -56,79 +56,85 @@ internal object ReaderSheets {
 
     fun promptTextStamp(host: ReaderSheetsHost, nx: Float, ny: Float) {
         val act = host.activity
+        val skin = host.skin
+        val ui = UiTokens.of(skin)
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val input = EditText(act).apply {
-            hint = "Type text, initials, or date…"
+        val input = EditText(skin).apply {
+            hint = act.getString(R.string.text_enter)
             setText(today)
             selectAll()
         }
-        AlertDialog.Builder(act)
-            .setTitle("Place Text / Date Stamp")
-            .setMessage("Will be burned permanently as vector text into the PDF:")
-            .setView(input)
-            .setPositiveButton("Place") { _, _ ->
+        MaterialAlertDialogBuilder(skin)
+            .setTitle(act.getString(R.string.text_title))
+            .setMessage(act.getString(R.string.text_note))
+            .setView(UiTokens.inQuestion(input))
+            .setPositiveButton(act.getString(R.string.place)) { _, _ ->
                 val txt = input.text.toString().trim()
                 if (txt.isNotEmpty()) {
                     host.inkOverlay.addTextStamp(nx, ny, txt)
                 }
             }
-            .setNeutralButton("Today ($today)") { _, _ ->
+            .setNeutralButton(act.getString(R.string.today)) { _, _ ->
                 host.inkOverlay.addTextStamp(nx, ny, today)
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(act.getString(R.string.cancel), null)
             .show()
     }
 
     fun promptStickyNote(host: ReaderSheetsHost, nx: Float, ny: Float) {
         val act = host.activity
-        val input = EditText(act).apply {
-            hint = "Enter sticky note comment…"
+        val skin = host.skin
+        val ui = UiTokens.of(skin)
+        val input = EditText(skin).apply {
+            hint = act.getString(R.string.note_enter)
             minLines = 2
         }
-        AlertDialog.Builder(act)
-            .setTitle("Pin PDF Sticky Note")
-            .setMessage("Saved as a standard PDF comment annotation (PDAnnotationText):")
-            .setView(input)
-            .setPositiveButton("Pin Note") { _, _ ->
+        MaterialAlertDialogBuilder(skin)
+            .setTitle(act.getString(R.string.note_title))
+            .setMessage(act.getString(R.string.note_note))
+            .setView(UiTokens.inQuestion(input))
+            .setPositiveButton(act.getString(R.string.place)) { _, _ ->
                 val txt = input.text.toString().trim()
                 if (txt.isNotEmpty()) {
                     host.inkOverlay.addStickyNote(nx, ny, txt)
                 }
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(act.getString(R.string.cancel), null)
             .show()
     }
 
     fun showSignatureLibrarySheet(host: ReaderSheetsHost, onPick: (SavedSignature) -> Unit) {
         val act = host.activity
-        val sheet = BottomSheetDialog(act)
-        val container = LinearLayout(act).apply {
+        val skin = host.skin
+        val ui = UiTokens.of(skin)
+        val sheet = BottomSheetDialog(skin)
+        val container = LinearLayout(skin).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
+            setBackgroundColor(UiTokens.color(ui.SURFACE_CARD))
             setPadding(host.dp(20), host.dp(16), host.dp(20), host.dp(24))
         }
-        container.addView(TextView(act).apply {
-            text = "Saved Signatures"
+        container.addView(TextView(skin).apply {
+            text = act.getString(R.string.signatures)
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             setPadding(0, 0, 0, host.dp(4))
         })
-        container.addView(TextView(act).apply {
-            text = "Draw your signature once and stamp it onto any PDF with one tap."
+        container.addView(TextView(skin).apply {
+            text = act.getString(R.string.signatures_note)
             textSize = 12.5f
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
             setPadding(0, 0, 0, host.dp(12))
         })
 
-        val newBtn = TextView(act).apply {
-            text = "+  Draw & Save New Signature"
+        val newBtn = TextView(skin).apply {
+            text = act.getString(R.string.signature_new)
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             minimumHeight = host.dp(46)
-            background = UiTokens.rippleBg(act, UiTokens.BRAND_PRIMARY, 10)
+            background = UiTokens.rippleBg(skin, UiTokens.BRAND_PRIMARY, 10)
             setPadding(host.dp(14), host.dp(10), host.dp(14), host.dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -143,18 +149,18 @@ internal object ReaderSheets {
 
         val saved = SignatureStore.list(act)
         if (saved.isEmpty()) {
-            container.addView(TextView(act).apply {
-                text = "No saved signatures yet. Tap above to draw and save your first signature."
+            container.addView(TextView(skin).apply {
+                text = act.getString(R.string.signatures_none)
                 textSize = 13f
-                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                setTextColor(UiTokens.color(ui.TEXT_MUTED))
                 setPadding(0, host.dp(4), 0, host.dp(8))
             })
         } else {
             for (sig in saved) {
-                val row = LinearLayout(act).apply {
+                val row = LinearLayout(skin).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = UiTokens.rippleBg(act, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
+                    background = UiTokens.rippleBg(skin, ui.SURFACE_ELEVATED, 12, ui.BORDER_SUBTLE)
                     setPadding(host.dp(14), host.dp(12), host.dp(10), host.dp(12))
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
@@ -165,14 +171,14 @@ internal object ReaderSheets {
                         onPick(sig)
                     }
                 }
-                row.addView(TextView(act).apply {
-                    text = "${sig.name}  (${sig.strokes.size} strokes)"
+                row.addView(TextView(skin).apply {
+                    text = sig.name
                     textSize = 14f
                     setTypeface(null, Typeface.BOLD)
-                    setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+                    setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
-                row.addView(host.makeMiniPill("Delete") {
+                row.addView(host.makeMiniPill(act.getString(R.string.delete)) {
                     SignatureStore.delete(act, sig.id)
                     sheet.dismiss()
                     showSignatureLibrarySheet(host, onPick)
@@ -187,15 +193,17 @@ internal object ReaderSheets {
 
     private fun showDrawSignatureDialog(host: ReaderSheetsHost, onSaved: (SavedSignature) -> Unit) {
         val act = host.activity
-        val box = LinearLayout(act).apply {
+        val skin = host.skin
+        val ui = UiTokens.of(skin)
+        val box = LinearLayout(skin).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(host.dp(16), host.dp(12), host.dp(16), host.dp(8))
         }
-        val nameInput = EditText(act).apply {
-            hint = "Signature label (e.g. Full Name, Initials)"
-            setText("My Signature")
+        val nameInput = EditText(skin).apply {
+            hint = act.getString(R.string.signature_label)
+            setText(act.getString(R.string.signature_mine))
         }
-        val pad = InkOverlayView(act).apply {
+        val pad = InkOverlayView(skin).apply {
             setBackgroundColor(Color.WHITE)
             activeColor = Color.parseColor("#111827")
             activeHighlighter = false
@@ -208,50 +216,52 @@ internal object ReaderSheets {
         box.addView(nameInput)
         box.addView(pad)
 
-        AlertDialog.Builder(act)
-            .setTitle("Draw Signature")
-            .setMessage("Sign with your finger or stylus inside the white box:")
+        MaterialAlertDialogBuilder(skin)
+            .setTitle(act.getString(R.string.signature_draw))
+            .setMessage(act.getString(R.string.signature_how))
             .setView(box)
-            .setPositiveButton("Save & Stamp") { _, _ ->
+            .setPositiveButton(act.getString(R.string.signature_save)) { _, _ ->
                 val raw = pad.getAllStrokes()[0]?.map { it.points } ?: emptyList()
-                val sig = SignatureStore.save(act, nameInput.text.toString(), raw)
+                val sig = SignatureStore.save(act, nameInput.text.toString().ifBlank { act.getString(R.string.signature_mine) }, raw)
                 if (sig != null) {
                     onSaved(sig)
                 } else {
-                    Toast.makeText(act, "Draw your signature first.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(act, act.getString(R.string.signature_empty), Toast.LENGTH_SHORT).show()
                 }
             }
-            .setNeutralButton("Cancel", null)
+            .setNeutralButton(act.getString(R.string.cancel), null)
             .show()
     }
 
     fun showFormFillSheet(host: ReaderSheetsHost) {
         val act = host.activity
+        val skin = host.skin
+        val ui = UiTokens.of(skin)
         val srcUri = host.currentDocUri ?: return
         val pw = host.currentPassword
-        val sheet = BottomSheetDialog(act)
-        val container = LinearLayout(act).apply {
+        val sheet = BottomSheetDialog(skin)
+        val container = LinearLayout(skin).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
+            setBackgroundColor(UiTokens.color(ui.SURFACE_CARD))
             setPadding(host.dp(18), host.dp(14), host.dp(18), host.dp(22))
         }
-        container.addView(TextView(act).apply {
-            text = "Fill PDF Form (100% Offline)"
+        container.addView(TextView(skin).apply {
+            text = act.getString(R.string.form_title)
             textSize = 17.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             setPadding(0, 0, 0, host.dp(8))
         })
-        val statusLbl = TextView(act).apply {
-            text = "Inspecting AcroForm fields…"
+        val statusLbl = TextView(skin).apply {
+            text = act.getString(R.string.loading)
             textSize = 13f
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
             setPadding(0, 0, 0, host.dp(10))
         }
         container.addView(statusLbl)
 
-        val fieldsBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(act).apply {
+        val fieldsBox = LinearLayout(skin).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(skin).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (act.resources.displayMetrics.heightPixels * 0.50f).toInt(),
@@ -260,23 +270,23 @@ internal object ReaderSheets {
         }
         container.addView(scroll)
 
-        val flattenBox = CheckBox(act).apply {
-            text = "Flatten form fields (lock permanently into PDF)"
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+        val flattenBox = CheckBox(skin).apply {
+            text = act.getString(R.string.form_fixed)
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             textSize = 13f
             setPadding(0, host.dp(8), 0, host.dp(8))
             visibility = View.GONE
         }
         container.addView(flattenBox)
 
-        val saveBtn = TextView(act).apply {
-            text = "Save Filled PDF"
+        val saveBtn = TextView(skin).apply {
+            text = act.getString(R.string.form_save)
             textSize = 14.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             minimumHeight = host.dp(48)
-            background = UiTokens.rippleBg(act, UiTokens.BRAND_PRIMARY, 12)
+            background = UiTokens.rippleBg(skin, UiTokens.BRAND_PRIMARY, 12)
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -298,31 +308,31 @@ internal object ReaderSheets {
             act.runOnUiThread {
                 if (act.isFinishing || act.isDestroyed || !sheet.isShowing) return@runOnUiThread
                 if (fields.isEmpty()) {
-                    statusLbl.text = "No interactive AcroForm fields found in this PDF. Tip: Use Fill & Sign → Text / Date to type on flat/scanned forms!"
+                    statusLbl.text = act.getString(R.string.form_none)
                     return@runOnUiThread
                 }
-                statusLbl.text = "Found ${fields.size} interactive field(s):"
+                statusLbl.text = act.resources.getQuantityString(R.plurals.form_found, fields.size, fields.size)
                 flattenBox.visibility = View.VISIBLE
                 saveBtn.visibility = View.VISIBLE
                 val getters = LinkedHashMap<String, () -> String>()
 
                 for (f in fields) {
                     if (f.fieldType == "checkbox") {
-                        val cb = CheckBox(act).apply {
+                        val cb = CheckBox(skin).apply {
                             text = f.label
                             isChecked = f.value == "true"
-                            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+                            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
                             textSize = 14f
                             setPadding(host.dp(4), host.dp(8), host.dp(4), host.dp(8))
                         }
                         fieldsBox.addView(cb)
                         getters[f.fullyQualifiedName] = { if (cb.isChecked) "true" else "false" }
                     } else if ((f.fieldType == "choice" || f.fieldType == "radio") && f.options.isNotEmpty()) {
-                        fieldsBox.addView(TextView(act).apply {
+                        fieldsBox.addView(TextView(skin).apply {
                             text = f.label
                             textSize = 12.5f
                             setTypeface(null, Typeface.BOLD)
-                            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
                             setPadding(0, host.dp(8), 0, host.dp(4))
                         })
                         val items = ArrayList<String>(f.options.size + 1).apply {
@@ -331,12 +341,12 @@ internal object ReaderSheets {
                             // (A combo box can hold something that isn't one of its choices.)
                             if (f.fieldType == "choice" && f.value.isNotBlank() && none { it.equals(f.value, ignoreCase = true) }) add(f.value)
                         }
-                        val adapter = ArrayAdapter(act, android.R.layout.simple_spinner_item, items).apply {
+                        val adapter = ArrayAdapter(skin, android.R.layout.simple_spinner_item, items).apply {
                             setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
                         }
-                        val sp = Spinner(act).apply {
+                        val sp = Spinner(skin).apply {
                             this.adapter = adapter
-                            background = UiTokens.shapeBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+                            background = UiTokens.shapeBg(skin, ui.SURFACE_ELEVATED, 10, ui.BORDER_SUBTLE)
                             setPadding(host.dp(10), host.dp(6), host.dp(10), host.dp(6))
                             val idx = items.indexOf(f.value).takeIf { it >= 0 }
                                 ?: items.indexOfFirst { it.equals(f.value, ignoreCase = true) }
@@ -345,21 +355,21 @@ internal object ReaderSheets {
                         fieldsBox.addView(sp)
                         getters[f.fullyQualifiedName] = { sp.selectedItem?.toString() ?: "" }
                     } else {
-                        fieldsBox.addView(TextView(act).apply {
+                        fieldsBox.addView(TextView(skin).apply {
                             text = if (f.options.isNotEmpty()) "${f.label} (${f.options.joinToString(", ")})" else f.label
                             textSize = 12.5f
                             setTypeface(null, Typeface.BOLD)
-                            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
                             setPadding(0, host.dp(8), 0, host.dp(4))
                         })
                         val isMultiline = f.fieldType == "multiline"
-                        val ed = EditText(act).apply {
+                        val ed = EditText(skin).apply {
                             setText(f.value)
                             hint = f.label
-                            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-                            setHintTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
+                            setHintTextColor(UiTokens.color(ui.TEXT_MUTED))
                             textSize = 14f
-                            background = UiTokens.shapeBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+                            background = UiTokens.shapeBg(skin, ui.SURFACE_ELEVATED, 10, ui.BORDER_SUBTLE)
                             setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(10))
                             if (isMultiline) {
                                 isSingleLine = false
@@ -388,22 +398,24 @@ internal object ReaderSheets {
 
     fun showSearchSheet(host: ReaderSheetsHost) {
         val act = host.activity
+        val skin = host.skin
+        val ui = UiTokens.of(skin)
         val doc = synchronized(host.docLock) { host.document } ?: return
-        val sheet = BottomSheetDialog(act)
-        val container = LinearLayout(act).apply {
+        val sheet = BottomSheetDialog(skin)
+        val container = LinearLayout(skin).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#161B22"))
+            setBackgroundColor(UiTokens.color(ui.SURFACE_CARD))
             setPadding(host.dp(16), host.dp(14), host.dp(16), host.dp(18))
         }
-        container.addView(TextView(act).apply {
-            text = "Search Document"
-            setTextColor(Color.WHITE)
+        container.addView(TextView(skin).apply {
+            text = act.getString(R.string.search_in_file)
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             textSize = 16.5f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 0, 0, host.dp(10))
         })
 
-        val bar = LinearLayout(act).apply {
+        val bar = LinearLayout(skin).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -411,41 +423,41 @@ internal object ReaderSheets {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { setMargins(0, 0, 0, host.dp(10)) }
         }
-        val input = EditText(act).apply {
-            hint = "Find words or phrases…"
-            setHintTextColor(Color.parseColor("#6B7280"))
-            setTextColor(Color.WHITE)
+        val input = EditText(skin).apply {
+            hint = act.getString(R.string.search_enter)
+            setHintTextColor(UiTokens.color(ui.TEXT_MUTED))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             textSize = 14f
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            background = host.pillBg("#0E1117", host.dp(10).toFloat(), strokeColor = "#2E3646")
+            background = host.pillBg(ui.BG_CANVAS, host.dp(10).toFloat(), strokeColor = ui.BORDER_SUBTLE)
             setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(0, 0, host.dp(8), 0)
             }
         }
-        val goBtn = TextView(act).apply {
-            text = "Search"
+        val goBtn = TextView(skin).apply {
+            text = act.getString(R.string.search)
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            background = host.pillBg("#EA4335", host.dp(10).toFloat())
+            background = host.pillBg(UiTokens.BRAND_PRIMARY, host.dp(10).toFloat())
             setPadding(host.dp(14), host.dp(11), host.dp(14), host.dp(11))
         }
         bar.addView(input)
         bar.addView(goBtn)
         container.addView(bar)
 
-        val statusView = TextView(act).apply {
-            text = "100% offline full-text search"
+        val statusView = TextView(skin).apply {
+            text = act.getString(R.string.search_note)
             textSize = 12.5f
-            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextColor(UiTokens.color(ui.TEXT_MUTED))
             setPadding(0, 0, 0, host.dp(8))
         }
         container.addView(statusView)
 
-        val resultsList = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(act).apply {
+        val resultsList = LinearLayout(skin).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(skin).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (act.resources.displayMetrics.heightPixels * 0.45f).toInt(),
@@ -459,7 +471,7 @@ internal object ReaderSheets {
             val q = input.text.toString().trim()
             if (q.isEmpty() || act.isFinishing || act.isDestroyed || host.renderExecutor.isShutdown) return
             val myGen = ++searchGen
-            statusView.text = "Searching ${host.pageCount} pages…"
+            statusView.text = act.getString(R.string.searching)
             resultsList.removeAllViews()
             host.renderExecutor.execute {
                 val hits = try {
@@ -471,15 +483,15 @@ internal object ReaderSheets {
                     if (act.isFinishing || act.isDestroyed || !sheet.isShowing || myGen != searchGen) return@runOnUiThread
                     val totalMatches = hits.sumOf { it.matchCount }
                     statusView.text = if (hits.isEmpty()) {
-                        "No matches found for \"$q\"."
+                        act.getString(R.string.search_nothing, q)
                     } else {
-                        "$totalMatches match(es) across ${hits.size} page(s)"
+                        act.resources.getQuantityString(R.plurals.search_found, totalMatches, totalMatches)
                     }
                     resultsList.removeAllViews()
                     for (hit in hits) {
-                        val card = LinearLayout(act).apply {
+                        val card = LinearLayout(skin).apply {
                             orientation = LinearLayout.VERTICAL
-                            background = host.pillBg("#1E2532", host.dp(10).toFloat(), strokeColor = "#2B3344")
+                            background = host.pillBg(ui.SURFACE_ELEVATED, host.dp(10).toFloat(), strokeColor = ui.BORDER_SUBTLE)
                             setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(10))
                             layoutParams = LinearLayout.LayoutParams(
                                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -490,11 +502,13 @@ internal object ReaderSheets {
                                 host.goToPage(hit.pageIndex)
                             }
                         }
-                        card.addView(TextView(act).apply {
-                            text = "Page ${hit.pageIndex + 1}  ·  ${hit.matchCount} match${if (hit.matchCount == 1) "" else "es"}"
+                        card.addView(TextView(skin).apply {
+                            text = act.resources.getQuantityString(
+                                R.plurals.search_hit, hit.matchCount, hit.matchCount, hit.pageIndex + 1
+                            )
                             textSize = 12f
                             setTypeface(null, Typeface.BOLD)
-                            setTextColor(Color.parseColor("#F87171"))
+                            setTextColor(UiTokens.color(ui.BRAND_SOFT))
                         })
                         val span = SpannableString(hit.snippet)
                         val lower = hit.snippet.lowercase()
@@ -506,21 +520,21 @@ internal object ReaderSheets {
                                 val end = (p + ql.length).coerceIn(start, span.length)
                                 if (end > start) {
                                     span.setSpan(
-                                        BackgroundColorSpan(Color.parseColor("#854D0E")),
+                                        BackgroundColorSpan(UiTokens.color(ui.FOUND)),
                                         start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                                     )
                                     span.setSpan(
-                                        ForegroundColorSpan(Color.WHITE),
+                                        ForegroundColorSpan(UiTokens.color(ui.TEXT_PRIMARY)),
                                         start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                                     )
                                 }
                                 p = lower.indexOf(ql, p + ql.length)
                             }
                         }
-                        card.addView(TextView(act).apply {
+                        card.addView(TextView(skin).apply {
                             text = span
                             textSize = 13f
-                            setTextColor(Color.parseColor("#E5E7EB"))
+                            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
                             setPadding(0, host.dp(4), 0, 0)
                         })
                         resultsList.addView(card)
@@ -543,29 +557,31 @@ internal object ReaderSheets {
 
     fun showTocSheet(host: ReaderSheetsHost) {
         val act = host.activity
+        val skin = host.skin
+        val ui = UiTokens.of(skin)
         val doc = synchronized(host.docLock) { host.document } ?: return
-        val sheet = BottomSheetDialog(act)
-        val container = LinearLayout(act).apply {
+        val sheet = BottomSheetDialog(skin)
+        val container = LinearLayout(skin).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#161B22"))
+            setBackgroundColor(UiTokens.color(ui.SURFACE_CARD))
             setPadding(host.dp(16), host.dp(14), host.dp(16), host.dp(18))
         }
-        container.addView(TextView(act).apply {
-            text = "Table of Contents"
-            setTextColor(Color.WHITE)
+        container.addView(TextView(skin).apply {
+            text = act.getString(R.string.toc_title)
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             textSize = 16.5f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 0, 0, host.dp(10))
         })
-        val listBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        val loading = TextView(act).apply {
-            text = "Loading outline…"
+        val listBox = LinearLayout(skin).apply { orientation = LinearLayout.VERTICAL }
+        val loading = TextView(skin).apply {
+            text = act.getString(R.string.loading)
             textSize = 13.5f
-            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextColor(UiTokens.color(ui.TEXT_MUTED))
             setPadding(0, host.dp(8), 0, host.dp(8))
         }
         listBox.addView(loading)
-        val scroll = ScrollView(act).apply {
+        val scroll = ScrollView(skin).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (act.resources.displayMetrics.heightPixels * 0.52f).toInt(),
@@ -587,19 +603,19 @@ internal object ReaderSheets {
                 if (act.isFinishing || act.isDestroyed || !sheet.isShowing) return@runOnUiThread
                 listBox.removeAllViews()
                 if (entries.isEmpty()) {
-                    listBox.addView(TextView(act).apply {
-                        text = "This document has no embedded Table of Contents. Use Pages or Search to navigate."
+                    listBox.addView(TextView(skin).apply {
+                        text = act.getString(R.string.toc_none)
                         textSize = 13.5f
-                        setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                        setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
                         setPadding(0, host.dp(10), 0, host.dp(10))
                     })
                     return@runOnUiThread
                 }
                 for (entry in entries) {
-                    val row = LinearLayout(act).apply {
+                    val row = LinearLayout(skin).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        background = host.pillBg("#1E2532", host.dp(10).toFloat())
+                        background = host.pillBg(ui.SURFACE_ELEVATED, host.dp(10).toFloat())
                         setPadding(host.dp(12 + entry.level * 14), host.dp(10), host.dp(12), host.dp(10))
                         layoutParams = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -610,19 +626,19 @@ internal object ReaderSheets {
                             host.goToPage(entry.pageIndex)
                         }
                     }
-                    row.addView(TextView(act).apply {
+                    row.addView(TextView(skin).apply {
                         text = entry.title
                         textSize = if (entry.level == 0) 14f else 13f
                         setTypeface(null, if (entry.level == 0) Typeface.BOLD else Typeface.NORMAL)
-                        setTextColor(if (entry.level == 0) Color.WHITE else Color.parseColor("#CBD5E1"))
+                        setTextColor(UiTokens.color(if (entry.level == 0) ui.TEXT_PRIMARY else ui.TEXT_SECONDARY))
                         maxLines = 2
                         ellipsize = TextUtils.TruncateAt.END
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     })
-                    row.addView(TextView(act).apply {
-                        text = "p.${entry.pageIndex + 1}"
+                    row.addView(TextView(skin).apply {
+                        text = "${entry.pageIndex + 1}"
                         textSize = 12f
-                        setTextColor(Color.parseColor("#F87171"))
+                        setTextColor(UiTokens.color(ui.BRAND_SOFT))
                         setPadding(host.dp(8), 0, 0, 0)
                     })
                     listBox.addView(row)
@@ -633,57 +649,59 @@ internal object ReaderSheets {
 
     fun showPageTextSheet(host: ReaderSheetsHost) {
         val act = host.activity
+        val skin = host.skin
+        val ui = UiTokens.of(skin)
         val doc = synchronized(host.docLock) { host.document } ?: return
         val curPage = host.pageIndex
-        val sheet = BottomSheetDialog(act)
-        val container = LinearLayout(act).apply {
+        val sheet = BottomSheetDialog(skin)
+        val container = LinearLayout(skin).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#161B22"))
+            setBackgroundColor(UiTokens.color(ui.SURFACE_CARD))
             setPadding(host.dp(16), host.dp(14), host.dp(16), host.dp(18))
         }
-        val hdr = LinearLayout(act).apply {
+        val hdr = LinearLayout(skin).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, host.dp(10))
         }
-        hdr.addView(TextView(act).apply {
-            text = "Page ${curPage + 1} Text"
-            setTextColor(Color.WHITE)
+        hdr.addView(TextView(skin).apply {
+            text = act.getString(R.string.page_text_title, curPage + 1)
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             textSize = 16.5f
             setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         var extracted = ""
-        val copyBtn = host.makeMiniPill("Copy All") {
+        val copyBtn = host.makeMiniPill(act.getString(R.string.copy_all)) {
             if (extracted.isNotBlank()) {
                 val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("ZPDF Page ${curPage + 1}", extracted))
-                Toast.makeText(act, "Copied page ${curPage + 1} text", Toast.LENGTH_SHORT).show()
+                cm.setPrimaryClip(ClipData.newPlainText("ZPDF", extracted))
+                Toast.makeText(act, act.getString(R.string.copied), Toast.LENGTH_SHORT).show()
             }
         }
-        val shareBtn = host.makeMiniPill("Share") {
+        val shareBtn = host.makeMiniPill(act.getString(R.string.share)) {
             if (extracted.isNotBlank()) {
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, extracted)
                 }
-                act.startActivity(Intent.createChooser(send, "Share Page Text"))
+                act.startActivity(Intent.createChooser(send, act.getString(R.string.share)))
             }
         }
         hdr.addView(copyBtn)
         hdr.addView(shareBtn)
         container.addView(hdr)
 
-        val textView = TextView(act).apply {
-            text = "Extracting text…"
+        val textView = TextView(skin).apply {
+            text = act.getString(R.string.loading)
             textSize = 14f
-            setTextColor(Color.parseColor("#E5E7EB"))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             setTextIsSelectable(true)
             setLineSpacing(4f, 1.25f)
             setPadding(host.dp(12), host.dp(12), host.dp(12), host.dp(12))
-            background = host.pillBg("#0E1117", host.dp(12).toFloat(), strokeColor = "#262D3A")
+            background = host.pillBg(ui.BG_CANVAS, host.dp(12).toFloat(), strokeColor = ui.BORDER_SUBTLE)
         }
-        val scroll = ScrollView(act).apply {
+        val scroll = ScrollView(skin).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (act.resources.displayMetrics.heightPixels * 0.52f).toInt(),
@@ -705,7 +723,7 @@ internal object ReaderSheets {
             if (txt.isBlank()) {
                 act.runOnUiThread {
                     if (sheet.isShowing) {
-                        textView.text = "No embedded text — running on-device OCR (100% offline)…"
+                        textView.text = act.getString(R.string.recognizing)
                     }
                 }
                 try {
@@ -727,9 +745,9 @@ internal object ReaderSheets {
                 if (act.isFinishing || act.isDestroyed || !sheet.isShowing) return@runOnUiThread
                 extracted = txt
                 textView.text = when {
-                    txt.isNotBlank() && usedOcr -> "[On-Device OCR]\n\n$txt"
+                    txt.isNotBlank() && usedOcr -> act.getString(R.string.text_recognized, txt)
                     txt.isNotBlank() -> txt
-                    else -> "(No text detected on this page.)"
+                    else -> act.getString(R.string.text_none)
                 }
             }
         }
@@ -737,26 +755,28 @@ internal object ReaderSheets {
 
     fun showThumbnailGridSheet(host: ReaderSheetsHost) {
         val act = host.activity
+        val skin = host.skin
+        val ui = UiTokens.of(skin)
         val total = host.pageCount
         if (total <= 0) return
         val isPdf = synchronized(host.docLock) { host.document?.formatBadge == "PDF" }
         val ops = MutableList(total) { PageOrganizeOp(it, 0) }
         var organizeMode = false
 
-        val sheet = BottomSheetDialog(act)
-        val container = LinearLayout(act).apply {
+        val sheet = BottomSheetDialog(skin)
+        val container = LinearLayout(skin).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
+            setBackgroundColor(UiTokens.color(ui.SURFACE_CARD))
             setPadding(host.dp(12), host.dp(14), host.dp(12), host.dp(16))
         }
-        val hdr = LinearLayout(act).apply {
+        val hdr = LinearLayout(skin).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(host.dp(6), 0, host.dp(6), host.dp(10))
         }
-        val titleLbl = TextView(act).apply {
-            text = "All Pages ($total)"
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+        val titleLbl = TextView(skin).apply {
+            text = act.getString(R.string.all_pages, total)
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -765,15 +785,15 @@ internal object ReaderSheets {
         lateinit var organizeBtn: TextView
         lateinit var saveOrgBtn: TextView
 
-        saveOrgBtn = TextView(act).apply {
-            text = "Save PDF"
+        saveOrgBtn = TextView(skin).apply {
+            text = act.getString(R.string.save_pdf)
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             minimumHeight = host.dp(40)
             visibility = View.GONE
-            background = UiTokens.rippleBg(act, UiTokens.BRAND_PRIMARY, 10)
+            background = UiTokens.rippleBg(skin, UiTokens.BRAND_PRIMARY, 10)
             setPadding(host.dp(12), host.dp(8), host.dp(12), host.dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -785,11 +805,11 @@ internal object ReaderSheets {
             }
         }
 
-        organizeBtn = host.makeMiniPill("Organize") {
+        organizeBtn = host.makeMiniPill(act.getString(R.string.organize)) {
             organizeMode = !organizeMode
-            organizeBtn.text = if (organizeMode) "Cancel" else "Organize"
+            organizeBtn.text = if (organizeMode) act.getString(R.string.cancel) else act.getString(R.string.organize)
             saveOrgBtn.visibility = if (organizeMode) View.VISIBLE else View.GONE
-            titleLbl.text = if (organizeMode) "Tap a page to edit (${ops.size})" else "All Pages ($total)"
+            titleLbl.text = if (organizeMode) act.getString(R.string.organize_hint) else act.getString(R.string.all_pages, total)
             if (!organizeMode) {
                 ops.clear()
                 for (i in 0 until total) ops.add(PageOrganizeOp(i, 0))
@@ -810,35 +830,35 @@ internal object ReaderSheets {
                 host.goToPage(ops[pos].sourcePageIndex)
             } else {
                 val item = ops[pos]
-                val actions = mutableListOf("Rotate 90° CW")
-                if (pos > 0) actions.add("Move Left")
-                if (pos < ops.size - 1) actions.add("Move Right")
-                if (ops.size > 1) actions.add("Delete Page")
-                AlertDialog.Builder(act)
-                    .setTitle("Page ${pos + 1} (Orig p.${item.sourcePageIndex + 1})")
-                    .setItems(actions.toTypedArray()) { _, which ->
+                val actions = mutableListOf(R.string.rotate)
+                if (pos > 0) actions.add(R.string.move_left)
+                if (pos < ops.size - 1) actions.add(R.string.move_right)
+                if (ops.size > 1) actions.add(R.string.page_delete)
+                MaterialAlertDialogBuilder(skin)
+                    .setTitle(act.getString(R.string.page_was, pos + 1, item.sourcePageIndex + 1))
+                    .setItems(actions.map { act.getString(it) }.toTypedArray()) { _, which ->
                         when (actions[which]) {
-                            "Rotate 90° CW" -> ops[pos] = item.copy(extraRotationDeg = (item.extraRotationDeg + 90) % 360)
-                            "Move Left" -> {
+                            R.string.rotate -> ops[pos] = item.copy(extraRotationDeg = (item.extraRotationDeg + 90) % 360)
+                            R.string.move_left -> {
                                 val prev = ops[pos - 1]
                                 ops[pos - 1] = item
                                 ops[pos] = prev
                             }
-                            "Move Right" -> {
+                            R.string.move_right -> {
                                 val next = ops[pos + 1]
                                 ops[pos + 1] = item
                                 ops[pos] = next
                             }
-                            "Delete Page" -> ops.removeAt(pos)
+                            R.string.page_delete -> ops.removeAt(pos)
                         }
-                        titleLbl.text = "Tap a page to edit (${ops.size})"
+                        titleLbl.text = act.getString(R.string.organize_hint)
                         gridAdapter.notifyDataSetChanged()
                     }
                     .show()
             }
         }
 
-        val grid = RecyclerView(act).apply {
+        val grid = RecyclerView(skin).apply {
             layoutManager = GridLayoutManager(act, 3)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,

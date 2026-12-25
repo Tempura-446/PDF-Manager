@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.text.format.Formatter
 import android.net.Uri
 import android.text.TextUtils
 import android.view.Gravity
@@ -14,8 +15,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import android.app.AlertDialog
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.util.concurrent.ExecutorService
 
 /**
@@ -40,25 +41,26 @@ internal object DesktopHubSheet {
 
     fun show(host: Host) {
         val act = host.activity
+        val ui = UiTokens.of(act)
         val sheet = BottomSheetDialog(act)
         val scroll = ScrollView(act)
         val container = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
+            setBackgroundColor(UiTokens.color(ui.SURFACE_CARD))
             setPadding(host.dp(20), host.dp(16), host.dp(20), host.dp(28))
         }
         container.addView(View(act).apply {
-            background = UiTokens.shapeBg(act, UiTokens.BORDER_STRONG, 3)
+            background = UiTokens.shapeBg(act, ui.BORDER_STRONG, 3)
             layoutParams = LinearLayout.LayoutParams(host.dp(40), host.dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setMargins(0, 0, 0, host.dp(14))
             }
         })
         container.addView(TextView(act).apply {
-            text = "Desktop Companion Hub"
+            text = act.getString(R.string.hub_title)
             textSize = 18.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             setPadding(0, 0, 0, host.dp(4))
         })
         val activePc = PairedComputersStore.getActive(act)
@@ -66,14 +68,14 @@ internal object DesktopHubSheet {
         val currentUrl = activePc?.url ?: host.savedServerUrl()
         container.addView(TextView(act).apply {
             text = if (activePc != null) {
-                "Active PC: ${activePc.name} (${activePc.displayHost}) · ${pairedPcs.size} paired"
+                act.getString(R.string.hub_with, activePc.name, activePc.displayHost)
             } else if (currentUrl != null) {
-                "Paired: ${CompanionSync.parseBaseAndToken(currentUrl).first}"
+                act.getString(R.string.hub_with_address, CompanionSync.parseBaseAndToken(currentUrl).first)
             } else {
-                "Scan QR code or auto-discover ZPDF Desktop on Wi-Fi. Pair unlimited computers."
+                act.getString(R.string.hub_intro)
             }
             textSize = 13f
-            setTextColor(UiTokens.color(if (currentUrl != null) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY))
+            setTextColor(UiTokens.color(if (currentUrl != null) ui.ACCENT_GREEN else ui.TEXT_SECONDARY))
             setPadding(0, 0, 0, host.dp(12))
         })
 
@@ -86,7 +88,7 @@ internal object DesktopHubSheet {
             ).apply { setMargins(0, 0, 0, host.dp(10)) }
         }
         pairRow.addView(TextView(act).apply {
-            text = "Scan QR Code"
+            text = act.getString(R.string.scan_code)
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -103,13 +105,13 @@ internal object DesktopHubSheet {
             }
         })
         pairRow.addView(TextView(act).apply {
-            text = "+ Add PC URL"
+            text = act.getString(R.string.enter_address)
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             gravity = Gravity.CENTER
             minimumHeight = host.dp(46)
-            background = UiTokens.rippleBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+            background = UiTokens.rippleBg(act, ui.SURFACE_ELEVATED, 10, ui.BORDER_SUBTLE)
             setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(host.dp(4), 0, 0, 0)
@@ -119,15 +121,15 @@ internal object DesktopHubSheet {
                 host.openServerUrlPrompt(prefillUrl = "", prefillName = null)
             }
         })
-        container.addView(pairRow)
+        container.addView(UiTokens.evenHeight(pairRow))
 
         // Multi-Computer Switcher List (unlimited paired PCs)
         if (pairedPcs.isNotEmpty()) {
             container.addView(TextView(act).apply {
-                text = "PAIRED COMPUTERS (${pairedPcs.size}) · TAP TO SWITCH"
+                text = act.getString(R.string.hub_computers, pairedPcs.size)
                 textSize = 11.5f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                setTextColor(UiTokens.color(ui.TEXT_MUTED))
                 setPadding(0, host.dp(4), 0, host.dp(6))
             })
             for (pc in pairedPcs) {
@@ -137,9 +139,9 @@ internal object DesktopHubSheet {
                     gravity = Gravity.CENTER_VERTICAL
                     background = UiTokens.rippleBg(
                         act,
-                        UiTokens.SURFACE_ELEVATED,
+                        ui.SURFACE_ELEVATED,
                         12,
-                        if (isActive) UiTokens.ACCENT_GREEN else UiTokens.BORDER_SUBTLE,
+                        if (isActive) ui.ACCENT_GREEN else ui.BORDER_SUBTLE,
                     )
                     setPadding(host.dp(12), host.dp(10), host.dp(10), host.dp(10))
                     layoutParams = LinearLayout.LayoutParams(
@@ -149,7 +151,7 @@ internal object DesktopHubSheet {
                     setOnClickListener {
                         if (!isActive) {
                             PairedComputersStore.setActive(act, pc.id)
-                            host.openHomeScreen("Switched active PC to ${pc.name}")
+                            host.openHomeScreen(act.getString(R.string.hub_switched, pc.name))
                             sheet.dismiss()
                             host.reopenDesktopHubSheet()
                         }
@@ -160,35 +162,37 @@ internal object DesktopHubSheet {
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
                 infoCol.addView(TextView(act).apply {
-                    text = if (isActive) "${pc.name}  •  Active" else pc.name
+                    text = if (isActive) act.getString(R.string.hub_in_use, pc.name) else pc.name
                     textSize = 14f
                     setTypeface(null, Typeface.BOLD)
-                    setTextColor(UiTokens.color(if (isActive) UiTokens.ACCENT_GREEN else UiTokens.TEXT_PRIMARY))
+                    setTextColor(UiTokens.color(if (isActive) ui.ACCENT_GREEN else ui.TEXT_PRIMARY))
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 })
                 infoCol.addView(TextView(act).apply {
                     text = pc.displayHost
                     textSize = 12f
-                    setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                    setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 })
                 val renameBtn = TextView(act).apply {
-                    text = "Rename"
-                    textSize = 11.5f
+                    text = act.getString(R.string.rename)
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    minimumHeight = host.dp(44)
                     setTypeface(null, Typeface.BOLD)
-                    setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                    setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
                     setPadding(host.dp(8), host.dp(6), host.dp(8), host.dp(6))
                     setOnClickListener {
                         val nameInput = EditText(act).apply {
                             setText(pc.name)
                             selectAll()
                         }
-                        AlertDialog.Builder(act)
-                            .setTitle("Rename Computer")
-                            .setView(nameInput)
-                            .setPositiveButton("Save") { _, _ ->
+                        MaterialAlertDialogBuilder(act)
+                            .setTitle(act.getString(R.string.rename_title))
+                            .setView(UiTokens.inQuestion(nameInput))
+                            .setPositiveButton(act.getString(R.string.save)) { _, _ ->
                                 val n = nameInput.text.toString().trim()
                                 if (n.isNotEmpty()) {
                                     PairedComputersStore.rename(act, pc.id, n)
@@ -196,19 +200,21 @@ internal object DesktopHubSheet {
                                     host.reopenDesktopHubSheet()
                                 }
                             }
-                            .setNegativeButton("Cancel", null)
+                            .setNegativeButton(act.getString(R.string.cancel), null)
                             .show()
                     }
                 }
                 val forgetBtn = TextView(act).apply {
-                    text = "Remove"
-                    textSize = 11.5f
+                    text = act.getString(R.string.remove)
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    minimumHeight = host.dp(44)
                     setTypeface(null, Typeface.BOLD)
-                    setTextColor(UiTokens.color("#EF4444"))
+                    setTextColor(UiTokens.color(ui.BRAND_SOFT))
                     setPadding(host.dp(8), host.dp(6), host.dp(6), host.dp(6))
                     setOnClickListener {
                         PairedComputersStore.remove(act, pc.id)
-                        host.openHomeScreen("Removed ${pc.name}")
+                        host.openHomeScreen(act.getString(R.string.hub_removed, pc.name))
                         sheet.dismiss()
                         host.reopenDesktopHubSheet()
                     }
@@ -229,20 +235,20 @@ internal object DesktopHubSheet {
             ).apply { setMargins(0, host.dp(10), 0, host.dp(10)) }
         }
         quickRow.addView(TextView(act).apply {
-            text = "Send File to PC"
+            text = act.getString(R.string.send_file)
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             minimumHeight = host.dp(44)
-            background = UiTokens.rippleBg(act, UiTokens.ACCENT_GREEN, 10)
+            background = UiTokens.rippleBg(act, UiTokens.FILL_GREEN, 10)
             setPadding(host.dp(10), host.dp(10), host.dp(10), host.dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(0, 0, host.dp(6), 0)
             }
             setOnClickListener {
                 if (host.savedServerUrl() == null) {
-                    Toast.makeText(act, "Pair a ZPDF Desktop PC first.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(act, act.getString(R.string.connect_first), Toast.LENGTH_SHORT).show()
                 } else {
                     sheet.dismiss()
                     host.launchSendToDesktop()
@@ -250,13 +256,13 @@ internal object DesktopHubSheet {
             }
         })
         quickRow.addView(TextView(act).apply {
-            text = "Web Companion"
+            text = act.getString(R.string.hub_page)
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             gravity = Gravity.CENTER
             minimumHeight = host.dp(44)
-            background = UiTokens.rippleBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+            background = UiTokens.rippleBg(act, ui.SURFACE_ELEVATED, 10, ui.BORDER_SUBTLE)
             setPadding(host.dp(10), host.dp(10), host.dp(10), host.dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(host.dp(4), 0, 0, 0)
@@ -267,24 +273,24 @@ internal object DesktopHubSheet {
                 if (u.isNullOrBlank()) host.openServerUrlPrompt(null, null) else host.probeAndConnect(u, true)
             }
         })
-        container.addView(quickRow)
+        container.addView(UiTokens.evenHeight(quickRow))
 
         if (currentUrl != null) {
             container.addView(TextView(act).apply {
-                text = "Sync Progress, Favorites & Bookmarks with Desktop"
+                text = act.getString(R.string.sync)
                 textSize = 13f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
+                setTextColor(UiTokens.color(ui.ACCENT_GREEN))
                 gravity = Gravity.CENTER
                 minimumHeight = host.dp(44)
-                background = UiTokens.rippleBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.ACCENT_GREEN)
+                background = UiTokens.rippleBg(act, ui.SURFACE_ELEVATED, 10, ui.ACCENT_GREEN)
                 setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply { setMargins(0, 0, 0, host.dp(8)) }
                 setOnClickListener {
-                    Toast.makeText(act, "Syncing progress & bookmarks with Desktop…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(act, act.getString(R.string.syncing), Toast.LENGTH_SHORT).show()
                     if (!host.bgExecutor.isShutdown) {
                         host.bgExecutor.execute {
                             try {
@@ -294,14 +300,14 @@ internal object DesktopHubSheet {
                                     host.refreshLibrary()
                                     Toast.makeText(
                                         act,
-                                        if (updated > 0) "Synced $updated book(s) from Desktop!" else "Progress & bookmarks are up to date!",
+                                        if (updated > 0) act.resources.getQuantityString(R.plurals.synced, updated, updated) else act.getString(R.string.synced_same),
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 }
                             } catch (e: Exception) {
                                 act.runOnUiThread {
                                     if (act.isFinishing || act.isDestroyed) return@runOnUiThread
-                                    Toast.makeText(act, "Sync failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(act, act.getString(R.string.sync_failed, e.said(act)), Toast.LENGTH_LONG).show()
                                 }
                             }
                         }
@@ -313,18 +319,18 @@ internal object DesktopHubSheet {
                 var beamOn = CompanionSync.isAutoBeamScansEnabled(act)
                 fun syncBeamUi() {
                     text = if (beamOn) {
-                        "Auto-Beam Phone Scans to Desktop: ON"
+                        act.getString(R.string.autosend_on)
                     } else {
-                        "Auto-Beam Phone Scans to Desktop: OFF"
+                        act.getString(R.string.autosend_off)
                     }
-                    setTextColor(UiTokens.color(if (beamOn) UiTokens.BRAND_SOFT else UiTokens.TEXT_SECONDARY))
+                    setTextColor(UiTokens.color(if (beamOn) ui.BRAND_SOFT else ui.TEXT_SECONDARY))
                 }
                 syncBeamUi()
                 textSize = 12.5f
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 minimumHeight = host.dp(42)
-                background = UiTokens.rippleBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+                background = UiTokens.rippleBg(act, ui.SURFACE_ELEVATED, 10, ui.BORDER_SUBTLE)
                 setPadding(host.dp(12), host.dp(8), host.dp(12), host.dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -340,10 +346,10 @@ internal object DesktopHubSheet {
 
         // Section 1: Auto-Find Desktop on Wi-Fi (UDP Discovery)
         container.addView(TextView(act).apply {
-            text = "DISCOVERED ON LOCAL WI-FI"
+            text = act.getString(R.string.hub_found)
             textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+            setTextColor(UiTokens.color(ui.TEXT_MUTED))
             setPadding(0, host.dp(4), 0, host.dp(6))
         })
         val discoveredBox = LinearLayout(act).apply {
@@ -354,9 +360,9 @@ internal object DesktopHubSheet {
             ).apply { setMargins(0, 0, 0, host.dp(12)) }
         }
         discoveredBox.addView(TextView(act).apply {
-            text = "Scanning local Wi-Fi for ZPDF Desktop…"
+            text = act.getString(R.string.hub_searching)
             textSize = 13f
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
             setPadding(host.dp(4), host.dp(6), host.dp(4), host.dp(6))
         })
         container.addView(discoveredBox)
@@ -365,16 +371,16 @@ internal object DesktopHubSheet {
         val openTabsBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
         if (currentUrl != null) {
             container.addView(TextView(act).apply {
-                text = "DESKTOP TABS & BOOKSHELF (TAP TO PULL OFFLINE)"
+                text = act.getString(R.string.hub_files)
                 textSize = 11.5f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                setTextColor(UiTokens.color(ui.TEXT_MUTED))
                 setPadding(0, host.dp(4), 0, host.dp(6))
             })
             openTabsBox.addView(TextView(act).apply {
-                text = "Loading open tabs & Bookshelf from Desktop…"
+                text = act.getString(R.string.loading)
                 textSize = 13f
-                setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
                 setPadding(host.dp(4), host.dp(6), host.dp(4), host.dp(6))
             })
             container.addView(openTabsBox)
@@ -392,17 +398,17 @@ internal object DesktopHubSheet {
                     discoveredBox.removeAllViews()
                     if (found.isEmpty()) {
                         discoveredBox.addView(TextView(act).apply {
-                            text = "No ZPDF Desktop found on Wi-Fi. Enable LAN Companion in ZPDF Desktop, or tap Edit URL."
+                            text = act.getString(R.string.hub_none)
                             textSize = 12.5f
-                            setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
-                            background = UiTokens.shapeBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+                            setTextColor(UiTokens.color(ui.TEXT_MUTED))
+                            background = UiTokens.shapeBg(act, ui.SURFACE_ELEVATED, 10, ui.BORDER_SUBTLE)
                             setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(10))
                         })
                     } else {
                         for (pc in found) {
                             val card = LinearLayout(act).apply {
                                 orientation = LinearLayout.VERTICAL
-                                background = UiTokens.rippleBg(act, UiTokens.SURFACE_ELEVATED, 12, UiTokens.ACCENT_GREEN)
+                                background = UiTokens.rippleBg(act, ui.SURFACE_ELEVATED, 12, ui.ACCENT_GREEN)
                                 setPadding(host.dp(14), host.dp(12), host.dp(14), host.dp(12))
                                 layoutParams = LinearLayout.LayoutParams(
                                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -414,15 +420,15 @@ internal object DesktopHubSheet {
                                 }
                             }
                             card.addView(TextView(act).apply {
-                                text = "${pc.name}  (v${pc.version.ifBlank { "LAN" }})"
+                                text = if (pc.version.isBlank()) pc.name else "${pc.name}  ·  ZPDF ${pc.version}"
                                 textSize = 14.5f
                                 setTypeface(null, Typeface.BOLD)
-                                setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
+                                setTextColor(UiTokens.color(ui.ACCENT_GREEN))
                             })
                             card.addView(TextView(act).apply {
-                                text = "${pc.baseUrl} · Tap to pair"
+                                text = act.getString(R.string.hub_tap_connect, pc.baseUrl)
                                 textSize = 12.5f
-                                setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                                setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
                                 setPadding(0, host.dp(2), 0, 0)
                             })
                             discoveredBox.addView(card)
@@ -443,34 +449,34 @@ internal object DesktopHubSheet {
                         openTabsBox.removeAllViews()
                         filesResult.onFailure { err ->
                             openTabsBox.addView(TextView(act).apply {
-                                text = "Desktop unreachable (${err.message ?: "offline"})."
+                                text = act.getString(R.string.hub_unreachable, err.said(act))
                                 textSize = 12.5f
-                                setTextColor(UiTokens.color(UiTokens.ACCENT_AMBER))
-                                background = UiTokens.shapeBg(act, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+                                setTextColor(UiTokens.color(ui.ACCENT_AMBER))
+                                background = UiTokens.shapeBg(act, ui.SURFACE_ELEVATED, 10, ui.BORDER_SUBTLE)
                                 setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(10))
                             })
                         }.onSuccess { files ->
                             if (files.isEmpty()) {
                                 openTabsBox.addView(TextView(act).apply {
-                                    text = "No open tabs on Desktop right now."
+                                    text = act.getString(R.string.hub_nothing_open)
                                     textSize = 12.5f
-                                    setTextColor(UiTokens.color(UiTokens.TEXT_MUTED))
+                                    setTextColor(UiTokens.color(ui.TEXT_MUTED))
                                     setPadding(host.dp(4), host.dp(6), host.dp(4), host.dp(6))
                                 })
                             } else {
                                 for (f in files) {
-                                    val sizeStr = if (f.sizeBytes > 0) String.format("%.1f MB", f.sizeBytes / (1024.0 * 1024.0)) else "PDF"
+                                    val sizeStr = if (f.sizeBytes > 0) Formatter.formatShortFileSize(act, f.sizeBytes) else "PDF"
                                     val row = LinearLayout(act).apply {
                                         orientation = LinearLayout.HORIZONTAL
                                         gravity = Gravity.CENTER_VERTICAL
-                                        background = UiTokens.rippleBg(act, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
+                                        background = UiTokens.rippleBg(act, ui.SURFACE_ELEVATED, 12, ui.BORDER_SUBTLE)
                                         setPadding(host.dp(14), host.dp(12), host.dp(14), host.dp(12))
                                         layoutParams = LinearLayout.LayoutParams(
                                             LinearLayout.LayoutParams.MATCH_PARENT,
                                             LinearLayout.LayoutParams.WRAP_CONTENT,
                                         ).apply { setMargins(0, host.dp(4), 0, host.dp(4)) }
                                         setOnClickListener {
-                                            Toast.makeText(act, "Pulling ${f.name} for offline reading…", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(act, act.getString(R.string.hub_getting, f.name), Toast.LENGTH_SHORT).show()
                                             sheet.dismiss()
                                             if (!host.bgExecutor.isShutdown) {
                                                 host.bgExecutor.execute {
@@ -478,13 +484,13 @@ internal object DesktopHubSheet {
                                                         val localUri = CompanionSync.pullDesktopFile(act, currentUrl, f)
                                                         act.runOnUiThread {
                                                             if (act.isFinishing || act.isDestroyed) return@runOnUiThread
-                                                            Toast.makeText(act, "Saved ${f.name} offline!", Toast.LENGTH_SHORT).show()
+                                                            Toast.makeText(act, act.getString(R.string.hub_got, f.name), Toast.LENGTH_SHORT).show()
                                                             OfflinePdfActivity.launch(act, localUri)
                                                         }
                                                     } catch (e: Exception) {
                                                         act.runOnUiThread {
                                                             if (act.isFinishing || act.isDestroyed) return@runOnUiThread
-                                                            Toast.makeText(act, "Pull failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                                            Toast.makeText(act, act.getString(R.string.hub_get_failed, e.said(act)), Toast.LENGTH_LONG).show()
                                                         }
                                                     }
                                                 }
@@ -499,14 +505,14 @@ internal object DesktopHubSheet {
                                         text = f.name
                                         textSize = 14f
                                         setTypeface(null, Typeface.BOLD)
-                                        setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+                                        setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
                                         maxLines = 1
                                         ellipsize = TextUtils.TruncateAt.END
                                     })
                                     col.addView(TextView(act).apply {
-                                        text = "$sizeStr · Pull to phone"
+                                        text = act.getString(R.string.hub_get, sizeStr)
                                         textSize = 12f
-                                        setTextColor(UiTokens.color(UiTokens.ACCENT_BLUE))
+                                        setTextColor(UiTokens.color(ui.ACCENT_BLUE))
                                     })
                                     row.addView(col)
                                     openTabsBox.addView(row)

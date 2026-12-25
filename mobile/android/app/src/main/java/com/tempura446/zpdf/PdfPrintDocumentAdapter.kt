@@ -282,7 +282,7 @@ class PdfPrintDocumentAdapter(
                 if (cancellationSignal?.isCanceled == true) {
                     callback.onWriteCancelled()
                 } else {
-                    callback.onWriteFailed(e.message ?: "Print failed")
+                    callback.onWriteFailed(e.said(context))
                 }
             } finally {
                 try { destination.close() } catch (_: Exception) {}

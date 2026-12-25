@@ -2,7 +2,6 @@
 package com.tempura446.zpdf
 
 import android.Manifest
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -33,6 +32,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -50,6 +50,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -70,6 +71,7 @@ import kotlin.math.min
  * - Multi-page batch capture straight into a crisp PDF
  */
 class CameraScannerActivity : AppCompatActivity() {
+    private val ui get() = UiTokens.of(this)
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var cameraStage: FrameLayout
@@ -132,7 +134,7 @@ class CameraScannerActivity : AppCompatActivity() {
             if (granted) {
                 startCamera()
             } else {
-                Toast.makeText(this, "Camera permission is required for live document scanning.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, getString(R.string.camera_permission), Toast.LENGTH_LONG).show()
                 finish()
             }
         }
@@ -141,7 +143,7 @@ class CameraScannerActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { destUri ->
             if (destUri == null || processedPageUris.isEmpty()) return@registerForActivityResult
             val pages = processedPageUris.toList()
-            Toast.makeText(this, "Building ${pages.size}-page scanned PDF…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.working), Toast.LENGTH_SHORT).show()
             savingPdf = true
             workerExecutor.execute {
                 try {
@@ -149,7 +151,7 @@ class CameraScannerActivity : AppCompatActivity() {
                     deletePages(pages)
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "Saved $count-page scanned PDF!", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, resources.getQuantityString(R.plurals.scan_saved, count, count), Toast.LENGTH_LONG).show()
                         OfflinePdfActivity.launch(this, destUri)
                         finish()
                     }
@@ -157,11 +159,17 @@ class CameraScannerActivity : AppCompatActivity() {
                     runOnUiThread {
                         savingPdf = false
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "Failed to save PDF: ${e.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.save_failed, e.said(this)), Toast.LENGTH_LONG).show()
                     }
                 }
             }
         }
+
+    /** Dark, like the camera's picture. (Set here, this screen has settings of its own and changes no other's.) */
+    override fun attachBaseContext(newBase: Context) {
+        delegate.localNightMode = AppCompatDelegate.MODE_NIGHT_YES
+        super.attachBaseContext(newBase)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -229,20 +237,20 @@ class CameraScannerActivity : AppCompatActivity() {
             )
         }
         val closeBtn = UiTokens.iconButton(
-            this, R.drawable.ic_zpdf_back, "Close Scanner", fillHex = UiTokens.SURFACE_FLOATING, sizeDp = 44
+            this, R.drawable.ic_zpdf_back, getString(R.string.scan_close), fillHex = ui.SURFACE_FLOATING, sizeDp = 44
         ) { leave() }
-        autoSnapPill = makeHudPill("Auto-Snap: ON", UiTokens.ACCENT_GREEN) {
+        autoSnapPill = makeHudPill(getString(R.string.snap_on), ui.ACCENT_GREEN) {
             autoSnapEnabled = !autoSnapEnabled
             steadySinceMs = 0L
             lockHapticPlayed = false
-            autoSnapPill.text = if (autoSnapEnabled) "Auto-Snap: ON" else "Auto-Snap: OFF"
-            autoSnapPill.setTextColor(UiTokens.color(if (autoSnapEnabled) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY))
+            autoSnapPill.text = if (autoSnapEnabled) getString(R.string.snap_on) else getString(R.string.snap_off)
+            autoSnapPill.setTextColor(UiTokens.color(if (autoSnapEnabled) ui.ACCENT_GREEN else ui.TEXT_SECONDARY))
         }
-        torchPill = makeHudPill("Flash: OFF", UiTokens.TEXT_PRIMARY) {
+        torchPill = makeHudPill(getString(R.string.light_off), ui.TEXT_PRIMARY) {
             torchEnabled = !torchEnabled
             boundCamera?.cameraControl?.enableTorch(torchEnabled)
-            torchPill.text = if (torchEnabled) "Flash: ON" else "Flash: OFF"
-            torchPill.setTextColor(UiTokens.color(if (torchEnabled) UiTokens.ACCENT_AMBER else UiTokens.TEXT_PRIMARY))
+            torchPill.text = if (torchEnabled) getString(R.string.light_on) else getString(R.string.light_off)
+            torchPill.setTextColor(UiTokens.color(if (torchEnabled) ui.ACCENT_AMBER else ui.TEXT_PRIMARY))
         }
         topHud.addView(closeBtn)
         topHud.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
@@ -250,12 +258,12 @@ class CameraScannerActivity : AppCompatActivity() {
         topHud.addView(torchPill)
 
         statusPill = TextView(this).apply {
-            text = "Point at a document — auto-detecting edges…"
+            text = getString(R.string.scan_point)
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            background = UiTokens.shapeBg(this@CameraScannerActivity, "#B30E1117", 18, UiTokens.BORDER_STRONG)
+            background = UiTokens.shapeBg(this@CameraScannerActivity, "#B30E1117", 18, ui.BORDER_STRONG)
             setPadding(dp(16), dp(8), dp(16), dp(8))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -276,10 +284,10 @@ class CameraScannerActivity : AppCompatActivity() {
             )
         }
         pageCountPill = TextView(this).apply {
-            text = "0 pages"
+            text = resources.getQuantityString(R.plurals.page_count, 0, 0)
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
@@ -287,7 +295,7 @@ class CameraScannerActivity : AppCompatActivity() {
         val shutterOuter = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(72), dp(72))
             background = UiTokens.shapeBg(this@CameraScannerActivity, "#00000000", 36, "#FFFFFF")
-            contentDescription = "Capture Document Page"
+            contentDescription = getString(R.string.scan_shutter)
             setPadding(dp(6), dp(6), dp(6), dp(6))
             setOnClickListener { triggerCapture() }
         }
@@ -304,7 +312,7 @@ class CameraScannerActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         saveNowBtn = TextView(this).apply {
-            text = "Save PDF"
+            text = getString(R.string.save_pdf)
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -338,7 +346,7 @@ class CameraScannerActivity : AppCompatActivity() {
         reviewStage = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
+            setBackgroundColor(UiTokens.color(ui.BG_CANVAS))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -351,13 +359,13 @@ class CameraScannerActivity : AppCompatActivity() {
             setPadding(dp(14), dp(12), dp(14), dp(8))
         }
         revTop.addView(TextView(this).apply {
-            text = "Drag corners to adjust · Choose filter"
+            text = getString(R.string.scan_adjust)
             textSize = 14.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        revTop.addView(makeHudPill("Rotate 90°", UiTokens.TEXT_PRIMARY) {
+        revTop.addView(makeHudPill(getString(R.string.rotate), ui.TEXT_PRIMARY) {
             rotateCapturedBitmap()
         })
 
@@ -382,13 +390,13 @@ class CameraScannerActivity : AppCompatActivity() {
             setPadding(dp(12), dp(6), dp(12), dp(18))
         }
         revActions.addView(TextView(this).apply {
-            text = "Retake"
+            text = getString(R.string.scan_retake)
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
             gravity = Gravity.CENTER
             minimumHeight = dp(48)
-            background = UiTokens.rippleBg(this@CameraScannerActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.BORDER_SUBTLE)
+            background = UiTokens.rippleBg(this@CameraScannerActivity, ui.SURFACE_ELEVATED, 12, ui.BORDER_SUBTLE)
             setPadding(dp(14), dp(10), dp(14), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f).apply {
                 setMargins(0, 0, dp(6), 0)
@@ -396,13 +404,13 @@ class CameraScannerActivity : AppCompatActivity() {
             setOnClickListener { exitReviewToCamera() }
         })
         revActions.addView(TextView(this).apply {
-            text = "+ Scan Next"
+            text = getString(R.string.scan_next)
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.ACCENT_BLUE))
+            setTextColor(UiTokens.color(ui.ACCENT_BLUE))
             gravity = Gravity.CENTER
             minimumHeight = dp(48)
-            background = UiTokens.rippleBg(this@CameraScannerActivity, UiTokens.SURFACE_ELEVATED, 12, UiTokens.ACCENT_BLUE)
+            background = UiTokens.rippleBg(this@CameraScannerActivity, ui.SURFACE_ELEVATED, 12, ui.ACCENT_BLUE)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.05f).apply {
                 setMargins(dp(3), 0, dp(3), 0)
@@ -410,7 +418,7 @@ class CameraScannerActivity : AppCompatActivity() {
             setOnClickListener { commitCurrentPage(finishAndSave = false) }
         })
         revActions.addView(TextView(this).apply {
-            text = "Save PDF"
+            text = getString(R.string.save_pdf)
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -427,7 +435,7 @@ class CameraScannerActivity : AppCompatActivity() {
         reviewStage.addView(revTop)
         reviewStage.addView(cropView)
         reviewStage.addView(filterRow)
-        reviewStage.addView(revActions)
+        reviewStage.addView(UiTokens.evenHeight(revActions))
 
         rootFrame.addView(cameraStage)
         rootFrame.addView(reviewStage)
@@ -502,7 +510,7 @@ class CameraScannerActivity : AppCompatActivity() {
                     analysis,
                 )
             } catch (e: Exception) {
-                Toast.makeText(this, "Could not start camera: ${e.message}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, getString(R.string.camera_failed, e.said(this)), Toast.LENGTH_LONG).show()
                 finish()
             }
         }, ContextCompat.getMainExecutor(this))
@@ -544,7 +552,7 @@ class CameraScannerActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed || inReviewMode || captureInFlight) return@runOnUiThread
                     liveOverlay.updateQuad(null, 0f, uprightW, uprightH)
-                    statusPill.text = "Point at a document — auto-detecting edges…"
+                    statusPill.text = getString(R.string.scan_point)
                 }
                 return
             }
@@ -589,10 +597,10 @@ class CameraScannerActivity : AppCompatActivity() {
                 }
                 liveOverlay.updateQuad(next, progress, uprightW, uprightH)
                 statusPill.text = when {
-                    !autoSnapEnabled -> "Edges locked — tap shutter to scan"
-                    progress >= 0.85f -> "Snapping!"
-                    progress >= 0.22f -> "Hold still… auto-snapping"
-                    else -> "Document found — hold steady"
+                    !autoSnapEnabled -> getString(R.string.scan_ready)
+                    progress >= 0.85f -> getString(R.string.scan_now)
+                    progress >= 0.22f -> getString(R.string.scan_hold)
+                    else -> getString(R.string.scan_found)
                 }
                 if (autoSnapEnabled && progress >= 1f && !captureInFlight) {
                     steadySinceMs = 0L
@@ -611,7 +619,7 @@ class CameraScannerActivity : AppCompatActivity() {
         if (captureInFlight || inReviewMode) return
         val capture = imageCapture ?: return
         captureInFlight = true
-        statusPill.text = "Capturing…"
+        statusPill.text = getString(R.string.scan_now)
 
         // Instant tactile haptic + viewfinder freeze + crisp white shutter flash
         val hapticCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -667,7 +675,7 @@ class CameraScannerActivity : AppCompatActivity() {
                                     captureInFlight = false
                                     if (isFinishing || isDestroyed) return@runOnUiThread
                                     clearCaptureFreeze()
-                                    Toast.makeText(this@CameraScannerActivity, "Capture failed — try again.", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(this@CameraScannerActivity, getString(R.string.scan_failed), Toast.LENGTH_SHORT).show()
                                 }
                                 return
                             }
@@ -693,7 +701,7 @@ class CameraScannerActivity : AppCompatActivity() {
                                 captureInFlight = false
                                 if (isFinishing || isDestroyed) return@runOnUiThread
                                 clearCaptureFreeze()
-                                Toast.makeText(this@CameraScannerActivity, "Scan error: ${e.message}", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(this@CameraScannerActivity, getString(R.string.scan_failed_why, e.said(this@CameraScannerActivity)), Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
@@ -703,7 +711,7 @@ class CameraScannerActivity : AppCompatActivity() {
                             captureInFlight = false
                             if (isFinishing || isDestroyed) return@runOnUiThread
                             clearCaptureFreeze()
-                            Toast.makeText(this@CameraScannerActivity, "Capture failed: ${exception.message}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@CameraScannerActivity, getString(R.string.scan_capture_failed, exception.said(this@CameraScannerActivity)), Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -855,19 +863,19 @@ class CameraScannerActivity : AppCompatActivity() {
         for (f in ScanFilter.values()) {
             val active = (f == activeFilter)
             filterRow.addView(TextView(this).apply {
-                text = f.label
+                setText(f.label)
                 textSize = 12.5f
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 minimumHeight = dp(40)
-                setTextColor(if (active) Color.WHITE else UiTokens.color(UiTokens.TEXT_SECONDARY))
+                setTextColor(if (active) Color.WHITE else UiTokens.color(ui.TEXT_SECONDARY))
                 background = UiTokens.rippleBg(
                     this@CameraScannerActivity,
-                    if (active) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_ELEVATED,
+                    if (active) UiTokens.BRAND_PRIMARY else ui.SURFACE_ELEVATED,
                     10,
-                    strokeHex = if (active) null else UiTokens.BORDER_SUBTLE
+                    strokeHex = if (active) null else ui.BORDER_SUBTLE
                 )
-                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setPadding(dp(4), dp(8), dp(4), dp(8))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     setMargins(dp(3), 0, dp(3), 0)
                 }
@@ -880,6 +888,7 @@ class CameraScannerActivity : AppCompatActivity() {
                 }
             })
         }
+        UiTokens.evenHeight(filterRow)
     }
 
     private fun commitCurrentPage(finishAndSave: Boolean) {
@@ -898,7 +907,7 @@ class CameraScannerActivity : AppCompatActivity() {
                 committedReviewQuad = null
                 committedReviewFilter = null
                 exitReviewToCamera()
-                Toast.makeText(this, "Page ${processedPageUris.size} added! Point at next page.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.scan_added, processedPageUris.size), Toast.LENGTH_SHORT).show()
             }
             return
         }
@@ -909,7 +918,7 @@ class CameraScannerActivity : AppCompatActivity() {
         if (orig.isRecycled) return
         val bmpCopy = orig.copy(orig.config ?: Bitmap.Config.ARGB_8888, false) ?: return
         commitInFlight = true
-        Toast.makeText(this, "Straightening & enhancing page…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, getString(R.string.working), Toast.LENGTH_SHORT).show()
         workerExecutor.execute {
             try {
                 val dewarped = DocumentScannerEngine.perspectiveDewarp(bmpCopy, quad, maxDim = 2200)
@@ -937,14 +946,14 @@ class CameraScannerActivity : AppCompatActivity() {
                         committedReviewQuad = null
                         committedReviewFilter = null
                         exitReviewToCamera()
-                        Toast.makeText(this, "Page ${processedPageUris.size} added! Point at next page.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, getString(R.string.scan_added, processedPageUris.size), Toast.LENGTH_SHORT).show()
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     commitInFlight = false
                     if (!isFinishing && !isDestroyed) {
-                        Toast.makeText(this, "Processing failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.scan_failed_why, e.said(this)), Toast.LENGTH_LONG).show()
                     }
                 }
             } finally {
@@ -960,11 +969,11 @@ class CameraScannerActivity : AppCompatActivity() {
             finish()
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle(if (unsaved == 1) "Throw away the scanned page?" else "Throw away $unsaved scanned pages?")
-            .setMessage(if (unsaved == 1) "It isn't saved as a PDF yet." else "They aren't saved as a PDF yet.")
-            .setPositiveButton("Keep scanning", null)
-            .setNegativeButton("Throw away") { _, _ ->
+        MaterialAlertDialogBuilder(this)
+            .setTitle(resources.getQuantityString(R.plurals.scan_leave, unsaved, unsaved))
+            .setMessage(resources.getQuantityString(R.plurals.scan_leave_text, unsaved))
+            .setPositiveButton(getString(R.string.scan_keep), null)
+            .setNegativeButton(getString(R.string.throw_away)) { _, _ ->
                 deletePages(processedPageUris)
                 processedPageUris.clear()
                 finish()
@@ -986,8 +995,8 @@ class CameraScannerActivity : AppCompatActivity() {
 
     private fun updatePageCounterUi() {
         val n = processedPageUris.size
-        pageCountPill.text = if (n == 1) "1 page" else "$n pages"
-        pageCountPill.setTextColor(UiTokens.color(if (n > 0) UiTokens.ACCENT_GREEN else UiTokens.TEXT_SECONDARY))
+        pageCountPill.text = if (n == 1) "1 page" else resources.getQuantityString(R.plurals.page_count, n, n)
+        pageCountPill.setTextColor(UiTokens.color(if (n > 0) ui.ACCENT_GREEN else ui.TEXT_SECONDARY))
         saveNowBtn.visibility = if (n > 0) View.VISIBLE else View.INVISIBLE
     }
 
@@ -1003,7 +1012,7 @@ class CameraScannerActivity : AppCompatActivity() {
         setTextColor(UiTokens.color(textHex))
         gravity = Gravity.CENTER
         minimumHeight = dp(42)
-        background = UiTokens.rippleBg(this@CameraScannerActivity, UiTokens.SURFACE_FLOATING, 12, UiTokens.BORDER_STRONG)
+        background = UiTokens.rippleBg(this@CameraScannerActivity, ui.SURFACE_FLOATING, 12, ui.BORDER_STRONG)
         setPadding(dp(12), dp(8), dp(12), dp(8))
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
