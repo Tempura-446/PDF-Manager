@@ -188,8 +188,8 @@ class Report(dict):
     - ``bookmarks``: how many bookmark titles had words blacked out;
     - ``unseen``: how many pages that no reader shows were left out of the
       file (see core.drop_unseen_pages);
-    - ``proof``: the check made on the written file (``check_redacted``), or
-      None when nothing was redacted or the check couldn't be made;
+    - ``proof``: the check made on the written file (``check_redacted``),
+      also when no page shows the words: they can be left in hidden places;
     - ``cleaned``: the hidden places the words were taken out of (with
       ``clean``), as the check names them;
     - ``terms``: the words looked for: the ones given, and what was read
@@ -382,6 +382,7 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
     elif not areas:
         writer = core.clone_document(reader)
     pictures, bookmarks = {}, 0
+    sanitize_regexes = list(regexes)  # (a word can be left in a bookmark or a hidden place alone)
     if areas:
         removed_widgets = set()
         removed = {}
@@ -422,6 +423,7 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
                 replaced_pages.append(writer.pages[number])
             _prune_structure(writer, replaced_pages)
         _prune_fields(writer, removed_widgets)
+    if sanitize_regexes:
         bookmarks = _scrub_outline(writer, sanitize_regexes)
         _drop_details_of_parts(writer, sanitize_regexes)
     unseen = core.drop_unseen_pages(writer)
@@ -461,7 +463,7 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
         redaction_log=redaction_log,
         unseen=unseen,
     )
-    if areas:
+    if areas or regexes:
         # Look again, in the file as written: is anything redacted still kept somewhere?
         known = {t.lower() for t in terms}
         report.terms = [*terms, *(t for t in box_terms if t.lower() not in known)]
@@ -480,6 +482,7 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
                 "warnings": [f"Redaction verification could not complete: {exc}"],
                 "checks": {},
             }
+    if areas or bookmarks or report.cleaned:
         try:
             auditlog.record(
                 "redact",
@@ -1290,6 +1293,14 @@ def places_said(places):
         else:
             said.append(kind)
     return said
+
+
+def unseen_words(report):
+    """What's said first when no page shows the words: that they were only in a
+    bookmark or in hidden places, or None if they are nowhere."""
+    if report or not (report.bookmarks or report.cleaned or (report.proof and report.proof["found"])):
+        return None
+    return "what you look for stands on no page"
 
 
 def cleaned_words(places):

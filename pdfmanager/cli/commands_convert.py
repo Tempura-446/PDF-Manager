@@ -344,12 +344,12 @@ def run_redact(a, src, out, pw):
     if getattr(found, "unseen", 0):
         extra += f"; left out {found.unseen} page(s) in the file that no reader shows"
     # -- end of true redaction --
-    if not found:
-        return f"{out}  (nothing found to redact{extra})"
     if getattr(found, "cleaned", None):
         print(f"  {redact.cleaned_words(found.cleaned)}")
-    if getattr(found, "proof", None):
+    if getattr(found, "proof", None) and (found or found.cleaned or not found.proof["clean"]):
         print(f"  {redact.proof_words(found.proof, '--clean-hidden')}")
+    if not found:
+        return f"{out}  ({redact.unseen_words(found) or 'nothing found to redact'}{extra})"
     return f"{out}  ({sum(found.values())} area(s) on page(s) {', '.join(map(str, found))}{extra})"
 
 

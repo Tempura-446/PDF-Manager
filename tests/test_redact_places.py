@@ -218,3 +218,54 @@ def test_the_reader_is_told_of_other_pages(app, tmp_path):
     c.save()
     _, said = post(app, "/api/redact/apply", {"boxes": json.dumps({"1": [[70, 695, 130, 712]]})}, src.read_bytes())
     assert said["hidden"] == [] and said["shown"] == [2] and said["terms"] == ["Jane Doe"], said
+
+
+def only_hidden(path):
+    """NAME stands on no page any more, but in every hidden place and in a bookmark."""
+    everywhere(path)
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        pdf.pages[0].Contents = pdf.make_stream(pdf.pages[0].Contents.read_bytes().replace(NAME.encode(), b"X"))
+        with pdf.open_outline() as outline:
+            outline.root.append(pikepdf.OutlineItem(f"The case of {NAME}", 0))
+        pdf.save(path)
+    return path
+
+
+def test_words_left_only_in_hidden_places_are_found(tmp_path):
+    """A file blacked out before: nothing to see on its pages, but the words are still in it."""
+    src = only_hidden(tmp_path / "a.pdf")
+    report = redact.redact(src, tmp_path / "b.pdf", terms=[NAME])
+    assert not report and report.bookmarks == 1
+    assert {f["where"] for f in report.proof["found"]} == PLACES
+    report = redact.redact(src, tmp_path / "c.pdf", terms=[NAME], clean=True)
+    assert not report and set(report.cleaned) == PLACES and report.proof["clean"], report.proof["found"]
+    assert "jane" not in everything_in(tmp_path / "c.pdf").lower()
+    report = redact.redact(src, tmp_path / "d.pdf", terms=["Nobody"], clean=True)
+    assert not report and report.cleaned == [] and report.bookmarks == 0 and report.proof["clean"]
+
+
+def test_the_tool_and_the_command_line_say_so(tmp_path, capsys):
+    from pdfmanager import cli
+    from pdfmanager.server.operations import dispatch
+
+    src = only_hidden(tmp_path / "a.pdf")
+
+    def said(**opts):
+        ctx = dispatch.FileOpContext(op="redact", src=src, out_dir=tmp_path, out=tmp_path / "out.pdf", opts=opts, password=None, extra_files=[], notes=[])
+        dispatch.FILE_OP_HANDLERS["redact"](ctx)
+        return ctx.notes
+
+    first, *more = said(terms=NAME)
+    assert "stands on no page" in first and "1 bookmark" in first and "nothing matched" not in first
+    assert len(more) == 1 and more[0].startswith("Careful:") and "“Clean those too”" in more[0]
+    first, *more = said(terms=NAME, clean_hidden="true")
+    assert len(more) == 2 and more[0].startswith("Also taken out of") and more[1].startswith("Checked:")
+    assert said(terms="Nobody") == ["a.pdf: nothing matched, so nothing was blacked out"]
+
+    cli.main(["redact", str(src), "-o", str(tmp_path / "x.pdf"), "--text", NAME])
+    out = capsys.readouterr().out
+    assert "Careful:" in out and "--clean-hidden" in out and "nothing found" not in out
+    cli.main(["redact", str(src), "-o", str(tmp_path / "y.pdf"), "--text", NAME, "--clean-hidden"])
+    assert "taken out of" in capsys.readouterr().out and "jane" not in everything_in(tmp_path / "y.pdf").lower()
+    cli.main(["redact", str(src), "-o", str(tmp_path / "z.pdf"), "--text", "Nobody"])
+    assert "nothing found to redact" in capsys.readouterr().out
