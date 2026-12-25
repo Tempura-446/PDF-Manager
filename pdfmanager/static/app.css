@@ -695,21 +695,22 @@ details.pw summary svg { width: 15px; height: 15px; }
 /* Buttons */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; border: 1px solid transparent; border-radius: var(--radius-sm);
-  padding: 0 18px; font-weight: 600; cursor: pointer; white-space: nowrap; color: var(--accent-text); text-decoration: none;
-  background: var(--accent); box-shadow: var(--shadow-xs);
+  padding: 0 18px; font-weight: 600; cursor: pointer; white-space: nowrap; color: var(--text); text-decoration: none;
+  background: var(--surface); border-color: var(--border-strong); box-shadow: var(--shadow);
   transition: filter var(--t), transform var(--t), box-shadow var(--t), background var(--t);
 }
-.btn:hover { background: var(--accent-hover); }
+.btn:hover { background: var(--surface-2); }
+.btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .btn:active { transform: scale(.98); }
-/* The one action that matters on a screen: seal red. */
-#run:not(.secondary), .btn.seal { background: var(--seal); color: var(--seal-ink); box-shadow: var(--shadow-seal); }
+/* The one action that matters on a screen: seal red, in the app, the reader and the Bookshelf alike. */
+#run:not(.secondary), .btn.seal { background: var(--seal); color: var(--seal-ink); border-color: transparent; box-shadow: var(--shadow-seal); }
 #run:not(.secondary):hover, .btn.seal:hover { background: var(--seal); filter: brightness(var(--seal-hover, .92)); }
-.btn.secondary { background: var(--surface); color: var(--text); border-color: var(--border-strong); box-shadow: var(--shadow); }
 /* One seal action per screen: once there's a result to save (or changes in
    the reader), Save is the main action and Run steps back. */
 body:has(#result:not([hidden]) .btn.seal) #run:not(.secondary),
 .rd:has(.rd-savenow:not([hidden]), .rd-annotbar:not([hidden]) .rd-annotsave) .fp .btn.seal.fp-run,
-.fp:has(.fp-saveas) .btn.seal.fp-run, .fp-opts:has(.fp-done:not([hidden]) .btn.seal) .btn.seal.fp-run {
+.fp:has(.fp-saveas) .btn.seal.fp-run, .fp-opts:has(.fp-done:not([hidden]) .btn.seal) .btn.seal.fp-run,
+#scan-host:has(#scan-make:not(:disabled)) #scan-go, #scan-make:disabled {
   background: var(--surface); color: var(--text); border-color: var(--border-strong); box-shadow: var(--shadow); }
 .opts-body { display: block; }
 #options-card.has-live .opts-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 24px; align-items: start; }
@@ -735,7 +736,6 @@ body:has(#result:not([hidden]) .btn.seal) #run:not(.secondary),
 @media (max-width: 900px) { #options-card.has-live .opts-body { grid-template-columns: 1fr; } .live { position: static; max-width: 320px; } }
 .btn.ghost { background: transparent; color: var(--muted); border-color: transparent; box-shadow: none; }
 .btn.ghost:hover { background: var(--surface-3); color: var(--text); }
-.btn.secondary:hover { background: var(--surface-2); filter: none; }
 .btn:disabled { opacity: .6; cursor: not-allowed; filter: none; transform: none; }
 body:has(.btn.busy) .btn:disabled { cursor: progress; }  /* waiting for a job, not refused */
 .btn svg { width: 16px; height: 16px; }

@@ -274,6 +274,13 @@ window.appAsk = appAsk;
 let toastEl = null, toastTimer = 0, toastHold = () => {};
 /** A short note that rises in and fades out: the reader's own toast in the
  *  reader, the same look (.toast) on the start screen and the tool pages. */
+// What a language download is called on a button: "Spanish and French", or all of them at once.
+function packWords(codes) {
+  if (codes.includes("madlad-400-3b")) return "all languages (about 3 GB)";
+  const names = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(["en"], { type: "language", fallback: "code" }) : null;
+  return codes.map((c) => { try { return names?.of(c) || c; } catch { return c; } }).join(" and ");
+}
+
 function appToast(message, ms = 4000, action = null) {
   if (!message) return;
   if (inReader() && reader) { reader.toast(message, ms, action); return; }
@@ -783,15 +790,15 @@ async function fpRun(item) {
       const explicit = [...new Set([opts.source_lang, opts.target_lang].filter((c) => c && c !== "en" && c !== "auto"))];
       const useMadlad = !explicit.length || explicit.some((c) => !smallPacks.has(c));
       const packs = useMadlad ? ["madlad-400-3b"] : explicit;
-      const packLabel = useMadlad ? "MADLAD-400" : packs.join(", ");
+      const packLabel = packWords(packs);
       const btn = el("button", { type: "button", class: "btn seal sm", style: "margin-top:6px;" },
-        icon("download"), `Download pack (${packLabel}) & translate`);
+        icon("download"), `Download ${packLabel} and translate`);
       btn.addEventListener("click", async () => {
         if (item.running) return;
         error.hidden = true;
         item.running = true;
         runBtn.disabled = true; runBtn.classList.add("busy");
-        status.textContent = `Downloading language pack (${packLabel})…`;
+        status.textContent = `Downloading ${packLabel}…`;
         item.bar.firstChild.style.width = "0";
         item.progress.hidden = false;
         const dlUi = {

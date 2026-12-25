@@ -174,7 +174,7 @@ OPERATIONS = [
                    choices=[["pdf", "Redline Review PDF (.pdf)"],
                             ["html", "Interactive HTML (.html)"],
                             ["md", "Markdown (.md)"]]),
-                _f("explain", "Add local-AI change & risk summary (uses Settings → Language LLM)", "check", False)]},
+                _f("explain", "Add a summary of the changes and risks (needs your own AI model, see Settings → Language)", "check", False)]},
     {"id": "extract", "group": "Pages", "label": "Extract pages", "files": "pdf",
      "help": "Click the pages to copy into a new PDF, or type them.",
      "board": {"mode": "select", "effect": "keep", "field": "pages"},
@@ -737,8 +737,8 @@ OPERATIONS = [
                 _f("front_matter", "Include YAML metadata front matter", "check", False)]},
     {"id": "translate", "group": "Convert", "label": "Translate PDF", "files": "pdf",
      "action": "Translate",
-     "help": "Translate PDFs offline using MADLAD-400 (400+ languages), OPUS-MT, or an installed language pack, "
-             "or via a local/cloud OpenAI-compatible model configured under Settings → Language. Numbers, dates, "
+     "help": "Translate PDFs on this computer (what it needs for a language is fetched once), or with an AI model of "
+             "your own, set up under Settings → Language. Numbers, dates, "
              "URLs, emails, code blocks, and reference codes (such as INV-2026-118) stay unchanged.",
      "fields": [_f("source_lang", "From language", "select", "auto",
                    choices=[["auto", "Auto-detect"], *_TRANSLATE_LANGS]),
@@ -756,42 +756,42 @@ OPERATIONS = [
                 _f("pages", "Pages (optional)", "text", "",
                    placeholder="All pages, or e.g. 1-5, 8"),
                 _f("auto_ocr", "Auto-OCR scanned pages (if no selectable text)", "check", False),
-                _f("manga_ai", "Enhanced Manga AI (neural bubbles, Baberu OCR JA/ZH/EN, LaMa inpainting)", "check", False,
-                   hint="Manga mode only: downloads optional Apache-2.0 ONNX models once (~193 MB) for borderless text, "
-                        "Japanese/Chinese/English manga fonts & SFX, and screentone inpainting.")]},
+                _f("manga_ai", "Better manga pages (finds more bubbles, cleaner pictures)", "check", False,
+                   hint="For Manga / Comic only. Fetches its models once (about 193 MB). Also reads words outside bubbles, "
+                        "handwriting and sound effects in Japanese, Chinese and English.")]},
     {"id": "manga-batch", "group": "Convert", "label": "Batch Manga Volume Translator", "files": "manga",
      "action": "Translate volume",
-     "help": "Translate multiple .cbz, .cbr, or .pdf manga chapters in one offline batch using Baberu OCR v1.2, "
-             "LaMa screentone inpainting, and your configured offline translator. Exports translated .cbz or .pdf.",
+     "help": "Translate several .cbz, .cbr or .pdf manga chapters in one go, on this computer. "
+             "Makes translated .cbz or .pdf files.",
      "fields": [_f("source_lang", "From language", "select", "ja",
                    choices=[["auto", "Auto-detect"], *_TRANSLATE_LANGS]),
                 _f("target_lang", "To language", "select", "en",
                    choices=list(_TRANSLATE_LANGS)),
                 _f("export_format", "Output format", "select", "cbz",
                    choices=[["cbz", "Comic / Manga archive (.cbz)"], ["pdf", "PDF document (.pdf)"]]),
-                _f("manga_ai", "Enhanced Manga AI (Baberu OCR v1.2 + LaMa inpainting)", "check", True)]},
+                _f("manga_ai", "Better manga pages (finds more bubbles, cleaner pictures)", "check", True)]},
     {"id": "audiobook", "group": "Convert", "label": "Export Audiobook (.wav)", "files": "pdf",
      "action": "Export Audio",
-     "help": "Convert a PDF or page range into an offline spoken .wav audiobook using Kokoro-82M ONNX (if installed) "
-             "or your system's built-in offline speech engine — zero cloud.",
+     "help": "Turn a PDF, or some of its pages, into a spoken .wav audiobook, on this computer: with natural voices "
+             "if you have them (Settings → Language), or else with the computer's own.",
      "fields": [_f("pages", "Pages (optional)", "text", "", placeholder="All pages, or e.g. 1-5"),
                 _f("speed", "Reading speed", "select", "1.0",
                    choices=[["0.8", "0.8× (Slower)"], ["1.0", "1.0× (Normal)"],
                             ["1.25", "1.25× (Brisk)"], ["1.5", "1.5× (Fast)"]]),
-                _f("voice", "Voice (Kokoro ONNX)", "select", "af_heart",
+                _f("voice", "Voice (with the natural voices installed)", "select", "af_heart",
                    choices=[["af_heart", "Heart (English Female)"], ["af_bella", "Bella (English Female)"],
                             ["am_adam", "Adam (English Male)"], ["bf_emma", "Emma (British Female)"],
                             ["jf_alpha", "Alpha (Japanese)"], ["zf_xiaobei", "Xiaobei (Chinese)"]])]},
     {"id": "study", "group": "Convert", "label": "Study Guide & Anki Flashcards", "files": "pdf",
      "action": "Export Study Pack",
      "help": "Turn PDF highlights, sticky notes, definitions, and key facts into Anki-ready flashcards (.tsv / .csv) "
-             "or a structured Study Guide (.md / .pdf) — 100% offline, with optional local-LLM Q&A.",
+             "or a structured Study Guide (.md / .pdf) — all on this computer, with questions and answers by your own AI model if you like.",
      "fields": [_f("format", "Output format", "select", "tsv",
                    choices=[["tsv", "Anki Flashcards (.tsv)"], ["csv", "Flashcards CSV (.csv)"],
                             ["md", "Study Guide Markdown (.md)"], ["pdf", "Study Guide PDF (.pdf)"]]),
                 _f("pages", "Pages (optional)", "text", "", placeholder="First 40 pages, or e.g. 1-12"),
                 _f("max_cards", "Max flashcards", "number", 40, min=5, max=200),
-                _f("use_ai", "Enhance Q&A with configured local LLM (optional)", "check", False)]},
+                _f("use_ai", "Write questions and answers with your own AI model (optional)", "check", False)]},
     {"id": "kb-bundle", "group": "Convert", "label": "Obsidian / Notion Bundle (.zip)", "files": "pdf",
      "action": "Export Bundle",
      "help": "Export a portable .zip bundle with YAML frontmatter Markdown, extracted figures in an assets folder, "
@@ -807,7 +807,7 @@ OPERATIONS = [
              "and Total into an Excel workbook (.xlsx with SUM formulas) or CSV — 100% offline.",
      "fields": [_f("format", "Output format", "select", "xlsx",
                    choices=[["xlsx", "Excel workbook (.xlsx)"], ["csv", "CSV spreadsheet (.csv)"]]),
-                _f("use_ai", "Use configured local LLM to fill missing fields (optional)", "check", False)]},
+                _f("use_ai", "Fill in what’s missing with your own AI model (optional)", "check", False)]},
     # Quantities: a schedule of what was measured on a drawing (pdfmanager/quantities.py)
     {"id": "quantities", "group": "Convert", "label": "Quantities from a drawing", "files": "pdf",
      "help": "A schedule (takeoff) of everything measured on a drawing: the dimensions and measurements "

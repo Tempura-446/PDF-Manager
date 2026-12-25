@@ -9,8 +9,8 @@ const { chromium } = require("playwright");
   const cfg = JSON.parse(extra);
   const out = { errors: [] };
   const browser = await chromium.launch();
-  const open = async (id, width = 1280) => {
-    const page = await browser.newPage({ viewport: { width, height: 800 } });
+  const open = async (id, width = 1280, more = {}) => {
+    const page = await browser.newPage({ viewport: { width, height: 800 }, ...more });
     page.setDefaultTimeout(15000);
     page.on("pageerror", (e) => out.errors.push(String(e.stack || e)));
     // (pdf.js says so when a document is switched away from while it still fetches a page.)
@@ -174,6 +174,44 @@ const { chromium } = require("playwright");
         await step("find", () => page.keyboard.press("Control+f"));
         await step("closed", async () => { await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); });
         await page.close();
+      }
+    },
+    // The button that does the work is the same red everywhere; teal shows what's chosen.
+    async colour() {
+      const seen = (out.colour = {});
+      for (const colorScheme of ["light", "dark"]) {
+        const at = (seen[colorScheme] = {});
+        const filled = (page) => page.evaluate(() => {
+          const rgb = (c) => (c.match(/[\d.]+/g) || []).map(Number);
+          const top = document.querySelector("dialog[open]") || document;
+          const look = (b) => { const s = getComputedStyle(b), c = rgb(s.backgroundColor); return { b, c, ink: rgb(s.color) }; };
+          return [...top.querySelectorAll("button, a.btn")].filter((b) => b.offsetWidth && getComputedStyle(b).visibility !== "hidden").map(look)
+            .filter(({ c }) => (c.length < 4 || c[3] > 0.5) && Math.max(...c.slice(0, 3)) - Math.min(...c.slice(0, 3)) > 60)
+            .map(({ b, c, ink }) => ({ name: b.textContent.trim(), fill: c.slice(0, 3), ink: ink.slice(0, 3), on: b.getAttribute("aria-pressed") === "true" }));
+        });
+        const home = await open(null, 1280, { colorScheme });
+        at.start = await filled(home);
+        await home.click('#nav-settings, [aria-label="Settings"], button:has-text("Settings")');
+        await home.waitForSelector("dialog[open]");
+        at.settings = await filled(home);
+        await home.keyboard.press("Escape");
+        await home.evaluate(() => document.querySelector('#tools button[data-op="compress"], #tools button[data-id="compress"]').click());
+        await home.waitForSelector("#run", { state: "visible" });
+        at.tool = await filled(home);
+        await home.close();
+        const read = await open(cfg.report, 1280, { colorScheme });
+        const ask = (buttons) => read.evaluate((b) => { reader._dialog("A window", [], b); }, buttons);
+        await ask([["cancel", "Cancel"], ["ok", "Save", true]]);
+        at.window = await filled(read);
+        await read.keyboard.press("Escape");
+        await ask([["ok", "Close", true]]);
+        at.onlyClose = await filled(read);
+        await read.keyboard.press("Escape");
+        await read.click(".rd-toolbar button:has-text('Annotate & sign')");
+        await read.evaluate(() => { reader.emptyOpenBtn.closest(".rd-empty").hidden = false; });
+        at.reader = (await filled(read)).filter((b) => !b.on);
+        await shot(read, `colour_${colorScheme}`);
+        await read.close();
       }
     },
   };

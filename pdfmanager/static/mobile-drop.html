@@ -6,9 +6,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>ZPDF Phone Companion</title>
 <style>
-  :root { color-scheme: dark light; --bg:#0f1114; --card:#181c22; --fg:#f3f4f6; --muted:#9ca3af; --accent:#3b82f6; --ok:#22c55e; --err:#ef4444; --line:#2a303c; }
+  :root { color-scheme: dark light; --bg:#0f1114; --card:#181c22; --fg:#f3f4f6; --muted:#9ca3af; --seal:#ef5a4c; --seal-ink:#14171c; --ok:#22c55e; --err:#ef4444; --line:#2a303c; }
   @media (prefers-color-scheme: light) {
-    :root { --bg:#f6f6f3; --card:#ffffff; --fg:#111827; --muted:#6b7280; --accent:#2563eb; --line:#e5e7eb; }
+    :root { --bg:#f6f6f3; --card:#ffffff; --fg:#111827; --muted:#6b7280; --seal:#d4382c; --seal-ink:#ffffff; --line:#e5e7eb; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); padding: 20px 16px 40px; }
@@ -18,7 +18,7 @@
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
   .card h2 { font-size: 15px; margin: 0 0 6px; }
   .card p { font-size: 13px; color: var(--muted); margin: 0 0 12px; line-height: 1.4; }
-  .btn { display: block; width: 100%; padding: 13px 16px; border: 0; border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; background: var(--accent); color: #fff; text-align: center; }
+  .btn { display: block; width: 100%; padding: 13px 16px; border: 0; border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; background: var(--seal); color: var(--seal-ink); text-align: center; }
   .btn.secondary { background: transparent; color: var(--fg); border: 1px solid var(--line); }
   .btn:disabled { opacity: 0.5; }
   input[type=file] { display: none; }

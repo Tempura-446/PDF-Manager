@@ -76,7 +76,7 @@ def _resolve_vlm_config(api_url=None, model=None, api_key=None):
         mdl = "qwen2.5vl:7b"
     key = api_key if api_key is not None else (cfg.get("translate_api_key") or "")
     if not url.startswith(("http://", "https://")):
-        raise core.PdfManagerError("Vision-LLM API URL must start with http:// or https://")
+        raise core.PdfManagerError("the address of the AI model (Settings → Language) has to start with http:// or https://")
     return url, mdl, key
 
 
@@ -131,7 +131,7 @@ def vlm_ocr_image(
     try:
         text = data["choices"][0]["message"]["content"]
     except Exception:
-        raise core.PdfManagerError("unexpected response format from Vision-LLM") from None
+        raise core.PdfManagerError("the AI model sent an answer ZPDF can't read") from None
     return str(text or "").strip()
 
 
@@ -167,7 +167,7 @@ def vlm_ocr_pdf_page(
     except core.PdfManagerError:
         raise
     except Exception as exc:
-        raise core.PdfManagerError(f"could not open PDF for Vision-LLM: {exc}") from None
+        raise core.PdfManagerError(f"could not open the PDF for the AI model: {exc}") from None
 
     text = vlm_ocr_image(
         pil_img,

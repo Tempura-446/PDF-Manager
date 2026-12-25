@@ -212,11 +212,11 @@ $("set-translate-unload")?.addEventListener("click", async () => {
     const n = Number(res?.unloaded || 0);
     const bytes = Number(res?.freed_bytes || 0);
     if (!n) {
-      updateStatus("lang-status", "No translation models are currently loaded in RAM.");
+      updateStatus("lang-status", "No translation model is using memory now.");
     } else {
       const sz = bytes >= 1_000_000_000 ? `${(bytes / 1_000_000_000).toFixed(1)} GB`
         : (bytes >= 1_000_000 ? `${Math.round(bytes / 1_000_000)} MB` : "");
-      updateStatus("lang-status", `Unloaded ${n} model${n === 1 ? "" : "s"} from RAM${sz ? ` (~${sz} freed)` : ""}.`);
+      updateStatus("lang-status", `Memory freed${sz ? ` (about ${sz})` : ""}: ${n} translation model${n === 1 ? "" : "s"} put away.`);
     }
   } catch (err) {
     updateStatus("lang-status", err.message || String(err), true);
@@ -255,9 +255,9 @@ function renderLangCatalog(catalog) {
     const li = document.createElement("li");
     li.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
     const label = document.createElement("span");
-    const srcTag = p.source === "madlad" ? "MADLAD-400 universal · Apache-2.0"
-      : (p.source === "opus" ? "OPUS-MT fast pair · CC-BY-4.0"
-        : (p.source === "zpdf" ? "ZPDF pack" : "Argos offline model · MIT/CC0"));
+    const srcTag = p.source === "madlad" ? "Apache-2.0"
+      : (p.source === "opus" ? "CC-BY-4.0"
+        : (p.source === "zpdf" ? "ZPDF pack" : "Argos, MIT/CC0"));
     const sizeText = formatPackSize(p.size_bytes, p.size_approx);
     const sizePart = sizeText ? ` · ${sizeText}` : "";
     const pairsText = p.available_pairs?.length ? ` · ${p.available_pairs.join(", ")}` : "";
@@ -614,7 +614,7 @@ $("show-audit")?.addEventListener("click", async () => {
   $("text-body").scrollTop = 0;
 });
 $("verify-audit")?.addEventListener("click", async () => {
-  updateStatus("audit-status", "Verifying SHA-256 hash chain…");
+  updateStatus("audit-status", "Checking the record…");
   try {
     const data = await jsonApi("/api/audit");
     const integrity = data.integrity || { valid: true, count: 0, errors: [] };
@@ -679,7 +679,7 @@ $("update-btn").addEventListener("click", () => {
   $("update-text").textContent = info.how === "pip"
     ? `Version ${info.latest} is available (you have ${info.current}). It's downloaded ${from} and installed, then ZPDF starts again. Save your work in the reader first.`
     : info.how === "source" ? `Version ${info.latest} is available (you have ${info.current}). This copy runs from a source folder: update it with git pull.`
-    : `Version ${info.latest} is available (you have ${info.current}). ZPDF can download and SHA-256 verify the standalone installer directly ${from}.`;
+    : `Version ${info.latest} is available (you have ${info.current}). ZPDF can download it ${from} and check that it arrived unchanged.`;
   $("update-go").hidden = !canDownload;
   $("update-go").textContent = info.how === "frozen" ? "Download & Verify" : "Update now";
   $("update-go").disabled = false;

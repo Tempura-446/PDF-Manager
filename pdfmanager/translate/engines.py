@@ -385,7 +385,7 @@ def _load_madlad_translator(s, d, mdir):
     """Load Google MADLAD-400 3B (CTranslate2 int8, Apache-2.0) for direct ``s -> d`` translation."""
     dst_code = bcp47_to_madlad(d)
     if not dst_code:
-        raise core.PdfManagerError(f"MADLAD-400 does not have a language mapping for {d}")
+        raise core.PdfManagerError(f"this language model can't translate into {d}")
 
     ct2_loaded = False
     for attempt in range(2):

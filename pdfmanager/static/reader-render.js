@@ -681,7 +681,7 @@ export const ReaderRender = (Base) => class extends Base {
         if (!this._turboHinted) this._turboHinted = new Set();
         if (!this._turboHinted.has(this.activeTab.fileId)) {
           this._turboHinted.add(this.activeTab.fileId);
-          this.toast(`Large PDF (${this.doc.numPages} pages) — try ⚡ Turbo C++ Render from View menu or Ctrl+K for instant flipping.`, 6500);
+          this.toast(`Large PDF (${this.doc.numPages} pages) — for quicker turning, try Fast view (More menu, View).`, 6500);
         }
       }
       const goto = this.activeTab?.arrived();

@@ -12,7 +12,7 @@ export const ReaderTurbo = (Base) => class extends Base {
     }
     const fileId = this.activeTab?.fileId;
     if (!fileId) {
-      this.toast("Turbo Native Render works for files opened from disk (Bookshelf, Recent, or Open).");
+      this.toast("Fast view works for files opened from this computer (Open, Recent or the Bookshelf).");
       return;
     }
     const total = this.pdfViewer?.pagesCount || this.doc?.numPages || 1;
@@ -53,22 +53,22 @@ export const ReaderTurbo = (Base) => class extends Base {
     const findPrevBtn = el("button", { type: "button", class: "rd-btn", title: "Previous matching page (Shift+Enter)", onclick: () => this._findTurboNextPage(-1) }, "‹");
     const findNextBtn = el("button", { type: "button", class: "rd-btn", title: "Next matching page (Enter)", onclick: () => this._findTurboNextPage(1) }, "›");
     const findCount = el("span", { class: "rd-tts-status" }, "");
-    const copyBtn = el("button", { type: "button", class: "rd-btn", title: "Copy page text (C++ PDFium)", onclick: () => this._copyTurboPageText() }, "Copy Text");
-    const metricPill = el("span", { class: "rd-turbo-pill", title: "C++ PDFium render latency" }, "C++ PDFium");
-    const exitBtn = el("button", { type: "button", class: "rd-btn", title: "Exit Turbo (Esc)", onclick: () => this.closeTurboMode() }, "Exit");
+    const copyBtn = el("button", { type: "button", class: "rd-btn", title: "Copy the page's text", onclick: () => this._copyTurboPageText() }, "Copy Text");
+    const metricPill = el("span", { class: "rd-turbo-pill", title: "How long the page took to draw" }, "");
+    const exitBtn = el("button", { type: "button", class: "rd-btn", title: "Close the fast view (Esc)", onclick: () => this.closeTurboMode() }, "Exit");
 
-    const img = el("img", { alt: "Turbo rendered PDF page", draggable: false });
+    const img = el("img", { alt: "The page", draggable: false });
     const hlLayer = el("div", { class: "rd-turbo-hl-layer" });
     const pageWrap = el("div", { class: "rd-turbo-page-wrap" }, img, hlLayer);
     const stage = el("div", { class: "rd-turbo-stage" }, pageWrap);
     const overlay = el("div", {
       class: `rd-turbo-overlay${savedNight ? " is-night" : ""}`,
       role: "dialog",
-      "aria-label": "Turbo Native Render",
+      "aria-label": "Fast view",
       tabIndex: -1,
     },
       el("div", { class: "rd-turbo-bar" },
-        el("span", { class: "rd-turbo-title", title: this.activeTab?.name || "PDF" }, `⚡ Turbo C++ · ${this.activeTab?.name || "PDF"}`),
+        el("span", { class: "rd-turbo-title", title: this.activeTab?.name || "PDF" }, `Fast view · ${this.activeTab?.name || "PDF"}`),
         prevBtn,
         pageInput,
         totalLbl,
@@ -92,6 +92,8 @@ export const ReaderTurbo = (Base) => class extends Base {
       ),
       stage,
     );
+    // Buttons that show only a sign say what they do.
+    for (const b of overlay.querySelectorAll("button[title]")) if (b.textContent.length === 1) b.setAttribute("aria-label", b.title);
 
     pageInput.addEventListener("change", () => {
       const target = Number(pageInput.value);
@@ -395,7 +397,7 @@ export const ReaderTurbo = (Base) => class extends Base {
       t.natH = cached.h;
       t.img.src = cached.url;
       this._applyTurboLayout();
-      t.metricPill.textContent = "0.2 ms · RAM";
+      t.metricPill.textContent = "0.2 ms";
       t.metricPill.classList.add("is-hit");
       if (t.findInput.value.trim()) this._searchTurboPage(t.findInput.value);
       return;
@@ -434,14 +436,14 @@ export const ReaderTurbo = (Base) => class extends Base {
       t.nextBtn.disabled = pg >= t.total;
       const msLabel = srvMs ? `${srvMs} ms` : `${(performance.now() - t0).toFixed(1)} ms`;
       const isHit = cacheHdr === "HIT";
-      t.metricPill.textContent = `${msLabel} · ${isHit ? "CACHE" : "C++"}`;
+      t.metricPill.textContent = msLabel;
       t.metricPill.classList.toggle("is-hit", isHit);
       if (t.findInput.value.trim()) this._searchTurboPage(t.findInput.value);
     } catch (err) {
       if (err?.name === "AbortError") return;
       if (t.active && seq === t.seq) {
         t.metricPill.textContent = "Error";
-        this.toast(`Turbo render failed: ${err?.message || err}`);
+        this.toast(`The page could not be drawn: ${err?.message || err}`);
       }
     }
   }

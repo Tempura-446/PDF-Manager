@@ -239,8 +239,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
       const pages = Number(st.total_pages ?? st.pages) || 0;
       if (books > 0) {
         shelfIndexBadge.textContent = `${books.toLocaleString()} book${books === 1 ? "" : "s"} · ${pages.toLocaleString()} p. indexed`;
-        const isFts = st.engine === "sqlite-fts5" || !!st.fts5;
-        shelfIndexBadge.title = `${isFts ? "SQLite FTS5" : "SQLite"} full-text index active — click to re-index now`;
+        shelfIndexBadge.title = "Every word in these books can be searched. Click to read them again now.";
         shelfIndexBadge.hidden = false;
       } else {
         shelfIndexBadge.hidden = true;
@@ -332,7 +331,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
 
     const openBtn = el("button", {
       type: "button",
-      class: "btn primary pb-small",
+      class: "btn seal pb-small",
       onclick: async () => {
         close();
         try { await openBookInReader(item); } catch (err) {
@@ -902,7 +901,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
   const shelfAskBtn = el("button", {
     type: "button",
     class: "btn secondary pb-small",
-    title: "Ask your local LLM a question grounded across all PDFs and E-Books in your Bookshelf",
+    title: "Ask your own AI model a question about all the books on your Bookshelf",
   }, "Ask AI");
   const runShelfAsk = async (question) => {
     const q = String(question || "").trim();

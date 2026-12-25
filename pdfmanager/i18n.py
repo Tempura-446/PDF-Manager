@@ -42,37 +42,37 @@ MADLAD_10B_BASE_URL = "https://huggingface.co/Heng666/madlad400-10b-mt-ct2-int8/
 MADLAD_FILES = ("config.json", "shared_vocabulary.json", "spiece.model", "model.bin")
 UNIVERSAL_PACKS = {
     MADLAD_PACK_CODE: {
-        "name": "Universal Offline Translator (MADLAD-400 3B · 400+ languages · Apache-2.0)",
+        "name": "All languages (MADLAD-400 3B)",
         "label": "MADLAD-400 3B",
         "base_url": MADLAD_BASE_URL,
         "size_bytes": 2_960_000_000,
         "license": "Apache-2.0",
-        "pair_label": "400+ languages (direct, fast · 8+ GB RAM · Apache-2.0)",
+        "pair_label": "400+ languages, for a computer with 8 GB of memory or more",
         "files": [(f, f"{MADLAD_BASE_URL}/{f}") for f in MADLAD_FILES],
     },
     MADLAD_7B_PACK_CODE: {
-        "name": "High-Quality Universal (MADLAD-400 7B · 400+ languages · Apache-2.0)",
+        "name": "All languages, more accurate (MADLAD-400 7B)",
         "label": "MADLAD-400 7B",
         "base_url": MADLAD_7B_BASE_URL,
         "size_bytes": 8_320_000_000,
         "license": "Apache-2.0",
-        "pair_label": "400+ languages (back-translated · 16+ GB RAM · Apache-2.0)",
+        "pair_label": "400+ languages, for a computer with 16 GB of memory or more",
         "files": [(f, f"{MADLAD_7B_BASE_URL}/{f}") for f in MADLAD_FILES],
     },
     MADLAD_10B_PACK_CODE: {
-        "name": "Flagship Universal (MADLAD-400 10.7B · 400+ languages · Apache-2.0)",
+        "name": "All languages, most accurate (MADLAD-400 10.7B)",
         "label": "MADLAD-400 10.7B",
         "base_url": MADLAD_10B_BASE_URL,
         "size_bytes": 10_740_000_000,
         "license": "Apache-2.0",
-        "pair_label": "400+ languages (maximum offline quality · 24+ GB RAM / GPU · Apache-2.0)",
+        "pair_label": "400+ languages, for a computer with 24 GB of memory or more",
         "files": [(f, f"{MADLAD_10B_BASE_URL}/{f}") for f in MADLAD_FILES],
     },
 }
 _OPUS_MT_FILES = ("config.json", "shared_vocabulary.txt", "source.spm", "target.spm", "model.bin")
 OPUS_MT_PACKS = {
     "opus-es": {
-        "name": "OPUS-MT Fast Pair: English ↔ Spanish (CC-BY-4.0 / Apache-2.0)",
+        "name": "English and Spanish, fast (OPUS-MT)",
         "lang": "es",
         "size_bytes": 312_000_000,
         "license": "CC-BY-4.0 / Apache-2.0",
@@ -82,7 +82,7 @@ OPUS_MT_PACKS = {
         },
     },
     "opus-fr": {
-        "name": "OPUS-MT Fast Pair: English ↔ French (CC-BY-4.0 / Apache-2.0)",
+        "name": "English and French, fast (OPUS-MT)",
         "lang": "fr",
         "size_bytes": 312_000_000,
         "license": "CC-BY-4.0 / Apache-2.0",
@@ -92,7 +92,7 @@ OPUS_MT_PACKS = {
         },
     },
     "opus-de": {
-        "name": "OPUS-MT Fast Pair: English ↔ German (CC-BY-4.0 / Apache-2.0)",
+        "name": "English and German, fast (OPUS-MT)",
         "lang": "de",
         "size_bytes": 312_000_000,
         "license": "CC-BY-4.0 / Apache-2.0",
@@ -1049,7 +1049,7 @@ def _http_post_json(url, payload, *, headers=None, timeout=180):
         raise core.PdfManagerError(f"AI translation API failed (HTTP {exc.code}): {detail or exc.reason}") from None
     except (OSError, ValueError) as exc:
         hint = " (is Ollama / LM Studio running?)" if is_local else ""
-        raise core.PdfManagerError(f"could not reach AI translation endpoint {url}{hint}: {exc}") from None
+        raise core.PdfManagerError(f"could not reach the AI model at {url}{hint}: {exc}") from None
 
 
 def _download_and_install_madlad(pack_code=MADLAD_PACK_CODE):

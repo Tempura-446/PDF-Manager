@@ -196,7 +196,7 @@ def test_tts_never_prefers_unimplemented_piper_and_falls_back_from_kokoro(tmp_pa
     assert used == "os_fallback"
 
     # Explicit kokoro backend must wrap RuntimeError into PdfManagerError
-    with pytest.raises(PdfManagerError, match="Kokoro TTS failed"):
+    with pytest.raises(PdfManagerError, match="natural voices could not speak"):
         tts.synthesize_wav("hello", tmp_path / "out.wav", backend="kokoro")
 
 

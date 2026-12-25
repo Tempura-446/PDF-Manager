@@ -1089,7 +1089,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       const main = buttons.some(([, , primary]) => primary);
       const form = el("form", { method: "dialog" }, el("h3", {}, title), ...body,
         el("div", { class: "actions" }, ...buttons.map(([value, label, primary]) => (primary || !main
-          ? el("button", { value, class: primary ? (primary === "seal" ? "primary seal" : "primary") : null, type: "submit" }, label)
+          // (A window that only closes has no main action: its Close stays plain.)
+          ? el("button", { value, class: primary && label !== "Close" ? "primary" : null, type: "submit" }, label)
           : el("button", { value, type: "button", onclick: () => dialog.close(value) }, label)))));
       const dialog = el("dialog", { class: "rd-dialog" }, form);
       // ``ready``: whether the main button can do its work yet; if not (Enter

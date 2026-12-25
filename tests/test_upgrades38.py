@@ -3,9 +3,11 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -106,3 +108,78 @@ def test_opening_a_bar_moves_nothing(seen):
     assert all(step == wide["start"] for step in wide.values()), wide
     assert narrow["start"]["side"] and narrow["closed"] == narrow["start"], narrow
     assert not any(narrow[step]["side"] for step in ("edit", "annotate", "find")), narrow
+
+
+def contrast(a, b):
+    def light(rgb):
+        parts = [c / 255 / 12.92 if c / 255 <= 0.03928 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+    dark, bright = sorted((light(a), light(b)))
+    return (bright + 0.05) / (dark + 0.05)
+
+
+def test_the_main_button_is_the_same_red_everywhere(seen):
+    for scheme, red in (("light", [212, 56, 44]), ("dark", [239, 90, 76])):
+        at = seen["colour"][scheme]
+        assert [b["name"] for b in at["start"]] == ["Open a file"], at["start"]
+        assert [b["name"] for b in at["settings"]] == ["Save"], at["settings"]
+        assert len(at["tool"]) == 1, at["tool"]
+        assert [b["name"] for b in at["window"]] == ["Save"], at["window"]
+        assert at["onlyClose"] == [], "a window that only closes has no main button"
+        assert "Open a PDF" in [b["name"] for b in at["reader"]], at["reader"]
+        for button in sum((at[screen] for screen in ("start", "settings", "tool", "window", "reader")), []):
+            assert button["fill"] == red and contrast(button["fill"], button["ink"]) >= 4.5, (scheme, button)
+
+
+# What the programs inside ZPDF are called says nothing to the people using it. (The list of extra models gives
+# the model's own name, in brackets after what it's for.)
+INSIDE = re.compile(r"Turbo|PDFium|C\+\+|ONNX|DirectML|FTS5|SQLite|\bRAM\b|\bLLMs?\b|\bLAN\b|SHA-256|MADLAD|PP-OCR|inpaint|neural|Kokoro|Baberu|\bLaMa\b|endpoint", re.I)
+
+
+def test_the_words_are_everyday_ones():
+    from pdfmanager import models_manager, privacy
+    from pdfmanager.server.operations import catalog
+
+    class Words(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.said, self.skip = [], 0
+
+        def handle_starttag(self, tag, attrs):
+            self.skip += tag in ("script", "style")
+            self.said += [v for k, v in attrs if k in ("title", "placeholder", "aria-label") and v]
+
+        def handle_endtag(self, tag):
+            self.skip -= tag in ("script", "style")
+
+        def handle_data(self, data):
+            if not self.skip:
+                self.said.append(data)
+
+    package = Path(gui.__file__).parent
+    page = Words()
+    page.feed((package / "gui.html").read_text(encoding="utf-8"))
+
+    def strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for key, part in value.items():
+                if key in ("label", "help", "hint", "placeholder", "action", "choices", "fields", "what", "when", "sends"):
+                    yield from strings(part)
+        elif isinstance(value, (list, tuple)):
+            for part in value:
+                yield from strings(part)
+
+    said = page.said + list(strings(catalog.OPERATIONS)) + list(strings(privacy.ONLINE))
+    said += [pack["name"] for pack in models_manager._PACK_DEFS] + [re.sub(r" \([^)]*\)$", "", pack["description"]) for pack in models_manager._PACK_DEFS]
+    for file in (package / "locales").glob("*.json"):
+        said += [str(v) for v in json.loads(file.read_text(encoding="utf-8")).values()]
+    # Texts in the scripts: what's in quotes and reads like a sentence or a name.
+    for file in (package / "static").glob("*.js"):
+        for line in file.read_text(encoding="utf-8").splitlines():
+            if not line.lstrip().startswith(("//", "*", "/*", "import ", "export ")):
+                said += [m for m in re.findall(r"""["`]([A-Z][^"`]* [^"`]*)["`]""", line)]
+    assert len(said) > 1500
+    left = [text for text in said if INSIDE.search(re.sub(r"\$\{[^}]*\}", "", text))]
+    assert not left, "\n".join(left)

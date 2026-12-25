@@ -34,7 +34,7 @@ export async function openAiAssistant(reader, initialTab = "ask") {
   const header = el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:8px" },
     el("div", {},
       el("strong", { style: "font-size:15px" }, "Local AI Document Assistant"),
-      el("div", { style: "font-size:12px;color:var(--muted)" }, "Uses your local Ollama / LM Studio endpoint from Settings.")),
+      el("div", { style: "font-size:12px;color:var(--muted)" }, "Uses the AI model you set up in Settings → Language.")),
     el("button", { type: "button", class: "rd-btn compact", title: "Close", html: svg("x"), onclick: close }));
 
   let mode = ["ask", "summarize", "extract"].includes(initialTab) ? initialTab : "ask";
@@ -99,7 +99,7 @@ export async function openAiAssistant(reader, initialTab = "ask") {
       if (!res.ok) throw new Error(data.error || res.statusText);
       return data;
     } catch (e) {
-      outputPre.textContent = `Could not reach local AI endpoint: ${e.message || e}\n\nTip: Configure Ollama or LM Studio in Settings → AI / Translation.`;
+      outputPre.textContent = `The AI model didn’t answer: ${e.message || e}\n\nYou can set up Ollama or LM Studio in Settings → Language.`;
       return null;
     }
   };
