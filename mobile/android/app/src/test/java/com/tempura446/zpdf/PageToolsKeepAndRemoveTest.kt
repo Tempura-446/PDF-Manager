@@ -317,4 +317,33 @@ class PageToolsKeepAndRemoveTest {
         } catch (_: IllegalArgumentException) {
         }
     }
+
+    @Test
+    fun redactionScrubsHiddenMetadata() {
+        val src = threePages("hidden_meta.pdf") { pd, pages ->
+            pd.documentInformation.title = "Confidential $SECRET"
+            pd.documentInformation.author = "Agent $SECRET"
+            pd.documentInformation.keywords = SECRET
+            pages[1].cosObject.setItem(
+                COSName.getPDFName("PieceInfo"),
+                COSDictionary().apply { setString(COSName.getPDFName("Private"), SECRET) },
+            )
+        }
+        val out = file("hidden_meta_redacted.pdf")
+        MobilePdfTools.replaceRedactedPages(
+            src,
+            out,
+            mapOf(0 to listOf(RedactionBox(0.05f, 0.05f, 0.95f, 0.25f))),
+            emptyMap(),
+            null,
+        ) {
+            MobilePdfTools.PagePicture(
+                Bitmap.createBitmap(100, 140, Bitmap.Config.ARGB_8888),
+                612f,
+                792f,
+            )
+        }
+        assertFalse("hidden metadata must be scrubbed after redaction", holds(out, SECRET))
+        assertEquals(3, PDDocument.load(out).use { it.numberOfPages })
+    }
 }

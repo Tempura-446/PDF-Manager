@@ -12,6 +12,7 @@ import android.graphics.Paint
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -291,8 +292,40 @@ object MobilePdfTools {
     }
 
     /**
+     * Strip hidden document and page metadata (/Info, XMP /Metadata, /PieceInfo,
+     * /Names) from a redacted PDF so no redacted strings survive in hidden containers.
+     */
+    internal fun scrubHiddenData(doc: PDDocument) {
+        try {
+            val info = doc.documentInformation
+            info.title = null
+            info.author = null
+            info.subject = null
+            info.keywords = null
+            info.creator = null
+            info.producer = null
+            doc.document.trailer.removeItem(COSName.INFO)
+        } catch (_: Exception) {}
+        try {
+            val cat = doc.documentCatalog.cosObject
+            cat.removeItem(COSName.METADATA)
+            cat.removeItem(COSName.getPDFName("PieceInfo"))
+            cat.removeItem(COSName.NAMES)
+            cat.removeItem(COSName.OUTLINES)
+        } catch (_: Exception) {}
+        for (i in 0 until doc.numberOfPages) {
+            try {
+                val pdict = doc.getPage(i).cosObject
+                pdict.removeItem(COSName.METADATA)
+                pdict.removeItem(COSName.getPDFName("PieceInfo"))
+            } catch (_: Exception) {}
+        }
+    }
+
+    /**
      * Write [srcFile] to [outFile] with every page in [redactionsByPage] replaced by its
      * [picture] with the boxes on it. Nothing of those pages stays in the file.
+     * When [cleanHidden] is true (default), hidden document/page metadata is also scrubbed.
      */
     internal fun replaceRedactedPages(
         srcFile: File,
@@ -300,6 +333,7 @@ object MobilePdfTools {
         redactionsByPage: Map<Int, List<RedactionBox>>,
         notesByPage: Map<Int, List<StickyNote>>,
         protection: PdfProtection?,
+        cleanHidden: Boolean = true,
         picture: (Int) -> PagePicture,
     ): Int {
         var boxCount = 0
@@ -340,6 +374,7 @@ object MobilePdfTools {
                     copy.replace(i, page)
                 }
                 copy.finish()
+                if (cleanHidden) scrubHiddenData(dstDoc)
                 protection?.applyTo(dstDoc)
                 dstDoc.save(outFile)
             }
