@@ -205,7 +205,7 @@ def _merge_vector_lines(segs, gap=2.5):
     return sorted(tuple(m) for m in merged)
 
 
-def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False, seen=None):
+def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False, seen=None, max_strokes=None):
     """Extract horizontal and vertical vector lines (plus borderless light-tinted
     input rectangles) directly from PDFium FPDF_PAGEOBJ_PATH objects (including
     nested Form XObjects). Returns ``(flat, upright, shaded, too_many)`` in pixel
@@ -222,6 +222,7 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False, seen=None):
     pictures = []
     curves = []  # boxes of the lines drawn that wind about: the curves of charts
     seg_budget = 0
+    stroke_limit = QUICK_MAX_STROKES if max_strokes is None else max_strokes
     max_thick = MAX_THICK * SCALE
     page_area = max(1.0, page_w * page_h)
     solids = []  # dark boxes: a light one on top leaves a frame
@@ -361,7 +362,7 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False, seen=None):
                 fc = raw.FPDFFormObj_CountObjects(obj)
                 if fc > 0:
                     _walk(fc, raw.FPDFFormObj_GetObject, obj, cm, depth + 1)
-                    if quick and seg_budget > QUICK_MAX_STROKES:
+                    if quick and seg_budget > stroke_limit:
                         return
             elif otype == raw.FPDF_PAGEOBJ_PATH:
                 raw.FPDFPath_GetDrawMode(obj, ctypes.byref(fill_mode), ctypes.byref(stroke_flag))
@@ -371,7 +372,7 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False, seen=None):
                 if n < 2:
                     continue
                 seg_budget += n
-                if quick and seg_budget > QUICK_MAX_STROKES:
+                if quick and seg_budget > stroke_limit:
                     return
                 stroke_ok = bool(stroke_flag.value) and _is_visible_color(raw.FPDFPageObj_GetStrokeColor, obj)
                 fill_ok = bool(fill_mode.value) and _is_visible_color(raw.FPDFPageObj_GetFillColor, obj)
@@ -444,7 +445,7 @@ def _vector_lines(page, to_px, min_len, page_w, page_h, quick=False, seen=None):
 
     top_count = raw.FPDFPage_CountObjects(page.raw)
     _walk(top_count, raw.FPDFPage_GetObject, page.raw, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 0)
-    if quick and seg_budget > QUICK_MAX_STROKES:
+    if quick and seg_budget > stroke_limit:
         return [], [], [], True
     lines = _merge_vector_lines(flat_raw), _merge_vector_lines(upright_raw), shaded_raw, False
     if seen is not None:

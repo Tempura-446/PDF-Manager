@@ -161,7 +161,7 @@ class PageToolsKeepAndRemoveTest {
             val src = threePages("tied.pdf", tie)
             val out = file("redacted.pdf")
             val boxes = mapOf(0 to listOf(RedactionBox(0f, 0f, 1f, 0.5f)))
-            assertEquals(1, MobilePdfTools.replaceRedactedPages(src, out, boxes, emptyMap(), null, picture()))
+            assertEquals(1, MobilePdfTools.replaceRedactedPages(src, out, boxes, emptyMap(), null, picture = picture()))
             assertEquals(what, listOf("", "Public two", "Public three"), texts(out))
             assertFalse("blacking out, with $what", holds(out, SECRET))
         }
@@ -172,7 +172,7 @@ class PageToolsKeepAndRemoveTest {
         val out = file("redacted.pdf")
         MobilePdfTools.replaceRedactedPages(
             threePages("plain.pdf"), out, mapOf(0 to listOf(RedactionBox(0f, 0f, 1f, 0.5f))),
-            mapOf(0 to listOf(StickyNote(0.5f, 0.75f, "Ask Zoë"))), null, picture(),
+            mapOf(0 to listOf(StickyNote(0.5f, 0.75f, "Ask Zoë"))), null, picture = picture(),
         )
         PDDocument.load(out).use { pd ->
             val note = pd.getPage(0).annotations.single()

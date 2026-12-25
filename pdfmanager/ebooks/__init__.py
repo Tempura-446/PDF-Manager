@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pdfmanager import core
 from ._common import *  # noqa: F403
-from .epub import *  # noqa: F403
+from .epub_parser import *  # noqa: F403
 from .fb2 import *  # noqa: F403
 from .mobi import *  # noqa: F403
 from .pdf_export import *  # noqa: F403

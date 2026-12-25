@@ -811,7 +811,7 @@ def _extract_page(page, textpage, quick=False):
     page_h = max(1, round(abs(p1y - p0y)))
 
     seen = {"pictures": (), "printed": False, "lines": None, "curves": ()}
-    vec = _vector_lines(page, to_px, 5 * pt, page_w, page_h, quick=quick, seen=seen)
+    vec = _vector_lines(page, to_px, 5 * pt, page_w, page_h, quick=quick, seen=seen, max_strokes=QUICK_MAX_STROKES)
     if vec is not None:
         flat, upright, shaded, too_many = vec
         if too_many:
