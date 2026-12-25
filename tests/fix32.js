@@ -148,7 +148,8 @@ const { chromium } = require("playwright");
       };
       window.print = () => { window.__printed = true; };
     });
-    await page.evaluate(() => reader.print());
+    await page.evaluate(() => { reader.print(); });
+    await page.click("dialog.rd-dialog[open] button[value='print']");
     await page.waitForFunction(() => window.__printed, null, { timeout: 20000 });
     await page.waitForTimeout(1500);  // (the pages made for printing are put away after a second)
     out.print = await page.evaluate(() => window.__renders.filter((r) => r.intent === "print"));

@@ -23,6 +23,8 @@ const { chromium } = require("playwright");
     await page.waitForSelector("#settings-btn", { timeout: 30000 });
     await page.click("#settings-btn");
     await page.waitForSelector("#settings-dialog[open]", { timeout: 10000 });
+    await page.click('#set-tabs [data-tab="automation"]');
+    await page.click("#set-pane-automation .set-details:has(#watch-folder) > summary");
     await page.waitForFunction(() => document.querySelectorAll("#watch-do option").length > 0, null, { timeout: 10000 });
     out.choices = await page.$$eval("#watch-do option", (os) => os.map((o) => o.value));
     out.shellMenuHidden = await page.evaluate(() => document.getElementById("shell-menu").hidden);
@@ -37,28 +39,28 @@ const { chromium } = require("playwright");
     await page.fill("#watch-folder", cfg.folder);
     await page.selectOption("#watch-do", "tool:compress");
     await page.press("#watch-folder", "Enter");  // Enter adds (doesn't save and close Settings)
-    await page.waitForSelector(".watch-item", { timeout: 10000 });
+    await page.waitForSelector(".watch-item[data-id]", { timeout: 10000 });
     out.added = await page.evaluate(() => ({
-      count: document.querySelectorAll(".watch-item").length, open: document.getElementById("settings-dialog").open,
-      folder: document.querySelector(".watch-item .wi-folder").textContent,
-      what: document.querySelector(".watch-item .wi-what").textContent,
-      status: document.querySelector(".watch-item .wi-state").textContent }));
+      count: document.querySelectorAll(".watch-item[data-id]").length, open: document.getElementById("settings-dialog").open,
+      folder: document.querySelector(".watch-item[data-id] .wi-folder").textContent,
+      what: document.querySelector(".watch-item[data-id] .wi-what").textContent,
+      status: document.querySelector(".watch-item[data-id] .wi-state").textContent }));
 
     // A PDF put in the folder: done, with a note.
     fs.copyFileSync(cfg.drop, path.join(cfg.folder, "drop.pdf"));
     await page.waitForFunction(() => [...document.querySelectorAll(".toast, .rd-toast")].some((t) => /drop\.pdf/.test(t.textContent)), null, { timeout: 60000 });
     out.toast = await page.evaluate(() => [...document.querySelectorAll(".toast, .rd-toast")].map((t) => t.textContent).join(" | "));
-    await page.waitForFunction(() => /1 done/.test(document.querySelector(".watch-item .wi-state")?.textContent || ""), null, { timeout: 30000 });
-    out.statusAfter = await page.textContent(".watch-item .wi-state");
+    await page.waitForFunction(() => /1 done/.test(document.querySelector(".watch-item[data-id] .wi-state")?.textContent || ""), null, { timeout: 30000 });
+    out.statusAfter = await page.textContent(".watch-item[data-id] .wi-state");
 
     // Pause, then remove.
-    await page.click(".watch-item .wi-buttons button:has-text('Pause')");
-    await page.waitForFunction(() => /Resume/.test(document.querySelector(".watch-item .wi-buttons button")?.textContent || ""), null, { timeout: 10000 });
-    out.paused = await page.evaluate(() => ({ button: document.querySelector(".watch-item .wi-buttons button").textContent,
-      status: document.querySelector(".watch-item .wi-state").textContent.split(" · ")[0] }));
-    await page.click(".watch-item .wi-buttons button:has-text('Remove')");
-    await page.waitForFunction(() => !document.querySelector(".watch-item"), null, { timeout: 10000 });
-    out.removed = await page.evaluate(() => document.querySelectorAll(".watch-item").length);
+    await page.click(".watch-item[data-id] .wi-buttons button:has-text('Pause')");
+    await page.waitForFunction(() => /Resume/.test(document.querySelector(".watch-item[data-id] .wi-buttons button")?.textContent || ""), null, { timeout: 10000 });
+    out.paused = await page.evaluate(() => ({ button: document.querySelector(".watch-item[data-id] .wi-buttons button").textContent,
+      status: document.querySelector(".watch-item[data-id] .wi-state").textContent.split(" · ")[0] }));
+    await page.click(".watch-item[data-id] .wi-buttons button:has-text('Remove')");
+    await page.waitForFunction(() => !document.querySelector(".watch-item[data-id]"), null, { timeout: 10000 });
+    out.removed = await page.evaluate(() => document.querySelectorAll(".watch-item[data-id]").length);
   } catch (e) {
     out.errors.push("script: " + (e.stack || e));
   } finally {

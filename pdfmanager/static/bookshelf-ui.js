@@ -35,6 +35,65 @@ function _thumbCachePut(id, url) {
   }
 }
 
+// Connect Phone: nothing on the network reaches ZPDF until the switch here is
+// turned on; it goes off again with ZPDF.
+async function connectPhone() {
+  let qrUrl = "";
+  const allow = el("input", { type: "checkbox" });
+  const note = el("p", { class: "dlg-hint" });
+  const image = el("img", { alt: "QR code: the address to open on the phone", width: 220, height: 220 });
+  const address = el("input", { type: "text", readOnly: true, "aria-label": "Address to open on the phone" });
+  const copy = el("button", { type: "button", class: "btn secondary pb-small", onclick: async () => {
+    try {
+      await navigator.clipboard.writeText(address.value);
+      appToast("Address copied.");
+    } catch {
+      address.select();  // to copy by hand
+    }
+  } }, "Copy");
+  const pair = el("div", { class: "phone-pair", hidden: true },
+    el("div", { class: "phone-qr" }, image),
+    el("div", { class: "phone-address" }, address, copy));
+  const status = el("p", { class: "dlg-status err", role: "alert" });
+  const dialog = el("dialog", { class: "app-dialog phone-dialog", "aria-labelledby": "phone-title" },
+    el("form", { method: "dialog" },
+      el("h2", { id: "phone-title" }, "Connect Phone"),
+      el("p", {}, "Scan pages with your phone's camera, or send files to this computer. They go over your own Wi-Fi, not the internet."),
+      el("label", { class: "dlg-check" }, allow, "Allow phones on this Wi-Fi"),
+      note, status, pair,
+      el("div", { class: "dlg-buttons" }, el("span", { style: "flex:1" }), el("button", { class: "btn secondary" }, "Close"))));
+  const show = async (info) => {
+    allow.checked = info.lan_enabled;
+    pair.hidden = !(info.lan_enabled && info.on_network);
+    note.textContent = !info.lan_enabled ? "Off: only this computer can reach ZPDF."
+      : !info.on_network ? "This computer isn't on a network. Connect it to the same Wi-Fi as the phone, then open this window again."
+      : "Point the phone's camera at the code. If this computer asks whether ZPDF may be reached on private networks, allow it. This stays on until you turn it off or quit ZPDF.";
+    if (pair.hidden) return;
+    address.value = info.mobile_drop_url;
+    const blob = await (await api("/api/companion/qr")).blob();
+    URL.revokeObjectURL(qrUrl);
+    image.src = qrUrl = URL.createObjectURL(blob);
+  };
+  allow.addEventListener("change", async () => {
+    const on = allow.checked;
+    allow.disabled = true;
+    status.textContent = "";
+    try {
+      await show(await jsonApi("/api/companion/allow", { on }));
+    } catch (err) {
+      allow.checked = !on;
+      status.textContent = err.message;
+    } finally {
+      allow.disabled = false;
+      allow.focus();
+    }
+  });
+  dialog.addEventListener("close", () => { URL.revokeObjectURL(qrUrl); dialog.remove(); });
+  await show(await (await api("/api/companion/info")).json());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function _formatBytesShort(n) {
   const v = Number(n) || 0;
   if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`;
@@ -397,13 +456,13 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
   const makeBookCard = (item, seq, { compact = false } = {}) => {
     const img = el("img", {
       class: "shelf-cover",
-      alt: item.title || item.stem,
+      alt: "",  // (the card says the title)
       loading: "lazy",
     });
     _scheduleThumb(img, item, seq);
     const prog = item.progress || null;
     const pct = prog && prog.total > 0 ? Math.min(100, Math.max(0, Number(prog.percent) || 0)) : 0;
-    const progBar = prog && prog.total > 0
+    const progBar = prog && (prog.total > 1 || pct > 0)
       ? el("div", { class: "shelf-progress", title: `Page ${prog.page} of ${prog.total} (${pct}%)` },
           el("div", { class: "shelf-progress-bar", style: `width:${pct}%` }))
       : null;
@@ -412,7 +471,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
     let subText = item.folder || "";
     if (item.status === "finished") {
       subText = "Finished · 100%";
-    } else if (prog && prog.total > 0) {
+    } else if (progBar) {
       const leftStr = estMin > 0 ? ` · ~${Math.max(1, Math.round(estMin * (100 - pct) / 100))}m left` : "";
       subText = `p. ${prog.page}/${prog.total} · ${pct}%${leftStr}`;
     } else if (estMin > 0) {
@@ -569,14 +628,14 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
       shelfMoreBar.hidden = false;
       shelfMoreBar.replaceChildren(
         el("span", { class: "shelf-more-info" }, `Showing ${shown.length} of ${lastTotalItems || lastItems.length} books`),
-        rem > 0 ? el("button", {
+        ...(rem > 0 ? [el("button", {
           type: "button",
           class: "btn secondary pb-small",
           onclick: () => {
             visibleLimit += 60;
             renderShelfCards(seq);
           },
-        }, `Show more (+${Math.min(60, rem)})`) : null,
+        }, `Show more (+${Math.min(60, rem)})`)] : []),
       );
     } else {
       shelfMoreBar.hidden = true;
@@ -920,46 +979,8 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
   const phonePairBtn = el("button", {
     type: "button",
     class: "btn secondary pb-small",
-    title: "Pair your phone via QR code for wireless camera scanning and file drop over local Wi-Fi",
-    onclick: async () => {
-      try {
-        const info = await (await api("/api/companion/info")).json();
-        const qrBlob = await (await api("/api/companion/qr")).blob();
-        const qrUrl = URL.createObjectURL(qrBlob);
-        const modal = el("dialog", { class: "qr-pair-modal" });
-        const close = () => {
-          URL.revokeObjectURL(qrUrl);
-          modal.close();
-          modal.remove();
-        };
-        const urlBox = el("input", { type: "text", class: "qr-url-input", value: info.mobile_drop_url || info.url || "", readOnly: true });
-        modal.append(
-          el("div", { class: "qr-pair-head" },
-            el("strong", {}, "Connect Phone (Wireless Scanner & File Drop)"),
-            el("button", { type: "button", class: "btn secondary pb-small", onclick: close }, "Close"),
-          ),
-          el("p", { class: "qr-pair-note" },
-            info.lan_enabled
-              ? "Scan this QR code with your phone camera on the same Wi-Fi network — no app install needed."
-              : "LAN mode is currently off (localhost only). Launch ZPDF with `zpdf gui --lan` so phones on your Wi-Fi can connect."),
-          el("div", { class: "qr-img-wrap" }, el("img", { src: qrUrl, alt: "Phone companion QR code", width: 220, height: 220 })),
-          el("div", { class: "qr-url-row" },
-            urlBox,
-            el("button", { type: "button", class: "btn secondary pb-small", onclick: async () => {
-              try {
-                await navigator.clipboard.writeText(urlBox.value);
-                if (typeof appToast === "function") appToast("Copied phone companion URL.");
-              } catch {}
-            } }, "Copy"),
-          ),
-        );
-        modal.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
-        document.body.append(modal);
-        modal.showModal();
-      } catch (err) {
-        if (typeof appToast === "function") appToast(err?.message || "Could not load QR pairing info");
-      }
-    },
+    title: "Scan pages with your phone's camera and send files to this computer over your Wi-Fi",
+    onclick: () => connectPhone().catch((err) => appToast(err?.message || "Could not open Connect Phone")),
   }, "Connect Phone");
   const autoTagBtn = el("button", {
     type: "button",

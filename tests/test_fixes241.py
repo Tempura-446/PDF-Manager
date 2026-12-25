@@ -165,3 +165,4 @@ def test_fixes241_in_a_browser(app, tmp_path):
         assert not t["errors"], t
         assert t["back"] == t["start"]["turn"], out["viewTurn"]
     assert turns == [90, 90, 180], out["viewTurn"]
+    assert out["turnMeanwhile"]["between"] and out["turnMeanwhile"]["shown"] == 180, out["turnMeanwhile"]

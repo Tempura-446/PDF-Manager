@@ -75,7 +75,7 @@ async function openSettings() {
         : "No administrator policies active.";
     }
     const updatesLockedOff = Boolean((pols.disable_updates?.locked && pols.disable_updates?.value)
-      || (pols.disable_network?.locked && pols.disable_network?.value));
+      || (pols.disable_network?.locked && pols.disable_network?.value && !pols.offline_update_dir?.value));
     $("set-check").disabled = updatesLockedOff;
     $("set-check-now").disabled = updatesLockedOff;
     if (updatesLockedOff) updateStatus("set-status", "Updates are disabled by administrator policy.");
@@ -675,10 +675,11 @@ $("update-btn").addEventListener("click", () => {
   const info = updateInfo;
   if (!info) return;
   const canDownload = info.how === "pip" || info.how === "frozen";
+  const from = info.from_folder ? "from your organisation's update folder" : "from GitHub";
   $("update-text").textContent = info.how === "pip"
-    ? `Version ${info.latest} is available (you have ${info.current}). It's downloaded from GitHub and installed, then ZPDF starts again. Save your work in the reader first.`
+    ? `Version ${info.latest} is available (you have ${info.current}). It's downloaded ${from} and installed, then ZPDF starts again. Save your work in the reader first.`
     : info.how === "source" ? `Version ${info.latest} is available (you have ${info.current}). This copy runs from a source folder: update it with git pull.`
-    : `Version ${info.latest} is available (you have ${info.current}). ZPDF can download and SHA-256 verify the standalone installer directly from GitHub.`;
+    : `Version ${info.latest} is available (you have ${info.current}). ZPDF can download and SHA-256 verify the standalone installer directly ${from}.`;
   $("update-go").hidden = !canDownload;
   $("update-go").textContent = info.how === "frozen" ? "Download & Verify" : "Update now";
   $("update-go").disabled = false;

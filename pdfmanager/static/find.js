@@ -44,6 +44,7 @@ export const Finding = (Base) => class extends Base {
 
   // ---- find -----------------------------------------------------------------
   openFind() {
+    if (this._ebState?.active) { this._ebFindInput.focus(); this._ebFindInput.select(); return; }  // (Book View has its own)
     // One tool row at a time: the annotate bar gives way (what was drawn
     // stays, unsaved changes too) and comes back when find closes.
     // (The find bar shows first, so the file panel stays aside meanwhile.)

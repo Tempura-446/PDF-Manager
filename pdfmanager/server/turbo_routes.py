@@ -3,6 +3,7 @@
 
 import atexit
 import collections
+import contextlib
 import json
 import shutil
 import tempfile
@@ -41,6 +42,14 @@ def _resolve_opened_pdf(opened_path, tmp_dir):
     out = Path(tmp_dir) / "book.pdf"
     out.write_bytes(pdf_bytes)
     return out
+
+
+@contextlib.contextmanager
+def _as_pdf(opened_path):
+    """``opened_path`` itself, or the PDF the reader shows for a picture, an
+    Office file, a book...: for a tool that reads PDFs."""
+    with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
+        yield _resolve_opened_pdf(opened_path, tmp)
 
 
 def _get_cached_turbo_pdf(opened_path):

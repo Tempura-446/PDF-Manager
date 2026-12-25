@@ -133,6 +133,7 @@ const path = require("path");
         const f = document.getElementById("settings-form"), b = f.querySelector(".dlg-buttons"), d = document.getElementById("settings-dialog");
         return { scrolls: f.scrollHeight > f.clientHeight + 1, formBottom: f.getBoundingClientRect().bottom, buttonsBottom: b.getBoundingClientRect().bottom, dialogBottom: d.getBoundingClientRect().bottom };
       });
+      await page.click('#set-tabs [data-tab="automation"]');  // (a page longer than the window)
       if (theme === "light") out.settings = await measure();
       await page.waitForTimeout(600);  // (its opening fade done)
       await shot(page, "settings-" + theme);

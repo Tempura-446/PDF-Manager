@@ -201,7 +201,7 @@ export const ReaderEbook = (Base) => class extends Base {
       const rect = this._ebCanvas.getBoundingClientRect();
       this._ebFocusRuler.style.top = `${Math.max(12, e.clientY - rect.top - 22)}px`;
     });
-    this._ebCanvas.addEventListener("scroll", () => this._ebSyncProgressDebounced(), { passive: true });
+    this._ebCanvas.addEventListener("scroll", () => { this._ebShowPlace(); this._ebSyncProgressDebounced(); }, { passive: true });
     this.ebookStage.addEventListener("keydown", (e) => {
       if (!this._ebState.active) return;
       const tag = document.activeElement?.tagName;
@@ -296,7 +296,7 @@ export const ReaderEbook = (Base) => class extends Base {
       checked: !!this._ebPrefs.bionic,
       onchange: (e) => {
         this._ebSetPref("bionic", !!e.target.checked);
-        this._ebRenderChapter();
+        this._ebRenderChapter(this._ebPlace().ratio);
       },
     });
     const rulerCb = el("input", {
@@ -376,9 +376,11 @@ export const ReaderEbook = (Base) => class extends Base {
   }
 
   _ebSetPref(key, val) {
+    const { ratio } = this._ebPlace();
     this._ebPrefs[key] = val;
     store.set(PREFS_KEY, this._ebPrefs);
     this._ebApplyPrefs();
+    if (ratio > 0) this._ebGoWithin(ratio);  // (the same place, in the new look)
     if (this._ebAaSync) this._ebAaSync();
   }
 
@@ -418,6 +420,7 @@ export const ReaderEbook = (Base) => class extends Base {
     this.container.inert = true;
     if (this.ebookModeBtn) this.ebookModeBtn.setAttribute("aria-pressed", "true");
     this._ebState.active = true;
+    this._ebPageTools();
 
     const sameTabBook = this._ebState.book && this._ebState.tabId === tab?.id;
     if (!sameTabBook) {
@@ -471,8 +474,10 @@ export const ReaderEbook = (Base) => class extends Base {
 
     const book = this._ebState.book;
     const chaps = book?.chapters || [];
+    let ratio = 0;
     if (typeof opts?.ebookPos?.chapter === "number") {
       this._ebState.chapterIdx = Math.max(0, Math.min(chaps.length - 1, opts.ebookPos.chapter));
+      ratio = Math.min(1, Math.max(0, Number(opts.ebookPos.ratio) || 0));
     } else if (typeof opts?.chapter === "number") {
       this._ebState.chapterIdx = Math.max(0, Math.min(chaps.length - 1, opts.chapter));
     }
@@ -481,7 +486,7 @@ export const ReaderEbook = (Base) => class extends Base {
     this._ebExportBtn.textContent = book?.is_ebook ? "Typeset PDF…" : "Export EPUB…";
     this._ebScrubber.max = String(Math.max(0, chaps.length - 1));
     this._ebRenderDrawer();
-    await this._ebRenderChapter();
+    await this._ebRenderChapter(ratio);
     if (opts?.find) {
       this._ebFindInput.value = opts.find;
       this._ebRunSearch(opts.find);
@@ -489,9 +494,27 @@ export const ReaderEbook = (Base) => class extends Base {
     this._ebCanvas.focus({ preventScroll: true });
   }
 
+  /** The controls that work on the pages rest while Book View covers them. */
+  _ebPageTools() {
+    const on = !!this._ebState.active;
+    clearTimeout(this._progressTimer);  // (the page's place would replace the book's)
+    for (const part of this.pageTools) part.inert = on;
+    if (on) {
+      this.gaveWay = null;
+      this.closeFind();
+      this.closeAnnotate();
+      this.toggleScaleBar(false);
+    }
+    this._syncMobileDock?.();
+  }
+
+  /** A tool that works on the pages was asked for: they come back. */
+  _ebGiveWay() { if (this._ebState?.active) this.closeEbookView(); }
+
   closeEbookView() {
     if (!this._ebState?.active && this.ebookStage?.hidden) return;
     this._ebState.active = false;
+    this._ebPageTools();
     this.ebookStage.hidden = true;
     this.container.removeAttribute("aria-hidden");
     this.container.inert = false;
@@ -541,7 +564,8 @@ export const ReaderEbook = (Base) => class extends Base {
     }
   }
 
-  async _ebRenderChapter() {
+  /** Show the chapter the reader is in, ``ratio`` of the way through it. */
+  async _ebRenderChapter(ratio = 0) {
     const book = this._ebState.book;
     if (!book) return;
     const chaps = book.chapters || [];
@@ -571,7 +595,7 @@ export const ReaderEbook = (Base) => class extends Base {
           })
         : null;
       this._ebCoverHero.replaceChildren(
-        covEl,
+        ...(covEl ? [covEl] : []),
         el("div", { class: "rd-eb-hero-meta" },
           el("h1", { class: "rd-eb-hero-title" }, meta.title || ch.title),
           meta.author ? el("div", { class: "rd-eb-hero-author" }, `by ${meta.author}`) : null,
@@ -590,18 +614,45 @@ export const ReaderEbook = (Base) => class extends Base {
 
     this._ebCanvas.scrollTop = 0;
     this._ebCanvas.scrollLeft = 0;
-
-    // Update time-remaining & chapter HUD
-    const chWords = Number(ch.word_count) || 0;
-    const chMin = Math.max(1, Math.round(chWords / 230));
-    const remWords = chaps.slice(idx).reduce((acc, c) => acc + (Number(c.word_count) || 0), 0);
-    const remMin = Math.max(1, Math.round(remWords / 230));
-    const remStr = remMin >= 60 ? `${Math.floor(remMin / 60)}h ${remMin % 60}m` : `${remMin} min`;
-    const pct = chaps.length > 1 ? Math.round(((idx + 1) / chaps.length) * 100) : 100;
-    this._ebProgressLabel.textContent = `Ch ${idx + 1}/${chaps.length} · ${pct}% · ~${chMin}m in ch · ~${remStr} left`;
+    this._ebShowPlace();
     this._ebRenderDrawer();
     await this._ebHydrateAssets();
+    if (ratio > 0 && this._ebState.chapterIdx === idx) this._ebGoWithin(ratio);  // (pictures are in: the length is right)
+    this._ebShowPlace();
     this._ebSyncProgress();
+  }
+
+  /** How far the chapter can be scrolled, down or (in columns) across. */
+  _ebScrollRoom() {
+    const c = this._ebCanvas, across = this._ebPrefs.layout !== "scroll";
+    return { across, room: across ? c.scrollWidth - c.clientWidth : c.scrollHeight - c.clientHeight };
+  }
+
+  _ebGoWithin(ratio) {
+    const { across, room } = this._ebScrollRoom();
+    this._ebCanvas[across ? "scrollLeft" : "scrollTop"] = Math.round(room * ratio);
+  }
+
+  /** Where the reader is: ``ratio`` through the chapter and ``done`` through
+   *  the book (by its words), both 0 at the start and 1 at the end. */
+  _ebPlace() {
+    const chaps = this._ebState.book?.chapters || [], idx = this._ebState.chapterIdx || 0;
+    const { across, room } = this._ebScrollRoom();
+    const last = idx > 0 && idx === chaps.length - 1;
+    // (A last chapter that's all in view is read to its end.)
+    const ratio = room > 4 ? Math.min(1, Math.max(0, this._ebCanvas[across ? "scrollLeft" : "scrollTop"] / (room - 2))) : last ? 1 : 0;
+    const words = chaps.map((c) => Math.max(1, Number(c.word_count) || 0));
+    const all = words.reduce((sum, n) => sum + n, 0) || 1;
+    const before = words.slice(0, idx).reduce((sum, n) => sum + n, 0);
+    return { ratio, all, chapter: words[idx] || 0, done: Math.min(1, (before + ratio * (words[idx] || 0)) / all) };
+  }
+
+  _ebShowPlace() {
+    const chaps = this._ebState.book?.chapters || [];
+    if (!chaps.length) return;
+    const { ratio, all, chapter, done } = this._ebPlace();
+    const minutes = (words) => { const m = Math.max(words > 0 ? 1 : 0, Math.round(words / 230)); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`; };
+    this._ebProgressLabel.textContent = `Ch ${this._ebState.chapterIdx + 1}/${chaps.length} · ${Math.round(done * 100)}% · ~${minutes(chapter * (1 - ratio))} in ch · ~${minutes(all * (1 - done))} left`;
   }
 
   _ebApplyHighlightsToDom(chapIdx) {
@@ -637,13 +688,16 @@ export const ReaderEbook = (Base) => class extends Base {
     }
   }
 
-  _ebGoChapter(idx) {
+  _ebGoChapter(idx, ratio) {
     const chaps = this._ebState.book?.chapters || [];
     if (!chaps.length) return;
     const target = Math.max(0, Math.min(chaps.length - 1, idx));
-    if (target === this._ebState.chapterIdx) return;
+    if (target === this._ebState.chapterIdx) {
+      if (ratio !== undefined) this._ebGoWithin(Number(ratio) || 0);
+      return;
+    }
     this._ebState.chapterIdx = target;
-    this._ebRenderChapter();
+    this._ebRenderChapter(Number(ratio) || 0);
   }
 
   _ebStepColumn(dir) {
@@ -688,7 +742,7 @@ export const ReaderEbook = (Base) => class extends Base {
       blocks.push(el("div", { class: "rd-eb-notegrp" }, "Bookmarks"));
       for (const bm of ann.bookmarks) {
         blocks.push(el("div", { class: "rd-eb-noteitem" },
-          el("button", { type: "button", class: "rd-eb-notejump", onclick: () => this._ebGoChapter(bm.chapter) },
+          el("button", { type: "button", class: "rd-eb-notejump", onclick: () => this._ebGoChapter(bm.chapter, bm.ratio) },
             `🔖 ${bm.label || `Chapter ${bm.chapter + 1}`}`),
           el("button", { type: "button", class: "rd-eb-notedel", title: "Remove bookmark", onclick: () => this._ebDeleteNote("bookmark", bm.id) }, "×"),
         ));
@@ -822,15 +876,13 @@ export const ReaderEbook = (Base) => class extends Base {
     this._ebState.annotations.highlights = [entry, ...(this._ebState.annotations.highlights || [])];
     window.getSelection()?.removeAllRanges();
     await this._ebSaveAnnotationsToServer();
-    await this._ebRenderChapter();
+    await this._ebRenderChapter(this._ebPlace().ratio);
     this.toast("Highlight saved.");
   }
 
   async _ebAddBookmark() {
     const ch = this._ebState.book?.chapters?.[this._ebState.chapterIdx];
-    const ratio = this._ebCanvas.scrollHeight > this._ebCanvas.clientHeight
-      ? this._ebCanvas.scrollTop / Math.max(1, this._ebCanvas.scrollHeight - this._ebCanvas.clientHeight)
-      : 0;
+    const { ratio } = this._ebPlace();
     const entry = {
       id: Math.random().toString(36).slice(2, 10),
       chapter: this._ebState.chapterIdx,
@@ -850,7 +902,7 @@ export const ReaderEbook = (Base) => class extends Base {
       this._ebState.annotations.bookmarks = (this._ebState.annotations.bookmarks || []).filter((b) => b.id !== id);
     } else {
       this._ebState.annotations.highlights = (this._ebState.annotations.highlights || []).filter((h) => h.id !== id);
-      this._ebRenderChapter();
+      this._ebRenderChapter(this._ebPlace().ratio);
     }
     await this._ebSaveAnnotationsToServer();
     this._ebRenderDrawer();
@@ -949,12 +1001,9 @@ export const ReaderEbook = (Base) => class extends Base {
     if (!tab?.fileId || !book) return;
     const chaps = book.chapters || [];
     const chIdx = this._ebState.chapterIdx || 0;
-    const chCount = Math.max(1, chaps.length);
-    const ratio = this._ebCanvas.scrollHeight > this._ebCanvas.clientHeight
-      ? this._ebCanvas.scrollTop / Math.max(1, this._ebCanvas.scrollHeight - this._ebCanvas.clientHeight)
-      : 0;
-    const total = this.doc?.numPages || chCount;
-    const pageApprox = Math.max(1, Math.min(total, Math.round(((chIdx + 1) / chCount) * total)));
+    const { ratio, done } = this._ebPlace();
+    const total = this.doc?.numPages || Math.max(1, chaps.length);
+    const pageApprox = 1 + Math.round(done * (total - 1));
     fetch("/api/library/progress", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(this.token ? { "X-Pdfm-Token": this.token } : {}) },
@@ -962,6 +1011,7 @@ export const ReaderEbook = (Base) => class extends Base {
         file_id: tab.fileId,
         page: pageApprox,
         total,
+        percent: Math.round(done * 100),
         chapter: chIdx,
         ebook_pos: { chapter: chIdx, ratio: Number(ratio.toFixed(3)) },
       }),

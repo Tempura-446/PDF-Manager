@@ -20,7 +20,6 @@ import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
-import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
@@ -125,16 +124,20 @@ object MobilePdfTools {
         val tmpMid = File(context.cacheDir, "ann_mid_${System.nanoTime()}.pdf")
         val tmpOut = File(context.cacheDir, "ann_out_${System.nanoTime()}.pdf")
         var totalDrawn = 0
+        val redacted = redactionsByPage.filterValues { it.isNotEmpty() }
+        var protection: PdfProtection? = null
         try {
             val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
             doc.use { pd ->
+                protection = PdfProtection.of(pd, tmpIn, password)
                 if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
                 val allPages = (strokesByPage.keys + textStampsByPage.keys + stickyNotesByPage.keys).sorted()
                 for (pageIdx in allPages) {
                     if (pageIdx !in 0 until pd.numberOfPages) continue
                     val strokes = strokesByPage[pageIdx].orEmpty()
                     val stamps = textStampsByPage[pageIdx].orEmpty()
-                    val notes = stickyNotesByPage[pageIdx].orEmpty()
+                    // (a note on a page that becomes a picture is added after that)
+                    val notes = if (pageIdx in redacted) emptyList() else stickyNotesByPage[pageIdx].orEmpty()
                     if (strokes.isEmpty() && stamps.isEmpty() && notes.isEmpty()) continue
                     val page = pd.getPage(pageIdx)
                     val box = page.cropBox ?: page.mediaBox
@@ -197,53 +200,33 @@ object MobilePdfTools {
                             }
 
                             for (stamp in stamps) {
-                                val safe = stamp.text.replace(Regex("[^\\x20-\\x7E]"), "?").trim()
-                                if (safe.isEmpty()) continue
+                                val typed = PdfLabel.typed(stamp.text)
+                                if (typed.isEmpty()) continue
                                 val fontSize = (stamp.fontSizeNorm * dispW).coerceIn(8f, 48f)
-                                cs.saveGraphicsState()
-                                cs.setNonStrokingColor(
-                                    Color.red(stamp.colorInt),
-                                    Color.green(stamp.colorInt),
-                                    Color.blue(stamp.colorInt)
+                                val at = Matrix.getRotateInstance(
+                                    Math.toRadians(rot.toDouble()),
+                                    mapX(stamp.xNorm, stamp.yNorm),
+                                    mapY(stamp.xNorm, stamp.yNorm),
                                 )
-                                cs.beginText()
-                                cs.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
-                                val sx = mapX(stamp.xNorm, stamp.yNorm)
-                                val sy = mapY(stamp.xNorm, stamp.yNorm)
-                                if (rot == 0) {
-                                    cs.newLineAtOffset(sx, sy)
-                                } else {
-                                    val rad = Math.toRadians(rot.toDouble())
-                                    val mat = com.tom_roush.pdfbox.util.Matrix.getRotateInstance(rad, sx, sy)
-                                    cs.setTextMatrix(mat)
-                                }
-                                cs.showText(safe)
-                                cs.endText()
-                                cs.restoreGraphicsState()
+                                PdfLabel(pd, typed).draw(cs, at, fontSize, stamp.colorInt)
                                 totalDrawn++
                             }
                         }
                     }
 
                     for (note in notes) {
-                        val ann = PDAnnotationText().apply {
-                            name = PDAnnotationText.NAME_COMMENT
-                            titlePopup = "ZPDF Note"
-                            contents = note.text
-                            color = PDColor(floatArrayOf(0.98f, 0.80f, 0.08f), PDDeviceRGB.INSTANCE)
-                            val nx = mapX(note.xNorm, note.yNorm)
-                            val ny = mapY(note.xNorm, note.yNorm)
-                            rectangle = PDRectangle(nx - 10f, ny - 10f, 20f, 20f)
-                        }
-                        page.annotations.add(ann)
+                        addNote(page, mapX(note.xNorm, note.yNorm), mapY(note.xNorm, note.yNorm), note.text)
                         totalDrawn++
                     }
                 }
-                pd.save(if (redactionsByPage.isNotEmpty()) tmpMid else tmpOut)
+                if (redacted.isEmpty()) protection?.applyTo(pd)
+                pd.save(if (redacted.isEmpty()) tmpOut else tmpMid)
             }
 
-            if (redactionsByPage.isNotEmpty()) {
-                totalDrawn += flattenRedactedPages(tmpMid, tmpOut, redactionsByPage)
+            if (redacted.isNotEmpty()) {
+                val notes = stickyNotesByPage.filterKeys { it in redacted }
+                totalDrawn += flattenRedactedPages(tmpMid, tmpOut, redacted, notes, protection)
+                totalDrawn += notes.values.sumOf { it.size }
             }
             copyFileToUri(context, tmpOut, destUri)
         } finally {
@@ -254,6 +237,20 @@ object MobilePdfTools {
         return totalDrawn
     }
 
+    private fun addNote(page: PDPage, x: Float, y: Float, text: String) {
+        val note = PDAnnotationText().apply {
+            name = PDAnnotationText.NAME_COMMENT
+            titlePopup = "ZPDF Note"
+            contents = text
+            color = PDColor(floatArrayOf(0.98f, 0.80f, 0.08f), PDDeviceRGB.INSTANCE)
+            rectangle = PDRectangle(x - 10f, y - 10f, 20f, 20f)
+        }
+        page.annotations.add(note)
+    }
+
+    /** One page as a picture, and its size on paper in points. */
+    internal class PagePicture(val bitmap: Bitmap, val widthPt: Float, val heightPt: Float)
+
     /**
      * Permanently destroy underlying text/graphics on pages with [RedactionBox] regions
      * by rasterizing those pages at crisp 2.5x resolution, burning solid opaque #000000 boxes
@@ -263,68 +260,89 @@ object MobilePdfTools {
         srcFile: File,
         outFile: File,
         redactionsByPage: Map<Int, List<RedactionBox>>,
+        notesByPage: Map<Int, List<StickyNote>>,
+        protection: PdfProtection?,
     ): Int {
-        var boxCount = 0
         var pfd: ParcelFileDescriptor? = null
         var renderer: PdfRenderer? = null
         try {
             pfd = ParcelFileDescriptor.open(srcFile, ParcelFileDescriptor.MODE_READ_ONLY)
             renderer = PdfRenderer(pfd)
-            PDDocument.load(srcFile).use { srcDoc ->
-                PDDocument().use { dstDoc ->
-                    val blackPaint = Paint().apply {
-                        color = Color.BLACK
-                        style = Paint.Style.FILL
-                    }
-                    for (i in 0 until srcDoc.numberOfPages) {
-                        val boxes = redactionsByPage[i].orEmpty()
-                        if (boxes.isEmpty() || i >= renderer.pageCount) {
-                            dstDoc.importPage(srcDoc.getPage(i))
-                            continue
-                        }
-                        val rPage = renderer.openPage(i)
-                        val ptW: Float
-                        val ptH: Float
-                        val imgObj = try {
-                            ptW = rPage.width.toFloat().coerceAtLeast(72f)
-                            ptH = rPage.height.toFloat().coerceAtLeast(72f)
-                            val scale = (2200f / max(ptW, ptH)).coerceIn(0.1f, 2.5f)
-                            val bmpW = (ptW * scale).toInt().coerceAtLeast(100)
-                            val bmpH = (ptH * scale).toInt().coerceAtLeast(100)
-                            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-                            try {
-                                val c = Canvas(bmp)
-                                c.drawColor(Color.WHITE)
-                                rPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                for (rb in boxes) {
-                                    c.drawRect(
-                                        rb.leftNorm * bmpW,
-                                        rb.topNorm * bmpH,
-                                        rb.rightNorm * bmpW,
-                                        rb.bottomNorm * bmpH,
-                                        blackPaint,
-                                    )
-                                    boxCount++
-                                }
-                                JPEGFactory.createFromImage(dstDoc, bmp, 0.92f)
-                            } finally {
-                                if (!bmp.isRecycled) bmp.recycle()
-                            }
-                        } finally {
-                            rPage.close()
-                        }
-                        val newPage = PDPage(PDRectangle(ptW, ptH))
-                        dstDoc.addPage(newPage)
-                        PDPageContentStream(dstDoc, newPage).use { cs ->
-                            cs.drawImage(imgObj, 0f, 0f, ptW, ptH)
-                        }
-                    }
-                    dstDoc.save(outFile)
+            val pages = renderer
+            return replaceRedactedPages(srcFile, outFile, redactionsByPage, notesByPage, protection) { i ->
+                pages.openPage(i).use { page ->
+                    val ptW = page.width.toFloat().coerceAtLeast(72f)
+                    val ptH = page.height.toFloat().coerceAtLeast(72f)
+                    val scale = (2200f / max(ptW, ptH)).coerceIn(0.1f, 2.5f)
+                    val bmp = Bitmap.createBitmap(
+                        (ptW * scale).toInt().coerceAtLeast(100),
+                        (ptH * scale).toInt().coerceAtLeast(100),
+                        Bitmap.Config.ARGB_8888,
+                    )
+                    Canvas(bmp).drawColor(Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    PagePicture(bmp, ptW, ptH)
                 }
             }
         } finally {
             try { renderer?.close() } catch (_: Exception) {}
             try { pfd?.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Write [srcFile] to [outFile] with every page in [redactionsByPage] replaced by its
+     * [picture] with the boxes on it. Nothing of those pages stays in the file.
+     */
+    internal fun replaceRedactedPages(
+        srcFile: File,
+        outFile: File,
+        redactionsByPage: Map<Int, List<RedactionBox>>,
+        notesByPage: Map<Int, List<StickyNote>>,
+        protection: PdfProtection?,
+        picture: (Int) -> PagePicture,
+    ): Int {
+        var boxCount = 0
+        val black = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.FILL
+        }
+        PDDocument.load(srcFile).use { srcDoc ->
+            PDDocument().use { dstDoc ->
+                val copy = PdfPageCopy(srcDoc, dstDoc)
+                for (i in 0 until srcDoc.numberOfPages) {
+                    val boxes = redactionsByPage[i].orEmpty()
+                    if (boxes.isEmpty()) {
+                        copy.add(i)
+                        continue
+                    }
+                    val shown = picture(i)
+                    val image = try {
+                        val c = Canvas(shown.bitmap)
+                        val w = shown.bitmap.width
+                        val h = shown.bitmap.height
+                        for (rb in boxes) {
+                            c.drawRect(rb.leftNorm * w, rb.topNorm * h, rb.rightNorm * w, rb.bottomNorm * h, black)
+                            boxCount++
+                        }
+                        JPEGFactory.createFromImage(dstDoc, shown.bitmap, 0.92f)
+                    } finally {
+                        if (!shown.bitmap.isRecycled) shown.bitmap.recycle()
+                    }
+                    val page = PDPage(PDRectangle(shown.widthPt, shown.heightPt))
+                    dstDoc.addPage(page)
+                    PDPageContentStream(dstDoc, page).use { cs ->
+                        cs.drawImage(image, 0f, 0f, shown.widthPt, shown.heightPt)
+                    }
+                    for (note in notesByPage[i].orEmpty()) {
+                        addNote(page, note.xNorm * shown.widthPt, (1f - note.yNorm) * shown.heightPt, note.text)
+                    }
+                    copy.replace(i, page)
+                }
+                copy.finish()
+                protection?.applyTo(dstDoc)
+                dstDoc.save(outFile)
+            }
         }
         return boxCount
     }
@@ -346,16 +364,19 @@ object MobilePdfTools {
         try {
             val src = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
             src.use { pd ->
-                if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
+                val protection = PdfProtection.of(pd, tmpIn, password)
                 PDDocument().use { dst ->
+                    val copy = PdfPageCopy(pd, dst)
                     for (op in ops) {
                         if (op.sourcePageIndex !in 0 until pd.numberOfPages) continue
-                        val imported = dst.importPage(pd.getPage(op.sourcePageIndex))
+                        val imported = copy.add(op.sourcePageIndex)
                         if (op.extraRotationDeg % 360 != 0) {
                             imported.rotation = (imported.rotation + op.extraRotationDeg) % 360
                         }
                     }
                     require(dst.numberOfPages > 0) { "No valid pages to save" }
+                    copy.finish()
+                    protection?.applyTo(dst)
                     dst.save(tmpOut)
                 }
             }
@@ -430,10 +451,12 @@ object MobilePdfTools {
             PDDocument.load(tmpIn).use { src ->
                 val indices = parsePageSpec(pageSpec, src.numberOfPages)
                 require(indices.isNotEmpty()) { "No valid pages in \"$pageSpec\" (1–${src.numberOfPages})" }
+                val protection = PdfProtection.of(src, tmpIn, null)
                 PDDocument().use { dst ->
-                    for (idx in indices) {
-                        dst.importPage(src.getPage(idx))
-                    }
+                    val copy = PdfPageCopy(src, dst)
+                    for (idx in indices) copy.add(idx)
+                    copy.finish()
+                    protection?.applyTo(dst)
                     dst.save(tmpOut)
                 }
                 copyFileToUri(context, tmpOut, destUri)
@@ -677,7 +700,7 @@ object MobilePdfTools {
         try {
             val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
             doc.use { pd ->
-                if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
+                val protection = PdfProtection.of(pd, tmpIn, password)
                 val form = pd.documentCatalog?.acroForm ?: throw IllegalStateException("This PDF has no fillable form fields.")
                 for ((fqn, v) in values) {
                     val field = form.getField(fqn) ?: continue
@@ -717,6 +740,7 @@ object MobilePdfTools {
                 if (flatten) {
                     try { form.flatten() } catch (_: Exception) {}
                 }
+                protection?.applyTo(pd)
                 pd.save(tmpOut)
             }
             copyFileToUri(context, tmpOut, destUri)
@@ -746,7 +770,7 @@ object MobilePdfTools {
             val origBytes = tmpIn.length()
             val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
             doc.use { pd ->
-                if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
+                val protection = PdfProtection.of(pd, tmpIn, password)
                 for (page in pd.pages) {
                     val res = page.resources ?: continue
                     val names = res.xObjectNames?.toList() ?: continue
@@ -781,6 +805,7 @@ object MobilePdfTools {
                         }
                     }
                 }
+                protection?.applyTo(pd)
                 pd.save(tmpOut)
             }
             val newBytes = tmpOut.length()
@@ -837,8 +862,8 @@ object MobilePdfTools {
         colorInt: Int = Color.parseColor("#64748B"),
         password: String? = null,
     ): Int {
-        val safe = watermarkText.replace(Regex("[^\\x20-\\x7E]"), "").trim()
-        require(safe.isNotEmpty()) { "Watermark text cannot be empty" }
+        val typed = PdfLabel.typed(watermarkText)
+        require(typed.isNotEmpty()) { "Watermark text cannot be empty" }
         DocumentOpener.ensurePdfBox(context)
         val tmpIn = copyToTemp(context, srcUri, "wm_in", ".pdf")
         val tmpOut = File(context.cacheDir, "wm_out_${System.nanoTime()}.pdf")
@@ -846,9 +871,9 @@ object MobilePdfTools {
         try {
             val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
             doc.use { pd ->
-                if (pd.isEncrypted) pd.isAllSecurityToBeRemoved = true
+                val protection = PdfProtection.of(pd, tmpIn, password)
                 pageCount = pd.numberOfPages
-                val font = PDType1Font.HELVETICA_BOLD
+                val label = PdfLabel(pd, typed)
                 for (i in 0 until pd.numberOfPages) {
                     val page = pd.getPage(i)
                     val box = page.cropBox ?: page.mediaBox
@@ -857,9 +882,8 @@ object MobilePdfTools {
                     val ox = box.lowerLeftX
                     val oy = box.lowerLeftY
                     val targetW = pw * 0.68f
-                    val baseW = (font.getStringWidth(safe) / 1000f).coerceAtLeast(0.5f)
-                    val fontSize = (targetW / baseW).coerceIn(20f, 84f)
-                    val textW = baseW * fontSize
+                    val fontSize = (targetW / label.width).coerceIn(20f, 84f)
+                    val textW = label.width * fontSize
                     val cx = ox + pw / 2f
                     val cy = oy + ph / 2f
                     val angle = Math.toRadians(38.0)
@@ -876,17 +900,13 @@ object MobilePdfTools {
                             nonStrokingAlphaConstant = opacity.coerceIn(0.06f, 0.85f)
                         }
                         cs.setGraphicsStateParameters(gs)
-                        cs.setNonStrokingColor(Color.red(colorInt), Color.green(colorInt), Color.blue(colorInt))
-                        cs.beginText()
-                        cs.setFont(font, fontSize)
                         val m = Matrix.getRotateInstance(angle, cx, cy)
                         m.concatenate(Matrix.getTranslateInstance(-textW / 2f, -fontSize / 3f))
-                        cs.setTextMatrix(m)
-                        cs.showText(safe)
-                        cs.endText()
+                        label.draw(cs, m, fontSize, colorInt)
                         cs.restoreGraphicsState()
                     }
                 }
+                protection?.applyTo(pd)
                 pd.save(tmpOut)
             }
             copyFileToUri(context, tmpOut, destUri)

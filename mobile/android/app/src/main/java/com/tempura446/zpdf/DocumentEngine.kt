@@ -479,13 +479,13 @@ class PdfOfflineDocument private constructor(
                 DocumentOpener.ensurePdfBox(appContext)
                 PDDocument.load(cacheFile).use { src ->
                     PDDocument().use { dst ->
+                        val copy = PdfPageCopy(src, dst)
                         val count = src.numberOfPages
                         for (idx in pageIndices) {
-                            if (idx in 0 until count) {
-                                dst.importPage(src.getPage(idx))
-                            }
+                            if (idx in 0 until count) copy.add(idx)
                         }
                         if (dst.numberOfPages <= 0) return@synchronized false
+                        copy.finish()
                         dst.save(out)
                         out.flush()
                         true

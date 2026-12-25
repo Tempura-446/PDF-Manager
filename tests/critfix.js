@@ -223,14 +223,14 @@ const fs = require("fs");
         if (w === 1180) await shot(page, `${theme}-1180-annotate-bar`);
         if (w === 1280 && theme === "light") {
           // More tools from the keyboard: arrows open and move, Escape closes (focus back), Enter picks.
-          await page.focus(".rd-moretools");
+          await page.focus(".rd-moretools:not(.rd-morebar)");
           await page.keyboard.press("ArrowDown");
           const menu = () => page.evaluate(() => ({
-            open: !document.querySelector(".rd-toolsmenu").hidden, expanded: document.querySelector(".rd-moretools").getAttribute("aria-expanded"),
+            open: !document.querySelector(".rd-toolsmenu[role=menu]").hidden, expanded: document.querySelector(".rd-moretools:not(.rd-morebar)").getAttribute("aria-expanded"),
             focus: document.activeElement.textContent.trim(), role: document.activeElement.getAttribute("role"),
-            items: [...document.querySelectorAll(".rd-toolsmenu [role=menuitemradio]")].map((x) => x.textContent.trim()),
-            button: document.querySelector(".rd-moretools").textContent.trim(), on: document.querySelector(".rd-moretools").classList.contains("on"),
-            label: document.querySelector(".rd-moretools").getAttribute("aria-label"),
+            items: [...document.querySelectorAll(".rd-toolsmenu[role=menu] [role=menuitemradio]")].map((x) => x.textContent.trim()),
+            button: document.querySelector(".rd-moretools:not(.rd-morebar)").textContent.trim(), on: document.querySelector(".rd-moretools:not(.rd-morebar)").classList.contains("on"),
+            label: document.querySelector(".rd-moretools:not(.rd-morebar)").getAttribute("aria-label"),
           }));
           out.menuOpen = await menu();
           await shot(page, "light-1180-more-tools-menu");
@@ -242,7 +242,7 @@ const fs = require("fs");
           out.menuEsc = await menu();
           out.menuEsc.barOpen = await page.isVisible(".rd-annotbar");
           await page.keyboard.press("Enter");
-          await page.waitForSelector(".rd-toolsmenu:not([hidden])");
+          await page.waitForSelector(".rd-toolsmenu[role=menu]:not([hidden])");
           await page.keyboard.press("Home");
           for (let i = 0; i < 2; i++) await page.keyboard.press("ArrowDown");  // Underline, Strike out, Shapes
           await page.keyboard.press("Enter");

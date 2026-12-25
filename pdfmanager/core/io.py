@@ -14,6 +14,7 @@ logging.getLogger("pypdf.generic._link").addFilter(
 
 from pdfmanager import progress
 from pdfmanager.core.carry import carry_over
+from pdfmanager.core.pagecopy import append_pages
 from pdfmanager.engines import _mended, atomic_write_file, keep_size, open_pdf, open_pikepdf  # noqa: F401
 from pdfmanager.errors import PdfCorruptError, PdfManagerError, PdfPasswordError  # noqa: F401
 from pdfmanager.pageranges import parse_page_ranges
@@ -110,7 +111,7 @@ def _writer_from_pages(reader, indices, whole=False):
     writer = PdfWriter()
     indices = list(indices)
     unique = list(dict.fromkeys(indices))  # each page once, in order of first use
-    writer.append(reader, pages=unique)
+    append_pages(writer, reader, unique)
     if len(unique) < len(indices):
         _reorder_pages(writer, [unique.index(i) for i in indices])  # the copies
     if reader.metadata:

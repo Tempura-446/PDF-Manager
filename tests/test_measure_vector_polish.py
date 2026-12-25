@@ -247,12 +247,14 @@ def test_reader_measure_and_shape_polish_e2e(tmp_path, monkeypatch):
 
             # Open Scale bar and verify Circle tool + Snap filter popover
             page.locator(".rd-scale-btn").click()
+            page.locator(".rd-scalebar .rd-morebar").click()  # (no room for it in this window)
             circle_btn = page.locator("button[data-measure='circle']")
             circle_btn.wait_for(state="visible", timeout=5000)
             circle_btn.click()
             assert circle_btn.get_attribute("aria-pressed") == "true"
 
-            snap_btn = page.locator(".rd-scalebar button[aria-haspopup='true']")
+            page.locator(".rd-scalebar .rd-morebar").click()
+            snap_btn = page.locator(".rd-morepanel button[aria-haspopup='true']")
             snap_btn.click()
             snap_menu = page.locator(".rd-snapmenu")
             snap_menu.wait_for(state="visible", timeout=5000)
@@ -266,8 +268,9 @@ def test_reader_measure_and_shape_polish_e2e(tmp_path, monkeypatch):
 
             # Open Annotate -> More tools -> Shapes and verify dash & fill selects
             page.locator("button[title*='Annotate']").first.click()
-            page.locator(".rd-moretools").click()
+            page.locator(".rd-annotbar .rd-moretools:not(.rd-morebar)").click()
             page.locator("button[data-mode='SHAPE']").click()
+            page.locator(".rd-annotbar .rd-morebar").click()
             dash_sel = page.locator("select[aria-label='Line style']")
             fill_sel = page.locator("select[aria-label='Shape fill']")
             dash_sel.wait_for(state="visible", timeout=5000)

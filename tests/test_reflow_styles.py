@@ -29,7 +29,11 @@ TWO = [[("Our workshop finished the cabinet order this week, and", PLAIN, None)]
        [("the doors were given two coats of hard wax oil for anyone", PLAIN, None)],
        [("who wants them.", PLAIN, None)],
        [("Note:", BOLD, None), (" please keep the doors away from direct heat for", PLAIN, None)],
-       [("two weeks while the oil cures.", PLAIN, None)]]
+       [("two weeks while the oil cures.", PLAIN, None)],
+       # Further down, clear of the first one's box:
+       *[[]] * 8,
+       [("The keys are with the neighbours on the left, who are at home", PLAIN, None)],
+       [("most evenings.", PLAIN, None)]]
 
 
 def styled(path, lines=LINES):
@@ -382,6 +386,18 @@ def test_the_paragraph_editor_in_a_browser(tmp_path):
     assert out["second"] == "Note: please keep the doors away from direct heat for two weeks while the oil cures.", out["second"]
     assert out["first"] == ("Our workshop finished the cabinet order this week, and the doors were given two "
                             "coats of hard wax oil for anyone who wants them."), out["first"]
+    assert out["last"] == out["first"]
+    assert out["upto"] == "\n\n".join([out["first"], out["second"], "The keys are with the neighbours on the left, who are at home most evenings."]), out["upto"]
+    (tmp_path / "kept.pdf").write_bytes(base64.b64decode(out["kept"]))
+    said = [w[0] for w in words(tmp_path / "kept.pdf")]
+    assert said.count("Yes:") == said.count("workshop") == said.count("evenings.") == 1, said
+    # Paragraphs changed together: every word is in the saved file, once.
+    assert out["both"] == out["upto"]
+    (tmp_path / "together.pdf").write_bytes(base64.b64decode(out["together"]))
+    said = [w[0] for w in words(tmp_path / "together.pdf")]
+    at = said.index("Yes:")
+    asked = ("Yes: " + out["both"]).split()
+    assert said[at:at + len(asked)] == asked and said.count("workshop") == said.count("evenings.") == 1, said
 
 
 def embedded(path):

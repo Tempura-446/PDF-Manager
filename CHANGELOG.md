@@ -4,6 +4,41 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.7.3
+
+An audit of the whole of ZPDF 3.7.2 (the app, its tools and the Android app) found 25 bugs; fixing them brought up a few more. All are fixed here.
+
+**If you used the Android app to delete pages, take pages out or black out text, and gave the files to others:** the old pages could still be in the file when a page you kept has a link or a note. No reader shows them, but they could be dug out. Do it again from the original, with this version or on the desktop. Files made with the desktop app aren't affected.
+
+Android:
+
+- **Removed pages are really gone (`PdfPageCopy.kt`)**, and the finished file is searched for them before it's saved. Pages taken out keep fonts and pictures they share with the rest of the document; some lost them.
+- **Back and the close button ask before they throw away** scanned pages or what you drew, typed or covered; dark mode, split screen and Android closing the app in the background keep them.
+- **A password stays on a protected PDF** when you save marks, forms or page changes.
+- **Typed text and watermarks keep every letter (`PdfLabel.kt`)**: "José" was saved as "Jos?".
+
+Reader and Bookshelf:
+
+- **Word files, pictures, CSV, web pages, e-books and comics opened in the reader work in every tool.** The file panel and the Recent list called them unreadable and offered to repair them.
+- **Add text, Draw and Highlight use the colour and size the bar shows.** They were black, or yellow, until you picked a colour again.
+- **The measuring and drawing bars fit your window.** On a laptop the list of measurements, Delete and Close were off the screen. What has no room is now behind "More" or "Style". Save, Undo and Scale are no longer cut either.
+- **Connect Phone works in the installed app**: a switch in its window lets phones on your Wi-Fi in. It's off until you turn it on, and off again at the next start.
+- **Edit text with several paragraphs** (Shift+click on a second one) wrote some words twice, and dropped what you had typed in the first. A click on a paragraph's short last line opens the whole paragraph.
+- **How far you've read** starts at 0% and ends at 100%; a file of one page isn't "finished" because you opened it. A book opens again at the place where you stopped, not at the start of the chapter, and stays there when you highlight something or change the letters.
+- **Book View**: no "null" above a book without a cover, the page counter no longer covers the chapter buttons, and the buttons and keys for pages rest while the book is open.
+- **Bookshelf**: no broken pictures while covers load, and the hint on an empty shelf has room.
+- R pressed just after clicking another tab turns that tab, also when it takes a moment to open.
+
+Tools and files:
+
+- **Deleting, extracting and splitting pages** works in magazines and journals with reading paths ("articles"), and a picture that only a removed page shows leaves the file with it (`core/pagecopy.py`).
+- **Redact also cleans and checks the hidden description kept inside pictures** (`redact.py`).
+- **Text comments brought in from a file keep their colour** (`comments.py`).
+- **Comparing two sets of sheets** always gives a result, also when sheets were only added or removed, or nothing changed (`sheetsets.py`).
+- **Save** works for very long file names, keeps coloured tags on a Mac and a link that leads to the file, and is safe if the power fails at that moment. Files made by the tools on a Mac or Linux can be read by others as usual (`engines.py`).
+- **For administrators**: updates come from the folder set by the rule "Offline update channel folder", which did nothing so far.
+- An odd search can't freeze the app any more, a wrong file chosen as language pack is explained, and messages name files without a stray slash.
+
 ## 3.7.2
 
 A second review, this time of 3.7.1, found 11 bugs; fixing them brought up four more. All are fixed here.

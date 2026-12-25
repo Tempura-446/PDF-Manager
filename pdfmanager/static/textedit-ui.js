@@ -168,7 +168,10 @@ export const TextEditing = (Base) => class extends Base {
       ? this.#lineOf(span, pageEl, e.clientX, e.clientY) : this.#lineOf(null, pageEl, e.clientX, e.clientY);
     if (line) {
       const at = line.spans.find((it) => it.r.left <= e.clientX && e.clientX <= it.r.right) || line.spans[0];
-      const extra = e.shiftKey && this._openPara?.pageNumber === pageNumber && this._openPara.span?.isConnected
+      // Shift+click with a paragraph's box open takes the paragraphs up to this one in
+      // too. (Words typed in that box are kept: the press didn't take its focus away.)
+      if (this.textEditor?.changed()) this.textEditor.finish(true);
+      const extra = e.shiftKey && this.textEditor && this._openPara?.pageNumber === pageNumber && this._openPara.span?.isConnected
         ? this._openPara.span : null;
       this._openTextEditor(at.s, pageEl, pageNumber, e.shiftKey ? "paragraph" : "line", extra);
     } else {
@@ -281,6 +284,14 @@ export const TextEditing = (Base) => class extends Base {
     while (from > 0 && !ends(run[from - 1], run[from])) from--;
     while (to < run.length - 1 && !ends(run[to], run[to + 1])) to++;
     const chosen = run.slice(from, to + 1);
+    if (chosen.length === 1) {
+      // A paragraph's last line can be short: the wider lines above it are its own.
+      const me = lines[at], up = lines.findLastIndex((l, i) => i < at && l.left < me.right && l.right > me.left);
+      if (up >= 0 && Math.abs(lines[up].left - me.left) < me.h && close(lines[up], me)) {
+        const whole = this.#paragraphOf(lines[up].spans[0].s, pageEl);
+        if (whole?.starts.includes(me.spans[0].s)) return whole;
+      }
+    }
     let text = "";
     for (const line of chosen) {
       const words = lineText(line);
@@ -291,6 +302,7 @@ export const TextEditing = (Base) => class extends Base {
       text, left: Math.min(...chosen.map((l) => l.left)), right: Math.max(...chosen.map((l) => l.right)),
       top: chosen[0].top, bottom: chosen.at(-1).bottom, h: lines[at].h, lines: chosen.length,
       first: chosen[0].spans[0].s,  // its first words, for where the box goes
+      starts: chosen.map((l) => l.spans[0].s),  // each line's first words
       // Its longest run of words, for the look (the first can be a bold "Note:").
       main: chosen.flatMap((l) => l.spans).reduce((a, b) => (b.s.textContent.length > a.s.textContent.length ? b : a)).s,
       lead: chosen.length > 1 ? (chosen.at(-1).top - chosen[0].top) / (chosen.length - 1) : lines[at].h * 1.2,
@@ -309,8 +321,11 @@ export const TextEditing = (Base) => class extends Base {
     for (const l of this.#pageLines(pageEl)) {
       if (l.top < topY - 2 || l.bottom > botY + 2) continue;
       if (l.right <= colLeft || l.left >= colRight) continue;
+      if (seen.has(l.spans[0].s)) continue;  // in a paragraph already taken
       const p = this.#paragraphOf(l.spans[0].s, pageEl);
-      if (p && !seen.has(p.first)) { seen.add(p.first); paras.push(p); }
+      if (!p || p.starts.some((s) => seen.has(s))) continue;
+      p.starts.forEach((s) => seen.add(s));
+      paras.push(p);
     }
     if (paras.length < 2) return pB;
     paras.sort((a, b) => a.top - b.top);
@@ -319,7 +334,7 @@ export const TextEditing = (Base) => class extends Base {
       left: Math.min(...paras.map((p) => p.left)), right: Math.max(...paras.map((p) => p.right)),
       top: paras[0].top, bottom: paras.at(-1).bottom,
       h: paras[0].h, lines: paras.reduce((n, p) => n + p.lines, 0) + paras.length - 1,
-      first: paras[0].first, main: paras[0].main, lead: paras[0].lead,
+      first: paras[0].first, starts: paras.flatMap((p) => p.starts), main: paras[0].main, lead: paras[0].lead,
     };
   }
 
@@ -738,11 +753,12 @@ export const TextEditing = (Base) => class extends Base {
 
   #startEditing(box, field, pageEl, original, apply, restyled = null) {
     let done = false;
+    const changed = () => (field.value !== original || !!restyled?.()) && !!(original || field.value.trim());
     const finish = (keep) => {
       if (done) return;
       done = true;
       if (this.textEditor?.box === box) this.textEditor = null;
-      if (keep && (field.value !== original || restyled?.()) && (original || field.value.trim())) {
+      if (keep && changed()) {
         // The typed words stay showing where they go until the page is
         // drawn again with them, so nothing flickers back to the old ones.
         box.classList.add("rd-pending");
@@ -761,7 +777,7 @@ export const TextEditing = (Base) => class extends Base {
     });
     field.addEventListener("blur", () => setTimeout(() => { if (!done && !box.contains(document.activeElement)) finish(true); }));
     pageEl.append(box);
-    this.textEditor = { box, finish };
+    this.textEditor = { box, finish, changed };
     field.focus();
     field.select();
   }

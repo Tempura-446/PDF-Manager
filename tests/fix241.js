@@ -232,6 +232,18 @@ const { chromium } = require("playwright");
         await page.waitForFunction((i) => reader.doc && reader.activeTab === reader.tabs[i] && reader.loading.hidden, other - 1, { timeout: 20000 });
         await page.waitForTimeout(500);
       }
+      // R pressed while the clicked tab is on its way: the one left is gone, the new one not there yet.
+      out.turnMeanwhile = await page.evaluate(async () => {
+        const other = 1 - reader.tabs.indexOf(reader.activeTab);
+        document.querySelectorAll(".rd-doctab .rd-doctab-name")[other].click();
+        const until = async (ready) => { for (const t = Date.now(); !ready() && Date.now() - t < 20000;) await new Promise((r) => setTimeout(r)); };
+        await until(() => !reader.doc);
+        const between = !reader.doc;
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
+        await until(() => reader.doc && reader.activeTab === reader.tabs[other] && reader.loading.hidden);
+        await new Promise((r) => setTimeout(r, 800));
+        return { between, other, shown: reader.pdfViewer.pagesRotation };
+      });
       await ctx.close();
     }
   } catch (e) {

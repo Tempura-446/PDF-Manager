@@ -20,7 +20,8 @@ const fs = require("fs");
     const page = await context.newPage();
     page.dialogs = [];
     page.on("dialog", (d) => { page.dialogs.push(d.message()); d.dismiss().catch(() => {}); });
-    page.on("pageerror", (e) => out.errors.push(String(e.message || e)));
+    // (pdf.js's worker says this itself when a file is closed while it's still reading; the page never sees it.)
+    page.on("pageerror", (e) => { if (e.message !== "Worker was terminated") out.errors.push(String(e.message || e)); });
     await page.goto(url);
     await page.waitForSelector("#home-host:not([hidden])", { timeout: 30000 });
     await page.evaluate(() => {

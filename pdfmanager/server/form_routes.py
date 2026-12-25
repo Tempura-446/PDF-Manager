@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pdfmanager import filefacts
 from pdfmanager.server.common import UserError, _bool, _keep_protected, _parse_multipart, _safe_name, lazy_module
+from pdfmanager.server.turbo_routes import _resolve_opened_pdf
 
 formdetect = lazy_module("pdfmanager.formdetect")
 forms = lazy_module("pdfmanager.forms")
@@ -41,6 +42,8 @@ class FormRoutesMixin:
             if path is None:
                 path = Path(tmp) / "file.pdf"
                 path.write_bytes(uploads[0][2])
+            elif not fields.get("pages"):
+                path = _resolve_opened_pdf(opened, tmp)
             pages = None
             if fields.get("pages"):  # e.g. "1-2": the reader's quick look at the first pages
                 try:
@@ -72,7 +75,7 @@ class FormRoutesMixin:
         with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
             out = Path(tmp) / "fillable.pdf"
             if opened is not None:
-                src = opened
+                src = _resolve_opened_pdf(opened, tmp)
             else:
                 src = Path(tmp) / "file.pdf"
                 src.write_bytes(uploads[0][2])

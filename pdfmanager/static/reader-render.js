@@ -640,7 +640,14 @@ export const ReaderRender = (Base) => class extends Base {
         if (!overlayActive) this.pdfViewer.update?.();
       });
     }).observe(this.main);
-    eventBus.on("annotationeditoruimanager", ({ uiManager }) => { this.uiManager = uiManager; this._applyAnnotParams(); });
+    let ready = null;  // the document whose tools have the bar's colour and sizes
+    eventBus.on("annotationeditoruimanager", ({ uiManager }) => { this.uiManager = uiManager; ready = null; this._applyAnnotParams(); });
+    // (pdf.js knows its tools, and takes their settings, only once a page has been laid out for them.)
+    eventBus.on("annotationeditorlayerrendered", ({ error }) => {
+      if (error || !this.uiManager || ready === this.uiManager) return;
+      ready = this.uiManager;
+      this._applyAnnotParams();
+    });
     // pdf.js asks to switch tools itself, e.g. after a picture is pasted, or
     // for a click (double-click on one in the file) on an annotation with no
     // tool on: that one is then picked, to move, resize or delete.
@@ -830,7 +837,7 @@ export const ReaderRender = (Base) => class extends Base {
     const page = this.pdfViewer.currentPageNumber || 1;
     const total = this.pdfViewer.pagesCount || this.doc.numPages || 1;
     const maxPage = Math.max(page, Number(prev.maxPage) || 1);
-    const percent = Math.min(100, Math.round((page / Math.max(1, total)) * 100));
+    const percent = Math.min(100, Math.round(((page - 1) / Math.max(1, total - 1)) * 100));
     store.set(key, {
       page,
       scale: this.pdfViewer.currentScaleValue,
@@ -841,7 +848,7 @@ export const ReaderRender = (Base) => class extends Base {
       updatedAt: Date.now(),
     });
     const fileId = this.activeTab?.fileId;
-    if (fileId) {
+    if (fileId && !this._ebState?.active) {
       clearTimeout(this._progressTimer);
       const payload = {
         file_id: fileId,

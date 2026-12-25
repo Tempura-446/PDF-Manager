@@ -15,6 +15,7 @@ import hashlib
 import io
 import logging
 import queue
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -461,6 +462,12 @@ def _transform_rect_norm(
     }
 
 
+def _searchable(query):
+    """The words to look for, without characters that aren't text: PDFium
+    takes a NUL for the end, and looking for nothing never ends."""
+    return re.sub(r"[\x00-\x08\x0e-\x1f\x7f]", "", str(query or "")).strip()
+
+
 def search_page_text(
     pdf_path,
     page_num: int = 1,
@@ -476,7 +483,7 @@ def search_page_text(
     st = p.stat()
     req_page = max(1, int(page_num or 1))
     rot = _normalize_rotation(rotation)
-    q = str(query or "").strip()
+    q = _searchable(query)
     matches: list[dict] = []
 
     with _acquire_doc(p, st.st_mtime_ns, password=password, pool=pool) as (doc, total_pages):
@@ -534,7 +541,7 @@ def find_next_page(
     containing ``query``, wrapping around once. Returns ``{found, page, total_pages}``."""
     p = Path(pdf_path)
     st = p.stat()
-    q = str(query or "").strip()
+    q = _searchable(query)
     step = -1 if int(direction or 1) < 0 else 1
 
     with _acquire_doc(p, st.st_mtime_ns, password=password, pool=pool) as (doc, total_pages):

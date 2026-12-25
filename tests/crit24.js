@@ -57,8 +57,8 @@ const fs = require("fs");
         const ops = (await (await fetch("/api/operations", { headers: { "X-Pdfm-Token": new URLSearchParams(location.hash.slice(1)).get("token") } })).json()).operations;
         const op = ops.find((o) => o.id === "sign-cert");
         reader.openAnnotate();
-        document.querySelector(".rd-moretools").click();
-        const menu = [...document.querySelectorAll(".rd-toolsmenu [role=menuitemradio]")].map((b) => b.textContent.trim());
+        document.querySelector(".rd-moretools:not(.rd-morebar)").click();
+        const menu = [...document.querySelectorAll(".rd-toolsmenu[role=menu] [role=menuitemradio]")].map((b) => b.textContent.trim());
         reader.closeAnnotate();
         return { label: op.label, action: op.action, help: op.help, menu,
           palette: reader.commands().filter((c) => /digital/i.test(c.label)).map((c) => c.label) };

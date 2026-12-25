@@ -170,6 +170,91 @@ export function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+/** Keep the toolbar ``bar`` on one line: controls that have no room move into
+ *  a panel behind a "More" button (there only then), the first of ``rare``
+ *  first, and come back when there's room. ``icons``: whether the bar's tools
+ *  may lose their words before that (the class "tight"). ``tools``: the ones
+ *  of ``rare`` the button names while they're in use; ``stays``: the ones that
+ *  leave the panel open. Returns { button, panel, fit, close }: the button
+ *  goes where the bar wants it, the panel into ``root``. */
+export function onOneLine(bar, root, { rare, tools = [], stays = [], icons = false, name, label: word = "More", icon = "more" }) {
+  const button = el("button", { class: "rd-btn rd-tool rd-moretools rd-morebar", type: "button", hidden: true, "aria-expanded": "false" });
+  const panel = el("div", { class: "rd-menu rd-toolsmenu rd-morepanel", role: "group", "aria-label": name, hidden: true });
+  const spots = new Map();
+  const full = () => bar.scrollWidth > bar.clientWidth + 1;
+  const show = () => {
+    const used = tools.find((t) => t.parentElement === panel && t.getAttribute("aria-pressed") === "true");
+    const label = used ? used.querySelector("span").textContent : word;
+    if (button.dataset.label === label) return;
+    button.dataset.label = label;
+    button.innerHTML = (used ? used.querySelector("svg").outerHTML : svg(icon)) + `<span>${label}</span>` + svg("down");
+    button.classList.toggle("on", !!used);
+    button.setAttribute("aria-label", used ? `${name} (in use: ${label})` : name);
+    button.title = name;
+  };
+  const close = (refocus = false) => {
+    if (panel.hidden) return;
+    panel.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    if (refocus) button.focus();
+  };
+  const back = (item) => { if (item.parentElement === panel) spots.get(item).after(item); };
+  let width = 0;
+  const fit = () => {
+    if (!bar.clientWidth) { close(); return; }
+    if (!spots.size) for (const item of rare) { const spot = document.createComment(""); item.before(spot); spots.set(item, spot); }
+    if (!panel.hidden) {
+      if (bar.clientWidth === width) { show(); return; }  // (nothing moves under the pointer)
+      close();
+    }
+    width = bar.clientWidth;
+    const focused = document.activeElement;
+    for (const item of rare) back(item);
+    button.hidden = true;
+    bar.classList.remove("tight");
+    show();
+    if (full() && icons) bar.classList.add("tight");
+    if (full()) {
+      button.hidden = false;
+      for (const item of rare) {
+        const next = [...panel.children].find((c) => spots.get(c).compareDocumentPosition(spots.get(item)) & Node.DOCUMENT_POSITION_PRECEDING);
+        panel.insertBefore(item, next || null);  // (in the bar's order)
+        show();
+        if (!full()) break;
+      }
+      if (![...panel.children].some((c) => !c.hidden)) button.hidden = true;
+    }
+    if (focused !== document.activeElement && focused?.isConnected) (panel.contains(focused) ? button : focused).focus({ preventScroll: true });
+  };
+  button.addEventListener("click", () => {
+    if (!panel.hidden) { close(); return; }
+    panel.hidden = false;
+    const at = button.getBoundingClientRect(), box = root.getBoundingClientRect();
+    panel.style.top = `${at.bottom - box.top + 6}px`;
+    panel.style.left = `${Math.max(8, Math.min(at.left - box.left, box.width - panel.offsetWidth - 8))}px`;
+    button.setAttribute("aria-expanded", "true");
+    panel.querySelector("button:not([hidden]), select:not([hidden])")?.focus();
+  });
+  panel.addEventListener("click", (e) => {
+    const item = rare.find((r) => r.contains(e.target));
+    if (item && !item.matches("label") && !stays.includes(item)) close(true);
+  });
+  panel.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" || e.target.matches("select")) return;
+    e.preventDefault();
+    const all = [...panel.querySelectorAll("button, select")], step = e.key === "ArrowDown" ? 1 : -1;
+    all[(all.indexOf(document.activeElement) + step + all.length) % all.length].focus();
+  });
+  document.addEventListener("pointerdown", (e) => { if (!panel.contains(e.target) && !button.contains(e.target)) close(); });
+  let asked = 0;
+  const watch = new ResizeObserver(() => { cancelAnimationFrame(asked); asked = requestAnimationFrame(fit); });
+  watch.observe(bar);
+  requestAnimationFrame(() => { for (const child of bar.children) if (child !== button) watch.observe(child); });
+  root.append(panel);
+  return { button, panel, fit, close };
+}
+
 export const isTyping = (e) => /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.target.isContentEditable;
 export const store = {
   get(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch (e) { return fallback; } },

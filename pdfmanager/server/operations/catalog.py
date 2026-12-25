@@ -855,7 +855,7 @@ OPERATIONS = [
     {"id": "compare-sets", "group": "Convert", "label": "Compare sheet sets", "files": "pdf2", "min": 2, "max": 2,
      "help": "Compare two revisions of a drawing set sheet by sheet, matched by sheet number "
              "rather than page order. Lists changed, added and removed sheets and makes a "
-             "visual overlay diff PDF of the changed sheets.",
+             "PDF that shows each of them, old and new laid over each other.",
      "fields": []},
     {"id": "recipe", "group": "Automate", "label": "Recipes", "files": "pdf", "panel": "recipe",
      "help": "Run several tools one after another, e.g. clean up scans → OCR → compress. "

@@ -199,8 +199,10 @@ def check_network_allowed(operation: str = "network access", *, policies: dict |
 
 
 def check_updates_allowed(*, policies: dict | None = None) -> None:
-    """Raise PolicyError if administrator policy disables updates or network access."""
-    if get("disable_updates", False, policies=policies) or get("disable_network", False, policies=policies):
+    """Raise PolicyError if administrator policy disables updates, or network
+    access without giving a folder to take them from instead."""
+    if get("disable_updates", False, policies=policies) or (
+            get("disable_network", False, policies=policies) and not get("offline_update_dir", "", policies=policies)):
         raise PolicyError(
             "Updates are disabled by your organisation's security policy"
         )
@@ -297,7 +299,8 @@ def validated_trust_list_paths(*, policies: dict | None = None) -> list[Path]:
 
 
 def offline_update_candidates(*, policies: dict | None = None) -> list[dict]:
-    """List verified offline update packages from ``offline_update_dir`` (no network)."""
+    """The releases of ZPDF in the folder ``offline_update_dir`` (no network):
+    what update.py installs from when an administrator sets it."""
     folder_str = get("offline_update_dir", "", policies=policies)
     if not folder_str:
         return []
@@ -305,7 +308,7 @@ def offline_update_candidates(*, policies: dict | None = None) -> list[dict]:
     if not folder.is_dir():
         return []
     found = []
-    for zf in sorted(folder.glob("ZPDF-*.zip")):
+    for zf in sorted(f for kind in ("ZPDF-*.zip", "ZPDF-*.dmg", "zpdf_*.deb") for f in folder.glob(kind)):
         sha_file = zf.with_name(zf.name + ".sha256")
         found.append({
             "name": zf.name,

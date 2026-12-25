@@ -21,7 +21,7 @@ export const ReaderNav = (Base) => class extends Base {
     const total = v.pagesCount || this.doc.numPages;  // before layout, pagesCount is 0
     this.pageInput.value = this.labels ? v.currentPageLabel || n : n;
     this.pageCount.textContent = this.labels ? `(${n} of ${total})` : `of ${total}`;
-    const pct = Math.min(100, Math.round((n / Math.max(1, total)) * 100));
+    const pct = Math.round(((n - 1) / Math.max(1, total - 1)) * 100);  // (none on the first page, all on the last)
     this.pageCount.title = total > 1 ? `Reading progress: ${pct}% (page ${n} of ${total})` : "";
     this.prevBtn.disabled = n <= 1;
     this.nextBtn.disabled = n >= total;

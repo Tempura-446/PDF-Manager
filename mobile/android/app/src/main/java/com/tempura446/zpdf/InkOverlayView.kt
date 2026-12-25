@@ -140,6 +140,26 @@ class InkOverlayView(context: Context) : View(context) {
             notesByPage.values.any { it.isNotEmpty() } ||
             redactionsByPage.values.any { it.isNotEmpty() }
 
+    /** Everything drawn, typed, pinned or covered so far. */
+    internal fun marks() = InkMarks(getAllStrokes(), getAllTextStamps(), getAllStickyNotes(), getAllRedactions())
+
+    /** Put back [marks] taken earlier (what's here now goes). */
+    internal fun restore(marks: InkMarks) {
+        clearAll()
+        fun <T> put(from: Map<Int, List<T>>, to: MutableMap<Int, MutableList<T>>, kind: Int) {
+            for ((page, items) in from) {
+                to[page] = items.toMutableList()
+                repeat(items.size) { undoStack.add(page to kind) }
+            }
+        }
+        put(marks.strokes, strokesByPage, 0)
+        put(marks.stamps, stampsByPage, 1)
+        put(marks.notes, notesByPage, 2)
+        put(marks.redactions, redactionsByPage, 3)
+        invalidate()
+        onStrokesChanged?.invoke()
+    }
+
     fun undoLastStroke(): Boolean {
         val idx = undoStack.indexOfLast { it.first == currentPage }
         if (idx >= 0) {

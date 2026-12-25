@@ -84,8 +84,7 @@ def _tidy(message, work):
     if not work:
         return message
     for folder in {str(Path(work)), str(Path(work).resolve())}:
-        message = re.sub(re.escape(folder) + r"[\\/](?:in[\\/]o?\d+|out)[\\/]", "", message)
-        message = message.replace(folder, "")
+        message = re.sub(re.escape(folder) + r"(?:[\\/](?:in[\\/]o?\d+|mended[\\/]\d+|out(?:[\\/]\d+)?|run)(?=[\\/]))?[\\/]?", "", message)
     return message
 
 

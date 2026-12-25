@@ -18,6 +18,7 @@ from pdfmanager.core.io import (
     _own_contents, _reorder_pages, _shared_objects, _write, _writer_from_pages,
     clone_document, drop_unseen_pages, open_pdf,
 )
+from pdfmanager.core.pagecopy import append_pages
 
 def parse_paper_size(spec):
     """Parse 'a4', 'letter', 'a4-landscape', '210x297mm', '8.5x11in' or '600x800'
@@ -219,7 +220,7 @@ def arrange(path, output, plan, inserts=(), password=None):
             pages = list(dict.fromkeys(page for s, page, _ in wanted if s == source))
             if not pages:
                 continue
-            writer.append(reader, pages=pages, import_outline=source == 0)
+            append_pages(writer, reader, pages, import_outline=source == 0)
             for page in pages:
                 where[(source, page)] = len(where)
         _reorder_pages(writer, [where[(source, page)] for source, page, _ in wanted])

@@ -1242,6 +1242,7 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
   gap: 14px;
 }
+.shelf-grid > .start-empty { grid-column: 1 / -1; }
 .shelf-card {
   position: relative;
   display: flex;
@@ -1348,6 +1349,7 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   margin-bottom: 7px;
 }
 .shelf-cover { width: 100%; height: 100%; object-fit: cover; display: block; }
+.shelf-cover:not([src]) { visibility: hidden; }  /* (no broken picture while it's on its way) */
 .shelf-badge {
   position: absolute;
   top: 6px;
@@ -1526,22 +1528,14 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
 }
 .shelf-cite-chip:hover { border-color: var(--accent); color: var(--accent); }
 .shelf-cite-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.qr-pair-modal {
-  max-width: 390px;
-  width: 92vw;
-  border-radius: 14px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--float);
-  padding: 18px;
-}
-.qr-pair-modal::backdrop { background: rgba(0, 0, 0, 0.55); }
-.qr-pair-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-.qr-pair-note { font-size: 12.5px; opacity: 0.8; line-height: 1.45; margin: 0 0 12px; }
-.qr-img-wrap { display: flex; justify-content: center; padding: 10px; background: #fff; border-radius: 10px; margin-bottom: 12px; }
-.qr-url-row { display: flex; gap: 6px; }
-.qr-url-input { flex: 1; font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--input-border); background: transparent; color: inherit; }
+/* Connect Phone: the code on white in both themes, so that a camera reads it. */
+.phone-dialog { width: min(420px, calc(100vw - 32px)); }
+.phone-dialog .dlg-check { margin-top: 6px; }
+.phone-pair { display: flex; flex-direction: column; gap: 12px; }
+.phone-pair[hidden] { display: none; }
+.phone-qr { display: flex; justify-content: center; padding: 14px; background: #fff; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.phone-address { display: flex; gap: 8px; }
+.phone-address input { flex: 1; min-width: 0; height: 34px; padding: 0 11px; border: 1px solid var(--input-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: 400 var(--fs-sm) var(--mono); text-overflow: ellipsis; }
 @media (max-width: 720px) {
   .shelf-head .shelf-filter { margin-left: 0; flex: 1 1 100%; max-width: none; }
 }

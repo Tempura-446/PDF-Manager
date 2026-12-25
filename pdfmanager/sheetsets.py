@@ -385,6 +385,56 @@ def _overlay_image(arr1: np.ndarray, arr2: np.ndarray) -> Image.Image:
     return Image.fromarray(rgb, mode="RGB")
 
 
+def _write_comparison(output, old_name, new_name, found, shown, dpi):
+    """The result of compare_sets as a PDF: the lists, then the sheets."""
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.utils import ImageReader, simpleSplit
+
+    from pdfmanager import compare
+
+    width, height = landscape(A4)
+    margin, strip = 36, 24
+    c = core.pdf_canvas(str(output), pagesize=(width, height))
+    c.setTitle(f"Comparison of {old_name} and {new_name}")
+    c.setCreator("ZPDF")
+    c.setFont("Helvetica-Bold", 20)
+    c.drawString(margin, height - margin - 14, "Sheet comparison")
+    c.setFillColorRGB(*compare.GRAY)
+    compare._write(c, margin, height - margin - 36, f"Older version: {old_name}", 11, width - 2 * margin)
+    compare._write(c, margin, height - margin - 52, f"Newer version: {new_name}", 11, width - 2 * margin)
+    y = height - margin - 72
+    if shown:
+        c.drawString(margin, y, "On the sheets that follow, red is only in the older version, blue only in the newer one.")
+    c.setFillColorRGB(0, 0, 0)
+    y -= 26
+    if not shown:
+        found = [("No differences found. The same in both", found[-1][1])]
+    for title, sheets in found:
+        lines = simpleSplit(", ".join(x["sheet"] for x in sheets) or "none", "Helvetica", 10.5, width - 2 * margin)
+        if y - 16 - 14 * min(len(lines), 3) < margin:
+            c.showPage()
+            y = height - margin - 14
+        c.setFont("Helvetica-Bold", 13)
+        c.drawString(margin, y, f"{title} ({len(sheets)})")
+        for line in lines:
+            y -= 15
+            if y < margin:
+                c.showPage()
+                y = height - margin - 14
+            compare._write(c, margin, y, line, 10.5, width - 2 * margin)
+        y -= 26
+    c.showPage()
+    for label, picture in shown:
+        image = ImageReader(io.BytesIO(picture))
+        w, h = (side * 72.0 / dpi for side in image.getSize())
+        c.setPageSize((w, h + strip))
+        c.setFont("Helvetica-Bold", 12)
+        compare._write(c, 12, h + 8, label, 12, w - 24)
+        c.drawImage(image, 0, 0, w, h)
+        c.showPage()
+    c.save()
+
+
 def compare_sets(
     path_v1,
     path_v2,
@@ -398,7 +448,8 @@ def compare_sets(
     """Compare two versions of a drawing set sheet by sheet, matched by sheet number.
 
     Returns ``{"changed": [...], "added": [...], "removed": [...], "unchanged": [...]}``.
-    If ``out_pdf`` is provided, writes a visual red/blue overlay PDF of changed sheets.
+    If ``out_pdf`` is provided, writes a PDF: a list of what changed, then every
+    changed sheet as a red/blue overlay, and the added and removed sheets.
     """
     p1, p2 = Path(path_v1), Path(path_v2)
     map1 = _sheet_map(p1, region=region, password=password_v1)
@@ -409,7 +460,14 @@ def compare_sets(
     added = []
     removed = []
     unchanged = []
-    diff_images: list[Image.Image] = []
+    shown: list[tuple[str, bytes]] = []  # what the PDF shows: (words above it, a picture)
+
+    def show(label, a1, a2):
+        if out_pdf is not None:
+            picture = io.BytesIO()
+            _overlay_image(a1, a2).save(picture, "PNG")
+            shown.append((label, picture.getvalue()))
+
 
     with core.PDFIUM_LOCK:
         doc1 = _open_pdfium(p1, password_v1)
@@ -424,8 +482,14 @@ def compare_sets(
                 in2 = num in map2
                 if in1 and not in2:
                     removed.append({"sheet": num, "page_v1": map1[num]})
+                    if out_pdf is not None:  # (all of it in the old version's colour)
+                        a1 = _render_gray(doc1, map1[num] - 1, dpi)
+                        show(f"{num} removed", a1, np.full_like(a1, 255))
                 elif in2 and not in1:
                     added.append({"sheet": num, "page_v2": map2[num]})
+                    if out_pdf is not None:
+                        a2 = _render_gray(doc2, map2[num] - 1, dpi)
+                        show(f"{num} added", np.full_like(a2, 255), a2)
                 else:
                     a1 = _render_gray(doc1, map1[num] - 1, dpi)
                     a2 = _render_gray(doc2, map2[num] - 1, dpi)
@@ -436,8 +500,7 @@ def compare_sets(
                     entry = {"sheet": num, "page_v1": map1[num], "page_v2": map2[num], "diff_ratio": round(diff_ratio, 5)}
                     if diff_ratio > threshold:
                         changed.append(entry)
-                        if out_pdf is not None:
-                            diff_images.append(_overlay_image(a1, a2))
+                        show(f"{num} changed", a1, a2)
                     else:
                         unchanged.append(entry)
         finally:
@@ -445,17 +508,11 @@ def compare_sets(
             doc2.close()
 
     result_pdf = None
-    if out_pdf is not None and diff_images:
-        out_path = Path(out_pdf)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        diff_images[0].save(
-            str(out_path),
-            format="PDF",
-            save_all=True,
-            append_images=diff_images[1:],
-            resolution=float(dpi),
-        )
-        result_pdf = out_path
+    if out_pdf is not None:
+        result_pdf = Path(out_pdf)
+        result_pdf.parent.mkdir(parents=True, exist_ok=True)
+        found = [("Changed", changed), ("Added", added), ("Removed", removed), ("Unchanged", unchanged)]
+        _write_comparison(result_pdf, p1.name, p2.name, found, shown, dpi)
 
     return {
         "changed": changed,
