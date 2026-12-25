@@ -21,7 +21,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
 from faketime import FakeTime
-from pdfmanager import core, gui, progress
+from pdfmanager import core, gui, privacy, progress
 from pdfmanager.cli import main
 
 
@@ -1319,8 +1319,8 @@ def test_a_browser_that_still_has_the_window_keeps_the_app():
     looks = []
 
     def browsers():
-        looks.append(1)
-        return [other.pid] if other.poll() is None else []
+        looks.append(1)  # (asked as the app does: Windows has an exit code before poll() knows of the end)
+        return [other.pid] if privacy._alive(other.pid) else []
 
     def close():
         other.kill()

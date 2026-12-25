@@ -471,8 +471,9 @@ def test_phones_can_be_allowed_while_the_app_runs(server, monkeypatch):
 def test_a_name_nobody_knows_holds_nothing_up(server, monkeypatch):
     """Some Macs look for half a minute for the computer's own name when nobody on the network knows it:
     the switch for phones and the search for scanners stood still meanwhile."""
-    from pdfmanager import escl
+    from pdfmanager import escl, ownname
 
+    monkeypatch.setattr(ownname, "_asking", None)  # (a Mac may still be looking since the test before)
     real, enough, asked = socket.getaddrinfo, threading.Event(), []
 
     def slow(host, *args, **kwargs):
