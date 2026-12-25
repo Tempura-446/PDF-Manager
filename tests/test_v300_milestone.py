@@ -75,8 +75,8 @@ def test_track2_desktop_ui_tokens_startup_bg_and_grouped_menu(monkeypatch):
     assert gui._startup_background_color() == "#0f1114"
 
     reader_js = (ROOT / "pdfmanager" / "static" / "reader.js").read_text(encoding="utf-8")
-    for header in ("View & Themes", "Document & Save", "Review, Forms & OCR", "AI, Translate & Export"):
-        assert header in reader_js, f"Missing menu group header {header!r} in reader.js"
+    for header in ("View", "Pages and forms", "Check and compare", "Read and translate", "Export"):
+        assert f'["{header}", "' in reader_js, f"Missing menu group header {header!r} in reader.js"
 
     for css_name in ("app.css", "reader.css"):
         css = (ROOT / "pdfmanager" / "static" / css_name).read_text(encoding="utf-8")

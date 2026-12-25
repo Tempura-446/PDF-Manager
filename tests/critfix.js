@@ -180,7 +180,7 @@ const fs = require("fs");
         return { save: save.textContent.trim(), saveBg: getComputedStyle(save).backgroundColor, runBg: getComputedStyle(run).backgroundColor,
           seals: [...document.querySelectorAll("button, a")].filter((b) => b.getClientRects().length && getComputedStyle(b).backgroundColor === getComputedStyle(save).backgroundColor).length };
       });
-      out.settingsSave = await page.evaluate(() => document.querySelector("#set-save").classList.contains("seal"));
+      out.settingsSave = await page.evaluate(() => !document.querySelector("#set-save") && document.querySelectorAll("#settings-dialog .btn.seal").length);
       await ctx.close();
     }
     // ---- 2. The annotate bar: words for the tools used most, More tools, single keys ---------

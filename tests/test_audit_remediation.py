@@ -131,6 +131,32 @@ def test_translate_test_does_not_leak_stored_api_key_to_overridden_url(monkeypat
         server.server_close()
 
 
+def test_the_key_stays_with_the_service_it_was_given_for(tmp_path, monkeypatch):
+    """Settings keeps an address as soon as it's changed: the old service's key must not go to the new one."""
+    from pdfmanager import appdata
+
+    monkeypatch.setattr(appdata, "data_dir", lambda: tmp_path)
+    server, base, tok = _start_test_server()
+
+    def post(**data):
+        req = urllib.request.Request(f"{base}/api/settings", data=json.dumps(data).encode("utf-8"), method="POST",
+                                     headers={"X-Pdfm-Token": tok, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read())["translate_key_set"]
+
+    try:
+        assert post(translate_api_key="sk-one"), "typed before the address: kept for the address that follows"
+        assert post(translate_api_url="https://one.example.com/v1")
+        assert post(translate_api_url="https://one.example.com/v2"), "the same service"
+        assert not post(translate_api_url="https://two.example.com/v1")
+        assert post(translate_api_key="sk-two") and post(translate_model="m")
+        assert not post(translate_api_url="")
+        assert post(translate_api_url="https://three.example.com", translate_api_key="sk-three"), "both at once"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_web_to_pdf_ssrf_and_policy_guards(tmp_path, monkeypatch):
     out = tmp_path / "out.pdf"
     # SSRF bypass attempts must be rejected

@@ -123,6 +123,35 @@ def test_clean_those_too(seen):
     assert "Also taken out of" in clean["tool"] and "Checked: nothing redacted is left" in clean["tool"] and clean["offered"] == 0, clean
 
 
+def test_settings_count_at_once(seen):
+    s = seen["settings"]
+    assert s["buttons"] == ["Close"] and s["hint"] == "Changes are saved as you make them.", s
+    assert s["quality"] == "fast" and s["atStart"], s
+    assert s["refused"] == [True, True] and s["keptUrl"] != "ftp://nowhere", s
+    assert s["kept"] == ["llm", "http://localhost:9999/v1", "my-model", True, "Haus = home"], s
+    assert s["check"] == ["Check for updates now", "Updates"] and s["answer"] == "You have the newest version (9.9.9).", s
+
+
+def test_large_screens_are_used(seen):
+    for width in ("2560", "1920", "1366"):
+        at, middle = seen["wide"][width], (int(width) - 64) / 2 + 64
+        for name in ("watermark", "redact"):
+            page = at[name]
+            files, options = page["files"], page["options"]
+            assert options[0] >= files[2] + 12 and options[1] == files[1], f"the options stand beside the files at {width}: {page}"
+            assert abs((files[0] + options[2]) / 2 - middle) <= 8, f"in the middle at {width}: {page}"
+            assert options[2] - files[0] >= min(1400, int(width) - 64 - 120), page
+            assert abs(page["run"][2] - options[2]) <= 2 and abs(page["find"][2] - options[2]) <= 2 and abs(page["name"][0] - files[0]) <= 2, f"one line on each side: {page}"
+            assert page["over"] <= 0, page
+        assert at["watermark"]["under"] == 0, "no field runs under the preview"
+        assert at["redact"]["panel"][2] == at["redact"]["files"][2]
+        start = at["start"]["start"]
+        assert start[2] - start[0] >= min(1400, int(width) - 64 - 120) and abs((start[0] + start[2]) / 2 - middle) <= 8, start
+        assert at["folder"]["files"] is None and at["folder"]["options"][0] == at["folder"]["name"][0], at["folder"]
+    at = seen["wide"]["1280"]["watermark"]
+    assert at["options"][1] > at["files"][3] and at["under"] == 0 and at["over"] <= 0, f"smaller windows as before: {at}"
+
+
 def contrast(a, b):
     def light(rgb):
         parts = [c / 255 / 12.92 if c / 255 <= 0.03928 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in rgb]

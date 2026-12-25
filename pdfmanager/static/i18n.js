@@ -35,7 +35,7 @@
     if (!root || !root.querySelectorAll) return;
     for (const el of root.querySelectorAll("[data-i18n]")) {
       const key = el.getAttribute("data-i18n");
-      if (key) el.textContent = t(key);
+      if (key) el.textContent = t(key, el.dataset.i18nVars ? JSON.parse(el.dataset.i18nVars) : null);
     }
     for (const attr of ["title", "aria-label", "placeholder"]) {
       const dataAttr = `data-i18n-${attr}`;

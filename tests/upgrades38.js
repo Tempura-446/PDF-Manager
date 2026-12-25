@@ -230,6 +230,89 @@ const { chromium } = require("playwright");
       await shot(home, "clean_tool");
       await home.close();
     },
+    // Settings: every choice counts at once, nothing waits for a Save button.
+    async settings() {
+      const seen = (out.settings = {}), page = await open(null);
+      const stored = () => page.evaluate(async () => (await fetch("/api/settings", { headers: { "X-Pdfm-Token": token } })).json());
+      const said = (text) => page.waitForFunction((t) => document.getElementById("set-status").textContent.includes(t), text);
+      const start = async () => { await page.click("#settings-btn"); await page.waitForSelector("#settings-dialog[open]"); };
+      await start();
+      seen.buttons = await page.evaluate(() => [...document.querySelectorAll("#settings-dialog .dlg-buttons button")].map((b) => b.textContent));
+      seen.hint = await page.innerText("#set-hint");
+      await page.selectOption("#set-ocr-quality", "fast");
+      await said("Saved");
+      seen.quality = (await stored()).ocr_quality;
+      await shot(page, "settings_general");
+      await page.click('[data-tab="language"]');
+      await page.selectOption("#set-translate-engine", "llm");
+      await said("Saved");
+      // A wrong address is said, not kept; a right one is, by Enter or by leaving the field.
+      await page.fill("#set-translate-url", "ftp://nowhere");
+      await page.keyboard.press("Enter");
+      await said("https://");
+      seen.refused = await page.evaluate(() => [document.getElementById("set-status").classList.contains("err"), document.getElementById("settings-dialog").open]);
+      seen.keptUrl = (await stored()).translate_api_url;
+      out.errors = out.errors.filter((e) => !/status of 400/.test(e));
+      await page.fill("#set-translate-url", "http://localhost:9999/v1");
+      await page.keyboard.press("Enter");
+      await said("Saved");
+      await page.fill("#set-translate-key", "secret");
+      await page.keyboard.press("Tab");
+      await page.waitForFunction(() => /saved/.test(document.getElementById("set-translate-key-state").textContent));
+      // Typed, and then the window closed by Escape or its button: kept too.
+      await page.fill("#set-translate-model", "my-model");
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("#settings-dialog:not([open])", { state: "attached" });
+      await start();
+      await page.click('[data-tab="language"]');
+      await page.fill("#set-translate-glossary", "Haus = home");
+      await page.click("#set-cancel");
+      await page.waitForTimeout(300);
+      const kept = await stored();
+      seen.kept = [kept.translate_engine, kept.translate_api_url, kept.translate_model, kept.translate_key_set, kept.translate_glossary];
+      // The update check has its place, its name and its own answer.
+      await page.route("**/api/update/check", (route) => route.fulfill({ json: { latest: "9.9.9", available: false, current: "9.9.9" } }));
+      await start();
+      await page.click('[data-tab="about"]');
+      seen.check = await page.evaluate(() => { const b = document.getElementById("set-check-now"); return [b.textContent, b.closest(".set-card").querySelector("h3").textContent]; });
+      await page.click("#set-check-now");
+      await page.waitForFunction(() => /newest version/.test(document.getElementById("update-status").textContent));
+      seen.answer = await page.textContent("#update-status");
+      const before = (await stored()).check;
+      await page.click("#set-check");
+      await said("Saved");
+      seen.atStart = (await stored()).check === !before;
+      await shot(page, "settings_about");
+      await page.close();
+    },
+    // Large screens are used: the page in the middle, a tool's options beside its files.
+    async wide() {
+      const seen = (out.wide = {});
+      const boxes = (page) => page.evaluate(() => {
+        const box = (q) => { const e = document.querySelector(q); if (!e || !e.getClientRects().length) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom].map(Math.round); };
+        const live = document.querySelector("#live:not([hidden])")?.getBoundingClientRect();
+        return { files: box("#files-card"), options: box("#options-card"), run: box("#run"), find: box("#find"), name: box(".topbar-name"), start: box("#home-host"), panel: box("#panel-card"),
+          under: live ? [...document.querySelectorAll("#form input, #form output, #form select")].filter((f) => f.getClientRects().length && f.getBoundingClientRect().right > live.left).length : null,
+          over: document.documentElement.scrollWidth - innerWidth };
+      });
+      const tool = (page, id) => page.evaluate((i) => document.querySelector(`#tools button[data-op="${i}"]`).click(), id);
+      for (const width of [2560, 1920, 1366, 1280]) {
+        const page = await open(null, width), at = (seen[width] = {});
+        at.start = await boxes(page);
+        await tool(page, "watermark");
+        await page.setInputFiles("#file-input", cfg.cleanPath);
+        await page.waitForSelector("#options-card.has-live #live-img[src]");
+        at.watermark = await boxes(page);
+        if (width === 1366) await shot(page, "wide_1366");
+        await tool(page, "redact");
+        await page.waitForSelector("#panel-card:not([hidden]) canvas, #panel-card:not([hidden]) img");
+        at.redact = await boxes(page);
+        await tool(page, "organize-folder").catch(() => tool(page, "organize"));
+        await page.waitForTimeout(150);
+        at.folder = await boxes(page);
+        await page.close();
+      }
+    },
     // The button that does the work is the same red everywhere; teal shows what's chosen.
     async colour() {
       const seen = (out.colour = {});

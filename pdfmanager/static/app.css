@@ -219,7 +219,7 @@ main:focus { outline: none; }  /* the skip link's target: the page itself needs 
 .fly-tool[aria-current="true"] .ticon { background: var(--surface); color: var(--accent); }
 
 /* ---- Top bar: one search field (opens the command palette) --------------------------- */
-.topbar { display: flex; align-items: center; gap: 12px; padding: 12px clamp(16px, 4vw, 56px); border-bottom: 1px solid var(--border); min-width: 0; }
+.topbar { display: flex; align-items: center; gap: 12px; padding: 12px var(--gutter); border-bottom: 1px solid var(--border); min-width: 0; }
 .topbar-name { font-weight: 600; letter-spacing: -0.01em; }
 .topbar-name + span { color: var(--faint); font-size: var(--fs-xs); font-family: var(--mono); white-space: nowrap; }
 .find {
@@ -276,6 +276,10 @@ main:focus { outline: none; }  /* the skip link's target: the page itself needs 
 .dlg-status { min-height: 1.3em; flex-shrink: 0; font-size: var(--fs-sm) !important; line-height: 1.5; color: var(--ok); }  /* (never squeezed to one line by the scrolling dialog) */
 .dlg-status.err { color: var(--err); }
 .dlg-status:empty { min-height: 0; display: none; }
+/* What's kept as you go (Settings): the last answer, or that nothing waits for a button. */
+.dlg-buttons .dlg-status, .dlg-buttons .dlg-hint { flex: 1 1 220px; margin: 0; }
+.dlg-buttons .dlg-status:empty { display: block; flex: 0 0 0; }
+.dlg-buttons .dlg-status:not(:empty) + .dlg-hint { display: none; }
 .settings-dialog { width: min(640px, calc(100vw - 32px)); max-height: min(86vh, 760px); }
 .set-head { display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--border); position: sticky; top: -24px; background: var(--surface); z-index: 2; margin: -24px -26px 4px; padding: 20px 26px 10px; }
 .set-tabs { display: flex; gap: 4px; flex-wrap: wrap; background: var(--surface-2); padding: 4px; border-radius: var(--radius-sm); }
@@ -324,9 +328,37 @@ main:focus { outline: none; }  /* the skip link's target: the page itself needs 
 .link-btn:hover { color: var(--accent-hover); }
 
 /* ---- Main ------------------------------------------------------------------------- */
-main { padding: 30px clamp(16px, 4vw, 56px) 0; width: 100%; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+/* The space beside the page. On a large screen the page stays in the middle (64px: the rail). */
+:root { --gutter: max(clamp(16px, 4vw, 56px), (100vw - 64px - 1400px) / 2); }
+main { padding: 30px var(--gutter) 0; width: 100%; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 main > * { width: 100%; max-width: 920px; }
 main > .action-bar { max-width: none; width: auto; }
+/* Wide windows: a tool's options stand beside its files and pages instead of below them, and stay in sight. */
+@media (min-width: 1360px) {
+  main > *, main > .start, main > .scan, .action-bar > .action-inner { max-width: 1400px; }
+  body:not(.home-mode, .scan-mode, .reader-mode) main { display: grid; column-gap: 16px; align-items: start;
+    grid-template-columns: minmax(0, 1fr) 424px; grid-template-rows: repeat(8, auto) 1fr auto; }
+  body:not(.home-mode, .scan-mode, .reader-mode) main:has(> #options-card.has-live) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  main > * { grid-column: 1 / -1; min-width: 0; }
+  main > .page-head { grid-row: 1; }
+  main > .form-recap { grid-row: 2; }
+  main > #error { grid-row: 3; }
+  main > #result { grid-row: 4; }
+  main > #files-card { grid-area: 5 / 1; }
+  main > #pages-card { grid-area: 6 / 1; }
+  main > #panel-card { grid-area: 7 / 1; }
+  main > #result-table { grid-area: 8 / 1; }
+  main > #options-card { grid-area: 5 / 2 / 10 / 3; position: sticky; top: 16px; }
+  main:has(> #pages-card:not([hidden]), > #panel-card:not([hidden])) > #options-card { max-height: calc(100vh - var(--action-bar-h, 70px) - 32px); overflow-y: auto; }
+  /* (Nothing to put beside them, as when a tool works on a folder.) */
+  main:has(> #files-card[hidden]) > #options-card { grid-column: 1 / -1; max-width: 920px; }
+  main:has(> #files-card[hidden]) > #result-table { grid-area: 10 / 1 / 11 / -1; }
+  main > .spacer { grid-row: 9; }
+  main > .action-bar { grid-row: 10; }
+  /* (No options to show yet, or folded away: the files have the page for themselves.) */
+  body.form-folded main > :is(#files-card, #pages-card, #panel-card, #result-table),
+  body.drop-first.opts-later:not(.has-files) main > #files-card { grid-column: 1 / -1; }
+}
 .page-head { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 22px; }
 .tool-icon {
   width: 46px; height: 46px; border-radius: var(--radius); background: var(--accent-soft); color: var(--accent);
@@ -632,7 +664,7 @@ select.re-name { width: auto; max-width: 128px; }
 @media (pointer: coarse) { .pb-tile { touch-action: auto; } }
 
 /* Options */
-.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px 18px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 16px 18px; }
 .field label { display: block; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); margin-bottom: 6px; }
 .field .hint { font-size: var(--fs-xs); color: var(--muted); margin-top: 5px; }
 .field input[type=text], .field input[type=number], .field input[type=password], .field select, .pw-row input {
@@ -746,7 +778,7 @@ body:has(.btn.busy) .btn:disabled { cursor: progress; }  /* waiting for a job, n
 
 /* Action bar */
 .action-bar {
-  position: sticky; bottom: 0; margin: auto calc(-1 * clamp(16px, 4vw, 56px)) 0; padding: 14px clamp(16px, 4vw, 56px);
+  position: sticky; bottom: 0; margin: auto calc(-1 * var(--gutter)) 0; padding: 14px var(--gutter);
   background: color-mix(in srgb, var(--sidebar) 80%, transparent); backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
   border-top: 1px solid var(--border);
 }

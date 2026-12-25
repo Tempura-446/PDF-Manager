@@ -13,7 +13,7 @@ ANDROID_SRC = REPO_ROOT / "mobile" / "android" / "app" / "src" / "main" / "java"
 def test_print_button_in_reader_toolbar_and_state_wired():
     reader_js = (STATIC / "reader.js").read_text(encoding="utf-8")
     assert 'this.printBtn = b("print", "Print (Ctrl+P)"' in reader_js
-    assert "this.findBtn, this.printBtn, this.annotateBtn" in reader_js
+    assert "this.findBtn, this.printBtn, this.editBtn, this.annotateBtn" in reader_js
     assert 'this.printBtn.addEventListener("click", () => this.print())' in reader_js
     assert '"Ctrl+P print"' in reader_js
 

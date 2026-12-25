@@ -200,7 +200,11 @@ async function load() {
   catch (e) { showError("Could not connect. Restart ZPDF and use the new link."); return; }
   ops = [{ id: "home", group: "", label: "Start screen", files: "home", help: "" }, ...data.operations];
   $("version").textContent = "Version " + data.version;
-  $("find-label").textContent = `Search ${ops.filter((o) => o.group).length} tools`;
+  // (The words of the chosen language can come before or after this: both write the same label.)
+  const count = ops.filter((o) => o.group).length, label = $("find-label"), said = window.ZpdfI18n?.t("nav.search_count", { count });
+  label.dataset.i18n = "nav.search_count";
+  label.dataset.i18nVars = JSON.stringify({ count });
+  label.textContent = said && said !== "nav.search_count" ? said : `Search ${count} tools`;
   $("find-keys").textContent = isMac ? "⌘ K" : "Ctrl K";
   renderTools();
   listen();

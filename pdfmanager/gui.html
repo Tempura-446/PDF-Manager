@@ -195,7 +195,7 @@
         <label class="dlg-check"><input type="checkbox" id="set-shell-menu"> Show ZPDF in the right-click menu</label>
         <p class="dlg-hint">Right-click PDFs in File Explorer for ZPDF › Combine, Make searchable (OCR), Make smaller
           or Open, and pictures for Make a PDF with ZPDF. On Windows 11 they're under <em>Show more options</em>.
-          This changes at once; it's for you only.</p>
+          It's for you only.</p>
       </section>
     </div>
 
@@ -261,16 +261,12 @@
               <button type="button" class="btn secondary" id="set-translate-key-clear" hidden data-i18n="common.clear">Clear</button>
             </div></label>
           <div class="set-actions">
-            <button type="button" class="btn secondary" id="set-translate-save" data-i18n="settings.translate.save">Save AI translation settings</button>
             <button type="button" class="btn secondary" id="set-translate-test" data-i18n="settings.translate.test">Test connection</button>
           </div>
         </div>
         <label class="dlg-field"><span data-i18n="settings.translate.glossary">Translation glossary &amp; keep-verbatim terms (optional)</span>
           <textarea id="set-translate-glossary" rows="3" placeholder="One per line: keep verbatim (e.g. Acme Corp) or map (e.g. Force Majeure = 不可抗力)"></textarea></label>
-        <div class="set-actions">
-          <button type="button" class="btn secondary" id="set-translate-glossary-save" data-i18n="settings.translate.save_glossary">Save glossary</button>
-          <span class="dlg-hint">For both kinds of translation.</span>
-        </div>
+        <p class="dlg-hint">For both kinds of translation.</p>
       </section>
     </div>
 
@@ -375,6 +371,10 @@
       <section class="set-card">
         <h3 data-i18n="settings.updates">Updates</h3>
         <label class="dlg-check"><input type="checkbox" id="set-check"> Check for new versions when ZPDF starts</label>
+        <div class="set-actions">
+          <button type="button" class="btn secondary" id="set-check-now" data-i18n="settings.updates.check_now">Check for updates now</button>
+        </div>
+        <p class="dlg-status" id="update-status" aria-live="polite"></p>
         <details class="set-details">
           <summary>Developer / custom GitHub repository settings</summary>
           <div class="set-subbox">
@@ -403,12 +403,10 @@
       </section>
     </div>
 
-    <p class="dlg-status" id="set-status" aria-live="polite"></p>
     <div class="dlg-buttons">
-      <button type="button" class="btn secondary" id="set-check-now" data-i18n="settings.updates.check_now">Check now</button>
-      <span style="flex:1"></span>
+      <p class="dlg-status" id="set-status" aria-live="polite"></p>
+      <p class="dlg-hint" id="set-hint" data-i18n="settings.saved_at_once">Changes are saved as you make them.</p>
       <button type="button" class="btn secondary" value="cancel" id="set-cancel" data-i18n="common.close">Close</button>
-      <button type="submit" class="btn seal" id="set-save" data-i18n="common.save">Save</button>
     </div>
   </form>
 </dialog>

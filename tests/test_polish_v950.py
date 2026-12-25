@@ -57,7 +57,7 @@ def _multipart(fields: dict[str, str], files: list[tuple[str, str, bytes]]) -> t
 def test_kokoro_pack_in_models_manager_and_tts_reset(tmp_path, monkeypatch):
     packs = {p["id"]: p for p in models_manager.list_models()}
     assert "kokoro_tts" in packs
-    assert "Kokoro" in packs["kokoro_tts"]["name"]
+    assert "Kokoro" in packs["kokoro_tts"]["description"]
     assert any("kokoro" in name for name, _url in tts.KOKORO_FILES)
 
     # Singleton cache reset

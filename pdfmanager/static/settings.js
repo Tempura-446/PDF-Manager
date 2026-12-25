@@ -15,7 +15,57 @@ async function checkForUpdates() {
 }
 function updateStatus(id, text, error = false) { $(id).textContent = text; $(id).classList.toggle("err", error); }
 
+/* The fields kept as soon as they're changed, and what the server calls them. (Theme, language, history,
+   the right-click menu and folders have requests of their own, and count at once as well.) */
+const KEPT = { "set-check": "check", "set-repo": "repo", "set-token": "token", "set-ocr-quality": "ocr_quality", "set-ocr-gpu": "ocr_gpu",
+  "set-translate-engine": "translate_engine", "set-translate-url": "translate_api_url", "set-translate-model": "translate_model",
+  "set-translate-key": "translate_api_key", "set-translate-glossary": "translate_glossary" };
+const kept = {};  // field → its value as last sent
+let keeping = Promise.resolve();  // one after the other, so that the last choice wins
+const fieldValue = (field) => (field.type === "checkbox" ? field.checked : field.value.trim());
+let savedTimer = null;
+function saySaved() {
+  updateStatus("set-status", "Saved.");
+  clearTimeout(savedTimer);
+  savedTimer = setTimeout(() => { if ($("set-status").textContent === "Saved.") updateStatus("set-status", ""); }, 3000);
+}
+function keepField(id) {
+  keeping = keeping.then(async () => {
+    const field = $(id), value = fieldValue(field), before = kept[id];
+    if (value === before) return;
+    kept[id] = value;
+    try {
+      const s = await jsonApi("/api/settings", { [KEPT[id]]: value });
+      if (field.type === "password") {  // (a secret isn't shown again)
+        kept[id] = "";
+        if (field.value.trim() === value) field.value = "";
+      }
+      const hadKey = !$("set-translate-key-clear").hidden;
+      showSecrets(s);
+      if (id === "set-translate-url" && hadKey && !s.translate_key_set) updateStatus("set-status", "Saved. The key belonged to the old address and was removed: enter the one for this address.");
+      else saySaved();
+      if (["set-check", "set-repo", "set-token"].includes(id)) checkForUpdates();
+    } catch (err) {
+      if (field.type === "checkbox") field.checked = kept[id] = before;
+      else if (field.tagName === "SELECT") { field.value = kept[id] = before; showEngine(); }
+      if ($("settings-dialog").open) updateStatus("set-status", err.message, true);
+      else showError(err.message);
+    }
+  });
+  return keeping;
+}
+/** What's typed but not left yet, too: when the window closes, or before a check that uses it. */
+function keepAll() { for (const id of Object.keys(KEPT)) keepField(id); return keeping; }
+function showSecrets(s) {
+  $("set-token-state").textContent = s.token_set ? "· saved" : "";
+  $("set-token-clear").hidden = !s.token_set;
+  $("set-translate-key-state").textContent = s.translate_key_set ? "· saved" : "";
+  $("set-translate-key-clear").hidden = !s.translate_key_set;
+}
+function showEngine() { $("set-translate-llm-wrap").hidden = $("set-translate-engine").value !== "llm"; }
+
 async function openSettings() {
+  await keeping;
   const s = await jsonApi("/api/settings");
   $("settings-version").textContent = `You have version ${$("version").textContent.replace("Version ", "")}` +
     ({ source: " (running from a source folder: update it with git pull)", frozen: " (the standalone app: download a new one to update it)" }[s.how] || ".");
@@ -23,19 +73,11 @@ async function openSettings() {
   $("set-ocr-quality").value = s.ocr_quality || "standard";
   $("ocr-gpu-wrap").hidden = !s.ocr_gpu_supported;
   $("set-ocr-gpu").checked = !!s.ocr_gpu;
-  if ($("set-translate-engine")) {
-    const eng = s.translate_engine || "offline";
-    $("set-translate-engine").value = eng;
-    $("set-translate-llm-wrap").hidden = eng !== "llm";
-    $("set-translate-url").value = s.translate_api_url || "http://localhost:11434/v1";
-    $("set-translate-model").value = s.translate_model || "qwen2.5:7b";
-    $("set-translate-key").value = "";
-    $("set-translate-key-state").textContent = s.translate_key_set ? "· saved" : "";
-    $("set-translate-key-clear").hidden = !s.translate_key_set;
-  }
-  if ($("set-translate-glossary")) {
-    $("set-translate-glossary").value = s.translate_glossary || "";
-  }
+  $("set-translate-engine").value = s.translate_engine || "offline";
+  showEngine();
+  $("set-translate-url").value = s.translate_api_url || "http://localhost:11434/v1";
+  $("set-translate-model").value = s.translate_model || "qwen2.5:7b";
+  $("set-translate-glossary").value = s.translate_glossary || "";
   showPrivacy(s);
   showBehind(s);
   updateStatus("behind-status", "");
@@ -47,11 +89,11 @@ async function openSettings() {
     return li;
   }));
   $("set-repo").value = s.repo;
-  $("set-token").value = "";
-  $("set-token-state").textContent = s.token_set ? "· saved" : "";
-  $("set-token-clear").hidden = !s.token_set;
-  if (updateInfo?.error) updateStatus("set-status", `Last update check failed: ${updateInfo.error}`, true);
-  else updateStatus("set-status", "");
+  $("set-token").value = $("set-translate-key").value = "";
+  showSecrets(s);
+  for (const id of Object.keys(KEPT)) kept[id] = fieldValue($(id));
+  updateStatus("set-status", "");
+  updateStatus("update-status", updateInfo?.error ? `Last update check failed: ${updateInfo.error}` : "", true);
   updateStatus("lang-status", "");
   updateStatus("watch-status", "");
   updateStatus("filing-status", "");
@@ -78,7 +120,7 @@ async function openSettings() {
       || (pols.disable_network?.locked && pols.disable_network?.value && !pols.offline_update_dir?.value));
     $("set-check").disabled = updatesLockedOff;
     $("set-check-now").disabled = updatesLockedOff;
-    if (updatesLockedOff) updateStatus("set-status", "Updates are disabled by administrator policy.");
+    if (updatesLockedOff) updateStatus("update-status", "Updates are disabled by administrator policy.");
   } catch (e) { /* policy endpoint optional */ }
   $("settings-dialog").showModal();
 }
@@ -489,103 +531,31 @@ $("set-clear-history").addEventListener("click", async () => {
   } catch (err) { updateStatus("privacy-status", err.message, true); }
 });
 jsonApi("/api/settings").then((s) => { window.zpdfForgetFiles = !s.remember; }).catch(() => {});
-$("set-ocr-quality").addEventListener("change", async (e) => {
+for (const id of Object.keys(KEPT)) $(id).addEventListener("change", () => keepField(id));
+$("set-translate-engine").addEventListener("change", showEngine);
+$("theme").addEventListener("change", saySaved);
+$("settings-dialog").addEventListener("close", keepAll);
+$("set-translate-test").addEventListener("click", async () => {
+  const btn = $("set-translate-test");
+  btn.disabled = true;
+  await keepAll();
+  updateStatus("set-status", "Testing the connection…");
   try {
-    await jsonApi("/api/settings", { ocr_quality: e.target.value });
+    const res = await jsonApi("/api/translate/test", { translate_api_url: $("set-translate-url").value.trim(),
+      translate_model: $("set-translate-model").value.trim() });
+    updateStatus("set-status", `Connected to ${res.model} (${res.ms} ms). Sample: “${res.sample}”`);
+  } catch (err) {
+    updateStatus("set-status", err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("set-translate-key-clear").addEventListener("click", async () => {
+  try {
+    showSecrets(await jsonApi("/api/settings", { clear_translate_key: true }));
+    updateStatus("set-status", "The key was removed.");
   } catch (err) { updateStatus("set-status", err.message, true); }
 });
-$("set-ocr-gpu").addEventListener("change", async (e) => {
-  try {
-    await jsonApi("/api/settings", { ocr_gpu: e.target.checked });
-  } catch (err) { updateStatus("set-status", err.message, true); }
-});
-if ($("set-translate-engine")) {
-  $("set-translate-engine").addEventListener("change", async (e) => {
-    const eng = e.target.value;
-    $("set-translate-llm-wrap").hidden = eng !== "llm";
-    try {
-      await jsonApi("/api/settings", { translate_engine: eng });
-      updateStatus("lang-status", eng === "llm" ? "Smart AI translation enabled." : "Built-in offline translation selected.");
-    } catch (err) { updateStatus("lang-status", err.message, true); }
-  });
-  $("set-translate-save").addEventListener("click", async () => {
-    const payload = {
-      translate_engine: $("set-translate-engine").value,
-      translate_api_url: $("set-translate-url").value.trim(),
-      translate_model: $("set-translate-model").value.trim(),
-    };
-    const key = $("set-translate-key").value.trim();
-    if (key) payload.translate_api_key = key;
-    try {
-      const s = await jsonApi("/api/settings", payload);
-      $("set-translate-key").value = "";
-      $("set-translate-key-state").textContent = s.translate_key_set ? "· saved" : "";
-      $("set-translate-key-clear").hidden = !s.translate_key_set;
-      updateStatus("lang-status", "AI translation settings saved.");
-    } catch (err) { updateStatus("lang-status", err.message, true); }
-  });
-  $("set-translate-test")?.addEventListener("click", async () => {
-    const btn = $("set-translate-test");
-    btn.disabled = true;
-    updateStatus("lang-status", "Testing AI translation connection…");
-    try {
-      const payload = {
-        translate_api_url: $("set-translate-url").value.trim(),
-        translate_model: $("set-translate-model").value.trim(),
-      };
-      const key = $("set-translate-key").value.trim();
-      if (key) payload.translate_api_key = key;
-      const res = await jsonApi("/api/translate/test", payload);
-      updateStatus("lang-status", `Connected to ${res.model} (${res.ms} ms) — sample: "${res.sample}"`);
-    } catch (err) {
-      updateStatus("lang-status", err.message, true);
-    } finally {
-      btn.disabled = false;
-    }
-  });
-  $("set-translate-key-clear").addEventListener("click", async () => {
-    try {
-      await jsonApi("/api/settings", { clear_translate_key: true });
-      $("set-translate-key-state").textContent = "";
-      $("set-translate-key-clear").hidden = true;
-      updateStatus("lang-status", "AI translation API key removed.");
-    } catch (err) { updateStatus("lang-status", err.message, true); }
-  });
-}
-if ($("set-translate-glossary-save")) {
-  $("set-translate-glossary-save").addEventListener("click", async () => {
-    try {
-      const gloss = $("set-translate-glossary").value.trim();
-      await jsonApi("/api/settings", { translate_glossary: gloss });
-      updateStatus("lang-status", gloss ? "Translation glossary saved." : "Translation glossary cleared.");
-    } catch (err) { updateStatus("lang-status", err.message, true); }
-  });
-}
-async function saveSettings() {
-  const data = { check: $("set-check").checked, repo: $("set-repo").value.trim(),
-                 ocr_quality: $("set-ocr-quality").value, ocr_gpu: $("set-ocr-gpu").checked };
-  if ($("set-token").value.trim()) data.token = $("set-token").value.trim();
-  if ($("set-translate-engine")) {
-    data.translate_engine = $("set-translate-engine").value;
-    if ($("set-translate-url")) data.translate_api_url = $("set-translate-url").value.trim();
-    if ($("set-translate-model")) data.translate_model = $("set-translate-model").value.trim();
-    const tKey = $("set-translate-key")?.value.trim();
-    if (tKey) data.translate_api_key = tKey;
-  }
-  if ($("set-translate-glossary")) {
-    data.translate_glossary = $("set-translate-glossary").value.trim();
-  }
-  const s = await jsonApi("/api/settings", data);
-  $("set-token").value = "";
-  $("set-token-state").textContent = s.token_set ? "· saved" : "";
-  $("set-token-clear").hidden = !s.token_set;
-  if ($("set-translate-key")) {
-    $("set-translate-key").value = "";
-    $("set-translate-key-state").textContent = s.translate_key_set ? "· saved" : "";
-    $("set-translate-key-clear").hidden = !s.translate_key_set;
-  }
-  return s;
-}
 $("settings-btn").addEventListener("click", () => openSettings().catch((e) => showError(e.message)));
 async function showText(title, path) {
   $("text-title").textContent = title;
@@ -643,29 +613,25 @@ $("open-logs").addEventListener("click", async () => {
   catch (e) { updateStatus("set-status", e.message, true); }
 });
 $("set-cancel").addEventListener("click", () => $("settings-dialog").close());
-$("settings-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  try { await saveSettings(); $("settings-dialog").close(); checkForUpdates(); }
-  catch (err) { updateStatus("set-status", err.message, true); }
-});
+$("settings-form").addEventListener("submit", (e) => e.preventDefault());  // (Enter keeps a field; the window stays)
 $("set-token-clear").addEventListener("click", async () => {
-  try { await jsonApi("/api/settings", { clear_token: true }); $("set-token-state").textContent = ""; $("set-token-clear").hidden = true; updateStatus("set-status", "The token was removed."); }
+  try { showSecrets(await jsonApi("/api/settings", { clear_token: true })); updateStatus("set-status", "The token was removed."); }
   catch (err) { updateStatus("set-status", err.message, true); }
 });
 $("set-check-now").addEventListener("click", async () => {
   const btn = $("set-check-now");
   btn.disabled = true;
-  updateStatus("set-status", "Checking…");
+  updateStatus("update-status", "Checking…");
   try {
-    await saveSettings();
+    await keepAll();
     const info = await jsonApi("/api/update/check", {});
     showUpdate(info);
-    if (info.error) updateStatus("set-status", `Couldn't check: ${info.error} (Try again later or open Logs below for details.)`, true);
-    else if (info.available) updateStatus("set-status", `Version ${info.latest} is available: use the Update button at the bottom of the rail.`);
-    else if (info.latest) updateStatus("set-status", `You have the newest version (${info.latest}).`);
-    else updateStatus("set-status", `Update check finished (installed: ${info.current || "current"}).`);
+    if (info.error) updateStatus("update-status", `Couldn't check: ${info.error} (Try again later or open Logs below for details.)`, true);
+    else if (info.available) updateStatus("update-status", `Version ${info.latest} is available: use the Update button at the bottom of the rail.`);
+    else if (info.latest) updateStatus("update-status", `You have the newest version (${info.latest}).`);
+    else updateStatus("update-status", `Update check finished (installed: ${info.current || "current"}).`);
   } catch (err) {
-    updateStatus("set-status", err.message, true);
+    updateStatus("update-status", err.message, true);
   } finally {
     btn.disabled = false;
   }
