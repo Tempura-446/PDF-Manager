@@ -583,7 +583,8 @@ def test_reader_apply_endpoint(app, tmp_path):
     out.write_bytes(data)
     assert PdfReader(str(out)).is_encrypted  # stays protected
     assert "Smith" not in text(out, password="pw") and "Call" in text(out, password="pw")
-    assert json.loads(headers["X-Pdfm-Redacted"]) == {"areas": 3, "pages": [1], "pictures": {}}
+    assert json.loads(headers["X-Pdfm-Redacted"]) == {"areas": 3, "pages": [1], "pictures": {},
+                                                      "hidden": [], "places": [], "shown": [], "terms": []}
     status, _, data = post_file(base, token, "/api/redact/apply", {"boxes": "{}"}, src.read_bytes())
     assert status == 400 and b"mark" in data
     status, _, data = post_file(base, token, "/api/redact/apply", {"boxes": "[oops"}, src.read_bytes())

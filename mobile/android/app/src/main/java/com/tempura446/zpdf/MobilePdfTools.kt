@@ -357,7 +357,7 @@ object MobilePdfTools {
         ops: List<PageOrganizeOp>,
         password: String? = null,
     ): Int {
-        require(ops.isNotEmpty()) { "Keep at least 1 page" }
+        require(ops.isNotEmpty()) { context.getString(R.string.keep_one) }
         DocumentOpener.ensurePdfBox(context)
         val tmpIn = copyToTemp(context, srcUri, "org_in", ".pdf")
         val tmpOut = File(context.cacheDir, "org_out_${System.nanoTime()}.pdf")
@@ -374,7 +374,7 @@ object MobilePdfTools {
                             imported.rotation = (imported.rotation + op.extraRotationDeg) % 360
                         }
                     }
-                    require(dst.numberOfPages > 0) { "No valid pages to save" }
+                    require(dst.numberOfPages > 0) { context.getString(R.string.no_pages) }
                     copy.finish()
                     protection?.applyTo(dst)
                     dst.save(tmpOut)
@@ -392,7 +392,7 @@ object MobilePdfTools {
      * Merge 2 or more PDFs 100% offline.
      */
     fun mergePdfs(context: Context, srcUris: List<Uri>, destUri: Uri): Int {
-        require(srcUris.size >= 2) { "Select at least 2 PDF files to merge" }
+        require(srcUris.size >= 2) { context.getString(R.string.merge_two) }
         DocumentOpener.ensurePdfBox(context)
         val tempInputs = ArrayList<File>()
         val tmpOut = File(context.cacheDir, "merged_${System.nanoTime()}.pdf")
@@ -450,7 +450,7 @@ object MobilePdfTools {
         try {
             PDDocument.load(tmpIn).use { src ->
                 val indices = parsePageSpec(pageSpec, src.numberOfPages)
-                require(indices.isNotEmpty()) { "No valid pages in \"$pageSpec\" (1–${src.numberOfPages})" }
+                require(indices.isNotEmpty()) { context.getString(R.string.pages_wrong, pageSpec, src.numberOfPages) }
                 val protection = PdfProtection.of(src, tmpIn, null)
                 PDDocument().use { dst ->
                     val copy = PdfPageCopy(src, dst)
@@ -477,7 +477,7 @@ object MobilePdfTools {
         destUri: Uri,
         enhanceScan: Boolean = true,
     ): Int {
-        require(imageUris.isNotEmpty()) { "No images selected" }
+        require(imageUris.isNotEmpty()) { context.getString(R.string.no_pictures) }
         DocumentOpener.ensurePdfBox(context)
         val tmpOut = File(context.cacheDir, "scan_${System.nanoTime()}.pdf")
         var pagesAdded = 0
@@ -513,7 +513,7 @@ object MobilePdfTools {
                     finalBmp.recycle()
                     pagesAdded++
                 }
-                require(pagesAdded > 0) { "Could not decode any selected images" }
+                require(pagesAdded > 0) { context.getString(R.string.no_pictures) }
                 doc.save(tmpOut)
             }
             copyFileToUri(context, tmpOut, destUri)
@@ -701,7 +701,7 @@ object MobilePdfTools {
             val doc = if (!password.isNullOrEmpty()) PDDocument.load(tmpIn, password) else PDDocument.load(tmpIn)
             doc.use { pd ->
                 val protection = PdfProtection.of(pd, tmpIn, password)
-                val form = pd.documentCatalog?.acroForm ?: throw IllegalStateException("This PDF has no fillable form fields.")
+                val form = pd.documentCatalog?.acroForm ?: throw IllegalStateException(context.getString(R.string.no_fields))
                 for ((fqn, v) in values) {
                     val field = form.getField(fqn) ?: continue
                     try {
@@ -828,7 +828,7 @@ object MobilePdfTools {
         ownerPassword: String = userPassword,
         existingPassword: String? = null,
     ) {
-        require(userPassword.isNotEmpty()) { "Password cannot be empty" }
+        require(userPassword.isNotEmpty()) { context.getString(R.string.password_empty) }
         DocumentOpener.ensurePdfBox(context)
         val tmpIn = copyToTemp(context, srcUri, "enc_in", ".pdf")
         val tmpOut = File(context.cacheDir, "enc_out_${System.nanoTime()}.pdf")
@@ -863,7 +863,7 @@ object MobilePdfTools {
         password: String? = null,
     ): Int {
         val typed = PdfLabel.typed(watermarkText)
-        require(typed.isNotEmpty()) { "Watermark text cannot be empty" }
+        require(typed.isNotEmpty()) { context.getString(R.string.words_empty) }
         DocumentOpener.ensurePdfBox(context)
         val tmpIn = copyToTemp(context, srcUri, "wm_in", ".pdf")
         val tmpOut = File(context.cacheDir, "wm_out_${System.nanoTime()}.pdf")
@@ -964,7 +964,7 @@ object MobilePdfTools {
                         context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
                             bmp.compress(format, if (format == Bitmap.CompressFormat.PNG) 100 else 92, out)
                             out.flush()
-                        } ?: throw IllegalStateException("Cannot write exported image")
+                        } ?: throw IllegalStateException(context.getString(R.string.cant_write))
                     } finally {
                         bmp.recycle()
                     }
@@ -987,7 +987,7 @@ object MobilePdfTools {
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(f).use { output -> input.copyTo(output, bufferSize = 65536) }
-            } ?: throw IllegalStateException("Cannot read selected file")
+            } ?: throw IllegalStateException(context.getString(R.string.cant_read))
             return f
         } catch (e: Exception) {
             try { f.delete() } catch (_: Exception) {}
@@ -998,6 +998,6 @@ object MobilePdfTools {
     private fun copyFileToUri(context: Context, srcFile: File, destUri: Uri) {
         context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
             srcFile.inputStream().use { input -> input.copyTo(out, bufferSize = 65536) }
-        } ?: throw IllegalStateException("Cannot write output PDF")
+        } ?: throw IllegalStateException(context.getString(R.string.cant_write))
     }
 }

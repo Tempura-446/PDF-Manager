@@ -62,7 +62,7 @@ export const ReaderTts = (Base) => class extends Base {
       store.set("pdfm-tts-speed", this._ttsState.speed);
       if (this._ttsState.playing) { this._stopSpeechOnly(); this._speakCurrent(); }
     });
-    const voiceSel = el("select", { class: "rd-tts-voice", "aria-label": "Neural voice", hidden: true });
+    const voiceSel = el("select", { class: "rd-tts-voice", "aria-label": "Voice", hidden: true });
     voiceSel.addEventListener("change", () => {
       this._ttsState.voice = voiceSel.value || "af_heart";
       store.set("pdfm-tts-voice", this._ttsState.voice);
@@ -236,7 +236,7 @@ export const ReaderTts = (Base) => class extends Base {
   _syncTtsLabel() {
     if (!this._ttsUi || !this._ttsState) return;
     const n = this._ttsState.sentences.length;
-    const tag = this._ttsState.useKokoro ? "Neural · " : "";
+    const tag = this._ttsState.useKokoro ? "Natural voice · " : "";
     const unit = this._ttsState.ebookMode ? "Ch." : "Page";
     this._ttsUi.statusEl.textContent = n
       ? `${tag}${unit} ${this._ttsState.page} · ${this._ttsState.idx + 1}/${n}`

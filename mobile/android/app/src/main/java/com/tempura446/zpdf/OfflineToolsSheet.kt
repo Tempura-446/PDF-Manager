@@ -33,30 +33,31 @@ internal object OfflineToolsSheet {
 
     fun show(host: Host) {
         val act = host.activity
+        val ui = UiTokens.of(act)
         val sheet = BottomSheetDialog(act)
         val container = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
+            setBackgroundColor(UiTokens.color(ui.SURFACE_CARD))
             setPadding(host.dp(20), host.dp(16), host.dp(20), host.dp(24))
         }
         container.addView(View(act).apply {
-            background = UiTokens.shapeBg(act, UiTokens.BORDER_STRONG, 3)
+            background = UiTokens.shapeBg(act, ui.BORDER_STRONG, 3)
             layoutParams = LinearLayout.LayoutParams(host.dp(40), host.dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setMargins(0, 0, 0, host.dp(14))
             }
         })
         container.addView(TextView(act).apply {
-            text = "Offline PDF Tools"
+            text = act.getString(R.string.tools)
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             setPadding(0, 0, 0, host.dp(4))
         })
         container.addView(TextView(act).apply {
-            text = "100% on-device — zero uploads, works in Airplane Mode."
+            text = act.getString(R.string.tools_note)
             textSize = 13f
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
             setPadding(0, 0, 0, host.dp(14))
         })
 
@@ -64,7 +65,7 @@ internal object OfflineToolsSheet {
             val card = LinearLayout(act).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = UiTokens.rippleBg(act, UiTokens.SURFACE_ELEVATED, 14, UiTokens.BORDER_SUBTLE)
+                background = UiTokens.rippleBg(act, ui.SURFACE_ELEVATED, 14, ui.BORDER_SUBTLE)
                 setPadding(host.dp(14), host.dp(14), host.dp(14), host.dp(14))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -94,7 +95,7 @@ internal object OfflineToolsSheet {
             col.addView(TextView(act).apply {
                 text = subtitle
                 textSize = 12.5f
-                setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+                setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
                 setPadding(0, host.dp(2), 0, 0)
             })
             card.addView(col)
@@ -103,57 +104,57 @@ internal object OfflineToolsSheet {
 
         addToolCard(
             R.drawable.ic_zpdf_camera,
-            "Pro Neural Document Scanner",
-            "On-device AI edge detection, Auto-Snap, shadow/finger removal & multi-page PDF",
-            UiTokens.BRAND_SOFT,
+            act.getString(R.string.tool_scan),
+            act.getString(R.string.tool_scan_note),
+            ui.BRAND_SOFT,
         ) { host.onNeuralScan() }
         addToolCard(
             R.drawable.ic_zpdf_camera,
-            "Built-In Offline Scanner (Zero-GMS)",
-            "CameraX live edges, Auto-Snap, 2.5x magnifier crop & shadow-free B&W filters",
-            UiTokens.ACCENT_BLUE,
+            act.getString(R.string.tool_scan2),
+            act.getString(R.string.tool_scan2_note),
+            ui.ACCENT_BLUE,
         ) { host.onCameraScan() }
         addToolCard(
             R.drawable.ic_zpdf_grid,
-            "Photos to PDF",
-            "Combine multiple gallery images into a single PDF",
-            UiTokens.ACCENT_BLUE,
+            act.getString(R.string.tool_photos),
+            act.getString(R.string.tool_photos_note),
+            ui.ACCENT_BLUE,
         ) { host.onPhotosToPdf() }
         addToolCard(
             R.drawable.ic_zpdf_tools,
-            "Merge PDFs",
-            "Combine 2 or more PDF files into one document",
-            UiTokens.ACCENT_GREEN,
+            act.getString(R.string.tool_merge),
+            act.getString(R.string.tool_merge_note),
+            ui.ACCENT_GREEN,
         ) { host.onMergePdfs() }
         addToolCard(
             R.drawable.ic_zpdf_edit,
-            "Split / Extract Pages",
-            "Extract specific pages (e.g. 1-3, 5) into a new PDF",
-            UiTokens.ACCENT_AMBER,
+            act.getString(R.string.extract_title),
+            act.getString(R.string.tool_extract_note),
+            ui.ACCENT_AMBER,
         ) { host.onSplitPdf() }
         addToolCard(
             R.drawable.ic_zpdf_tools,
-            "Compress / Shrink PDF",
-            "Reduce PDF file size 100% offline by optimizing images",
-            UiTokens.ACCENT_GREEN,
+            act.getString(R.string.tool_compress),
+            act.getString(R.string.tool_compress_note),
+            ui.ACCENT_GREEN,
         ) { host.onCompressPdf() }
         addToolCard(
             R.drawable.ic_zpdf_settings,
-            "Password-Protect PDF (AES-256)",
-            "Encrypt any PDF with a strong password on-device",
-            UiTokens.BRAND_SOFT,
+            act.getString(R.string.protect_title),
+            act.getString(R.string.tool_protect_note),
+            ui.BRAND_SOFT,
         ) { host.onProtectPdf() }
         addToolCard(
             R.drawable.ic_zpdf_search,
-            "Make Searchable (On-Device OCR)",
-            "Embed invisible selectable text layer into scanned PDFs 100% offline",
-            UiTokens.ACCENT_GREEN,
+            act.getString(R.string.tool_ocr),
+            act.getString(R.string.tool_ocr_note),
+            ui.ACCENT_GREEN,
         ) { host.onOcrPdf() }
         addToolCard(
             R.drawable.ic_zpdf_edit,
-            "Add Diagonal Watermark",
-            "Stamp CONFIDENTIAL / DRAFT watermark across all pages offline",
-            UiTokens.ACCENT_AMBER,
+            act.getString(R.string.watermark_title),
+            act.getString(R.string.tool_watermark_note),
+            ui.ACCENT_AMBER,
         ) { host.onWatermarkPdf() }
 
         val scroll = ScrollView(act).apply { addView(container) }

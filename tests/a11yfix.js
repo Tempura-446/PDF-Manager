@@ -61,7 +61,7 @@ const { chromium } = require("playwright");
       await page.waitForSelector("#settings-dialog[open]");
       t.repo = await borderRatio(page, "#set-repo");
       t.settings = await page.evaluate(() => {
-        const d = document.getElementById("settings-dialog").getBoundingClientRect(), s = document.getElementById("set-save"), r = s.getBoundingClientRect();
+        const d = document.getElementById("settings-dialog").getBoundingClientRect(), s = document.getElementById("set-cancel"), r = s.getBoundingClientRect();
         const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         return { dialogBottom: d.bottom, saveBottom: r.bottom, innerHeight, hit: hit === s || s.contains(hit) };
       });

@@ -123,7 +123,7 @@ export const ReaderTools = (Base) => class extends Base {
         const explicit = [...new Set([fromCode, toCode].filter((c) => c && c !== "en" && c !== "auto"))];
         const useMadlad = !explicit.length || explicit.some((c) => !smallPacks.has(c));
         const needed = useMadlad ? ["madlad-400-3b"] : explicit;
-        const packLabel = useMadlad ? "MADLAD-400 (400+ languages)" : `pack (${needed.join(", ")})`;
+        const packLabel = window.packWords(needed);
         const dlChoice = await this._dialog("Offline translation", [el("p", {}, msg)], [
           ["cancel", "Close", false],
           ["download", `Download ${packLabel}`, true],
@@ -166,13 +166,13 @@ export const ReaderTools = (Base) => class extends Base {
     });
     out.value = translatedText;
 
-    const btnTrans = el("button", { type: "button", class: "btn sm seal" }, "Translated");
-    const btnOrig = el("button", { type: "button", class: "btn sm" }, "Original");
+    const btnTrans = el("button", { type: "button", class: "btn sm", "aria-pressed": "true" }, "Translated");
+    const btnOrig = el("button", { type: "button", class: "btn sm", "aria-pressed": "false" }, "Original");
     const setView = (orig) => {
       showingOriginal = orig;
       out.value = orig ? originalText : translatedText;
-      btnTrans.classList.toggle("seal", !orig);
-      btnOrig.classList.toggle("seal", orig);
+      btnTrans.setAttribute("aria-pressed", String(!orig));
+      btnOrig.setAttribute("aria-pressed", String(orig));
     };
     btnTrans.addEventListener("click", () => setView(false));
     btnOrig.addEventListener("click", () => setView(true));
@@ -245,16 +245,16 @@ export const ReaderTools = (Base) => class extends Base {
     });
 
     const pick = await this._dialog(
-      `Vision-LLM — Page ${pageNum} of ${totalPages}`,
+      `AI vision: page ${pageNum} of ${totalPages}`,
       [
         el("p", { style: "margin:0 0 8px;opacity:.85" },
-          "Send the rendered page image directly to your local Ollama / OpenAI-compatible Vision-LLM for OCR or direct image translation."),
+          "Sends a picture of the page to the AI model you set up in Settings → Language, to read or translate it."),
         el("label", { class: "rd-field" }, "Vision model", modelSel),
         el("label", { class: "rd-field" }, "Action", modeSel),
         el("label", { class: "rd-field" }, "Target language", langSel),
         el("label", { class: "rd-field" }, "Custom prompt (optional)", promptInput),
       ],
-      [["cancel", "Cancel"], ["run", "Run Vision-LLM", true]],
+      [["cancel", "Cancel"], ["run", "Read the page", true]],
     );
     if (pick !== "run") return;
 
@@ -293,7 +293,7 @@ export const ReaderTools = (Base) => class extends Base {
       data = json;
     } catch (err) {
       this._busy(false);
-      this.toast(`Vision-LLM failed: ${err?.message || err}`, 6000);
+      this.toast(`The AI model could not read the page: ${err?.message || err}`, 6000);
       return;
     }
     this._busy(false);
@@ -306,14 +306,14 @@ export const ReaderTools = (Base) => class extends Base {
     });
     out.value = String(data?.text || "(empty response)");
     const choice = await this._dialog(
-      `Vision-LLM Result — Page ${pageNum} (${data?.model || model})`,
+      `Page ${pageNum}, read by ${data?.model || model}`,
       [out],
       [["close", "Close"], ["copy", "Copy text", true]],
     );
     if (choice === "copy" && navigator.clipboard?.writeText) {
       try {
         await navigator.clipboard.writeText(out.value);
-        this.toast("Copied Vision-LLM output.");
+        this.toast("Copied");
       } catch (_) {}
     }
   }
@@ -370,7 +370,7 @@ export const ReaderTools = (Base) => class extends Base {
       el("p", {}, "Turn your highlights, notes, definitions, and key facts into Anki flashcards or a clean Study Guide — 100% offline."),
       el("label", { class: "rd-field" }, "Format", fmtSel),
       el("label", { class: "rd-field" }, "Pages (optional)", pagesInput),
-      el("label", { class: "rd-check" }, aiCb, "Enhance Q&A with configured local LLM (optional)"),
+      el("label", { class: "rd-check" }, aiCb, "Write questions and answers with your own AI model (optional)"),
     ], [["cancel", "Cancel"], ["ok", "Export", true]]);
     if (choice !== "ok") return;
     const fmt = fmtSel.value || "tsv";

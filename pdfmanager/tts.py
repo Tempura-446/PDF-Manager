@@ -245,7 +245,7 @@ def synthesize_wav(text, out_wav, *, voice="", speed=1.0, backend="auto"):
             return _synth_kokoro(clean, out_wav, voice=voice or "af_heart", speed=speed)
         except Exception as exc:
             if want == "kokoro":
-                raise core.PdfManagerError(f"Kokoro TTS failed ({exc}); re-download Kokoro in Settings -> AI Models") from None
+                raise core.PdfManagerError(f"the natural voices could not speak this ({exc}); remove and download them again under Settings → Language") from None
             _LOG.debug("tts Kokoro failed in auto mode, falling back to OS native: %s", exc)
             return _synth_os_native(clean, out_wav, speed=speed)
     if want in ("auto", "os", "native"):

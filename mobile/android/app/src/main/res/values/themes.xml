@@ -1,13 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.ZPDF" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">#E03E2D</item>
+    <!-- The day's colours; values-night has the night's. The screens' own colours are in UiTokens.kt. -->
+    <style name="Theme.ZPDF" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#D63524</item>
         <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorPrimaryContainer">#3B1715</item>
-        <item name="colorSecondary">#60A5FA</item>
-        <item name="android:windowBackground">#0B0F17</item>
-        <item name="android:statusBarColor">#0B0F17</item>
-        <item name="android:navigationBarColor">#0B0F17</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="colorPrimaryContainer">#FBE3DF</item>
+        <item name="colorSecondary">#1D4ED8</item>
+        <item name="colorSurface">#FFFFFF</item>
+        <item name="colorOnSurface">#14171C</item>
+        <item name="colorOnSurfaceVariant">#3B434E</item>
+        <item name="colorSurfaceContainerLow">#FFFFFF</item>
+        <item name="colorSurfaceContainer">#FFFFFF</item>
+        <item name="colorSurfaceContainerHigh">#FFFFFF</item>
+        <item name="colorSurfaceContainerHighest">#F1F3F6</item>
+        <item name="colorOutline">#B4BCC8</item>
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="android:windowBackground">#EEF0F3</item>
+        <item name="android:statusBarColor">#EEF0F3</item>
+        <item name="android:navigationBarColor">#EEF0F3</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

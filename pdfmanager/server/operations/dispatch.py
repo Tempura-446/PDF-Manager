@@ -247,16 +247,18 @@ def _op_redact(ctx: FileOpContext):
         ctx.src, ctx.out, terms=terms, patterns=patterns, boxes=boxes,
         case_sensitive=_bool(ctx.opts.get("case_sensitive")),
         whole_words=_bool(ctx.opts.get("whole_words")), password=ctx.password,
-        method=method, reason_code=reason_code,
+        method=method, reason_code=reason_code, clean=_bool(ctx.opts.get("clean_hidden")),
     )
     ctx.notes.append(
         f"{ctx.src.name}: " + (
             f"blacked out {sum(found.values())} area{'s' if sum(found.values()) != 1 else ''} "
             f"on page{'s' if len(found) != 1 else ''} {_pages_list(list(found))}"
-            if found else "nothing matched, so nothing was blacked out"
+            if found else redact.unseen_words(found) or "nothing matched, so nothing was blacked out"
         ) + _redact_extra(found)
     )
-    if getattr(found, "proof", None):
+    if getattr(found, "cleaned", None):
+        ctx.notes.append(redact.cleaned_words(found.cleaned))
+    if getattr(found, "proof", None) and (found or found.cleaned or not found.proof["clean"]):
         ctx.notes.append(redact.proof_words(found.proof))
     if _bool(ctx.opts.get("export_log")):
         log_out = ctx.out_dir / f"{ctx.src.stem}_redaction_log.json"

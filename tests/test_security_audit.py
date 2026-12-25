@@ -268,7 +268,11 @@ def test_android_security_hardening_controls_present():
     assert 'j.optString("ip")' not in sync_kt
 
     # MainActivity: deep-link confirmation dialog, allowContentAccess=false, origin-pinned WebView & PDF injection
-    assert "Pair ZPDF Desktop?" in main_kt
+    # A link pairs only after the question: it is asked first, and "upsert" waits for its "Connect"
+    link = main_kt[main_kt.index("private fun tryHandlePairDeepLink"):]
+    link = link[: link.index("\n    }\n")]
+    assert link.index("R.string.pair_question") < link.index("setPositiveButton") < link.index("PairedComputersStore.upsert")
+    assert link.count("PairedComputersStore.upsert") == 1
     assert "allowContentAccess = false" in main_kt
     assert "PairedComputersStore.isSameOrigin(url.toString(), activeUrl)" in main_kt
     assert "PairedComputersStore.isSameOrigin(currentUrl, expectedOrigin)" in main_kt

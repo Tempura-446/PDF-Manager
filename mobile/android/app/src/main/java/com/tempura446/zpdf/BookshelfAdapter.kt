@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
 package com.tempura446.zpdf
 
-import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -18,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlin.math.max
 
 internal class BookshelfAdapter(
@@ -28,6 +28,7 @@ internal class BookshelfAdapter(
     private val onLibraryChanged: () -> Unit,
 ) : RecyclerView.Adapter<BookshelfAdapter.DocVH>() {
 
+    private val ui get() = UiTokens.of(context)
     private var items: List<RecentDoc> = emptyList()
 
     fun submit(newItems: List<RecentDoc>) {
@@ -52,7 +53,7 @@ internal class BookshelfAdapter(
         val card = LinearLayout(parent.context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = UiTokens.rippleBg(parent.context, UiTokens.SURFACE_CARD, 14, UiTokens.BORDER_SUBTLE)
+            background = UiTokens.rippleBg(parent.context, ui.SURFACE_CARD, 14, ui.BORDER_SUBTLE)
             setPadding(dp(12), dp(12), dp(8), dp(12))
             layoutParams = RecyclerView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -62,7 +63,7 @@ internal class BookshelfAdapter(
 
         val thumbFrame = FrameLayout(parent.context).apply {
             layoutParams = LinearLayout.LayoutParams(dp(56), dp(74)).apply { setMargins(0, 0, dp(14), 0) }
-            background = UiTokens.shapeBg(parent.context, UiTokens.BG_CANVAS, 8, UiTokens.BORDER_SUBTLE)
+            background = UiTokens.shapeBg(parent.context, ui.BG_CANVAS, 8, ui.BORDER_SUBTLE)
         }
         val thumb = ImageView(parent.context).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -94,13 +95,13 @@ internal class BookshelfAdapter(
         val title = TextView(parent.context).apply {
             textSize = 15.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
         val meta = TextView(parent.context).apply {
             textSize = 12.5f
-            setTextColor(UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setTextColor(UiTokens.color(ui.TEXT_SECONDARY))
             setPadding(0, dp(4), 0, dp(8))
         }
         val progTrack = FrameLayout(parent.context).apply {
@@ -108,7 +109,7 @@ internal class BookshelfAdapter(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(4),
             )
-            background = UiTokens.shapeBg(parent.context, UiTokens.BORDER_SUBTLE, 2)
+            background = UiTokens.shapeBg(parent.context, ui.BORDER_SUBTLE, 2)
         }
         val progFill = View(parent.context).apply {
             layoutParams = FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT)
@@ -122,9 +123,9 @@ internal class BookshelfAdapter(
         val favBtn = UiTokens.iconButton(
             parent.context,
             iconRes = R.drawable.ic_zpdf_star_outline,
-            contentDesc = "Toggle favorite",
-            tintHex = UiTokens.TEXT_MUTED,
-            fillHex = UiTokens.SURFACE_CARD,
+            contentDesc = context.getString(R.string.favorite),
+            tintHex = ui.TEXT_MUTED,
+            fillHex = ui.SURFACE_CARD,
             sizeDp = 48,
             iconPaddingDp = 12,
         ) {}
@@ -142,7 +143,7 @@ internal class BookshelfAdapter(
         val total = max(1, doc.totalPages)
         val pct = (((doc.currentPage + 1) * 100) / total).coerceIn(1, 100)
         holder.meta.text = if (doc.totalPages > 0) {
-            "Page ${doc.currentPage + 1} of ${doc.totalPages}  ·  $pct%"
+            context.getString(R.string.page_of, doc.currentPage + 1, doc.totalPages, pct)
         } else {
             doc.format
         }
@@ -160,10 +161,10 @@ internal class BookshelfAdapter(
             if (doc.favorite) R.drawable.ic_zpdf_star_filled else R.drawable.ic_zpdf_star_outline
         )
         holder.favBtn.imageTintList = ColorStateList.valueOf(
-            UiTokens.color(if (doc.favorite) UiTokens.ACCENT_AMBER else UiTokens.TEXT_MUTED)
+            UiTokens.color(if (doc.favorite) ui.ACCENT_AMBER else ui.TEXT_MUTED)
         )
         holder.favBtn.contentDescription =
-            if (doc.favorite) "Remove ${doc.title} from favorites" else "Add ${doc.title} to favorites"
+            if (doc.favorite) context.getString(R.string.favorite_remove, doc.title) else context.getString(R.string.favorite_add, doc.title)
         holder.favBtn.setOnClickListener {
             RecentDocsStore.toggleFavorite(context, doc.uri)
             onLibraryChanged()
@@ -175,9 +176,16 @@ internal class BookshelfAdapter(
 
         holder.card.setOnClickListener { onOpen(Uri.parse(doc.uri)) }
         holder.card.setOnLongClickListener {
-            AlertDialog.Builder(context)
+            MaterialAlertDialogBuilder(context)
                 .setTitle(doc.title)
-                .setItems(arrayOf("Open", "Send to Desktop", "Toggle Favorite", "Remove from Library")) { _, which ->
+                .setItems(
+                    arrayOf(
+                        context.getString(R.string.open),
+                        context.getString(R.string.send_to_computer),
+                        context.getString(if (doc.favorite) R.string.favorite_remove_it else R.string.favorite_add_it),
+                        context.getString(R.string.library_remove),
+                    )
+                ) { _, which ->
                     when (which) {
                         0 -> onOpen(Uri.parse(doc.uri))
                         1 -> onSendToDesktop(Uri.parse(doc.uri))
@@ -188,7 +196,7 @@ internal class BookshelfAdapter(
                         3 -> {
                             RecentDocsStore.remove(context, doc.uri)
                             onLibraryChanged()
-                            Toast.makeText(context, "Removed from recent library", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, context.getString(R.string.library_removed), Toast.LENGTH_SHORT).show()
                         }
                     }
                 }

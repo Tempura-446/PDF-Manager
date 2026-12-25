@@ -96,6 +96,7 @@ const ICONS = {
   duplicates: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   zip: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M11 6h1M11 9h1M11 12h1M10 15h3v3h-3z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>', info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.6v.1"/>', pencil: '<path d="M4 20l1-4L16.5 4.5l3 3L8 19z"/>',
   left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', x: '<path d="M18 6 6 18M6 6l12 12"/>',
   check: '<path d="M20 6 9 17l-5-5"/>', alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>',
   download: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>', folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
@@ -200,7 +201,11 @@ async function load() {
   catch (e) { showError("Could not connect. Restart ZPDF and use the new link."); return; }
   ops = [{ id: "home", group: "", label: "Start screen", files: "home", help: "" }, ...data.operations];
   $("version").textContent = "Version " + data.version;
-  $("find-label").textContent = `Search ${ops.filter((o) => o.group).length} tools`;
+  // (The words of the chosen language can come before or after this: both write the same label.)
+  const count = ops.filter((o) => o.group).length, label = $("find-label"), said = window.ZpdfI18n?.t("nav.search_count", { count });
+  label.dataset.i18n = "nav.search_count";
+  label.dataset.i18nVars = JSON.stringify({ count });
+  label.textContent = said && said !== "nav.search_count" ? said : `Search ${count} tools`;
   $("find-keys").textContent = isMac ? "⌘ K" : "Ctrl K";
   renderTools();
   listen();
@@ -274,6 +279,13 @@ window.appAsk = appAsk;
 let toastEl = null, toastTimer = 0, toastHold = () => {};
 /** A short note that rises in and fades out: the reader's own toast in the
  *  reader, the same look (.toast) on the start screen and the tool pages. */
+// What a language download is called on a button: "Spanish and French", or all of them at once.
+function packWords(codes) {
+  if (codes.includes("madlad-400-3b")) return "all languages (about 3 GB)";
+  const names = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(["en"], { type: "language", fallback: "code" }) : null;
+  return codes.map((c) => { try { return names?.of(c) || c; } catch { return c; } }).join(" and ");
+}
+
 function appToast(message, ms = 4000, action = null) {
   if (!message) return;
   if (inReader() && reader) { reader.toast(message, ms, action); return; }
@@ -783,15 +795,15 @@ async function fpRun(item) {
       const explicit = [...new Set([opts.source_lang, opts.target_lang].filter((c) => c && c !== "en" && c !== "auto"))];
       const useMadlad = !explicit.length || explicit.some((c) => !smallPacks.has(c));
       const packs = useMadlad ? ["madlad-400-3b"] : explicit;
-      const packLabel = useMadlad ? "MADLAD-400" : packs.join(", ");
+      const packLabel = packWords(packs);
       const btn = el("button", { type: "button", class: "btn seal sm", style: "margin-top:6px;" },
-        icon("download"), `Download pack (${packLabel}) & translate`);
+        icon("download"), `Download ${packLabel} and translate`);
       btn.addEventListener("click", async () => {
         if (item.running) return;
         error.hidden = true;
         item.running = true;
         runBtn.disabled = true; runBtn.classList.add("busy");
-        status.textContent = `Downloading language pack (${packLabel})…`;
+        status.textContent = `Downloading ${packLabel}…`;
         item.bar.firstChild.style.width = "0";
         item.progress.hidden = false;
         const dlUi = {
@@ -1027,11 +1039,13 @@ const KEYS = [
     ["Ctrl+P", "Print"], ["N or J", "Next page"], ["P or K", "Previous page"], ["Home / End", "First / last page"],
     ["Ctrl+Plus / Ctrl+Minus", "Zoom in / out"], ["Ctrl+0", "Automatic zoom"], ["R / Shift+R", "Turn the view"],
     ["T", "File panel"], ["E", "Edit text"], ["M", "Measure"]]],
+  // (In a browser's tab these are the browser's own.)
+  ["Open documents", [["Ctrl+Tab", "Next document"], ["Ctrl+Shift+Tab", "Previous document"], ["Ctrl+W", "Close the document"]], () => reader?.ownWindow()],
 ];
 function openKeys() {
   if ($("keys-dialog").open) return;
   const mac = isMac, say = (k) => (mac ? k.replace(/Ctrl\+/g, "⌘") : k);
-  $("keys-body").replaceChildren(...KEYS.map(([title, rows]) => el("section", {}, el("h3", {}, title),
+  $("keys-body").replaceChildren(...KEYS.filter(([, , when]) => !when || when()).map(([title, rows]) => el("section", {}, el("h3", {}, title),
     el("dl", {}, ...rows.flatMap(([k, what]) => [el("dt", {}, ...say(k).split(/( or | \/ )/).map((part) => / or | \/ /.test(part) ? part : el("kbd", {}, part))), el("dd", {}, what)])))));
   $("keys-body").style.removeProperty("--keys-key");
   $("keys-dialog").showModal();
@@ -1040,6 +1054,16 @@ function openKeys() {
   if (widest) $("keys-body").style.setProperty("--keys-key", Math.ceil(widest) + "px");
   $("keys-close").focus();
 }
+// Ctrl+O outside the reader (which has its own): what the page shown opens files with. (Never
+// the browser's own Open, which would leave ZPDF for the file.)
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "o" || inReader()) return;
+  e.preventDefault();
+  if (document.querySelector("dialog[open]")) return;
+  closeFlyout();
+  if (inHome()) document.querySelector("#home-host .start-acts .btn.seal")?.click();
+  else if ($("drop").offsetParent) $("file-input").click();
+});
 document.addEventListener("keydown", (e) => {
   if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey) return;
   const a = document.activeElement;

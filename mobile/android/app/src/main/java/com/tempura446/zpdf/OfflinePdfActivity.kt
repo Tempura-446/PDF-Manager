@@ -2,10 +2,10 @@
 package com.tempura446.zpdf
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ColorMatrix
@@ -20,6 +20,7 @@ import android.print.PrintAttributes
 import android.print.PrintManager
 import android.text.InputType
 import android.text.TextUtils
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -27,17 +28,20 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.os.LocaleListCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -104,6 +108,10 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
     private var annotateMode = false
     private var resumeAnnotating = false  // (after Android closed and reopened this screen)
     private var userScrubbing = false
+    override var skin: Context = this
+        private set
+    private val ui get() = UiTokens.of(skin)
+    private var builtLook = ""
 
     private var verticalAdapter: VerticalPageAdapter? = null
     private var verticalLayoutManager: LinearLayoutManager? = null
@@ -135,7 +143,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             val pw = currentPassword
             Toast.makeText(
                 this,
-                if (redactions.isNotEmpty()) "Applying permanent redactions & annotations…" else "Saving annotated PDF…",
+                if (redactions.isNotEmpty()) getString(R.string.saving) else getString(R.string.saving),
                 Toast.LENGTH_SHORT
             ).show()
             renderExecutor.execute {
@@ -154,13 +162,13 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         inkOverlay.clearAll()
                         setAnnotateMode(false)
-                        Toast.makeText(this, "Saved $count annotation(s) into PDF!" + stillProtected(pw), Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, resources.getQuantityString(R.plurals.marks_saved, count, count) + stillProtected(pw), Toast.LENGTH_LONG).show()
                         openDocumentUri(destUri, pw)
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.save_failed, e.said(this)), Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -172,7 +180,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             if (destUri == null) return@registerForActivityResult
             val targetPage = pageIndex
             val pw = currentPassword
-            Toast.makeText(this, "Exporting page ${targetPage + 1} as high-res PNG…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.picture_saving, targetPage + 1), Toast.LENGTH_SHORT).show()
             renderExecutor.execute {
                 try {
                     val (w, h) = MobilePdfTools.exportPageAsImage(
@@ -185,12 +193,12 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                     )
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "Exported page ${targetPage + 1} (${w}x${h} PNG)!", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.picture_saved, targetPage + 1, w, h), Toast.LENGTH_LONG).show()
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "PNG export failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.picture_failed, e.said(this)), Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -203,19 +211,19 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             pendingOrganizeOps = null
             if (srcUri == null || destUri == null || ops.isNullOrEmpty()) return@registerForActivityResult
             val pw = currentPassword
-            Toast.makeText(this, "Saving organized PDF (${ops.size} pages)…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.saving), Toast.LENGTH_SHORT).show()
             renderExecutor.execute {
                 try {
                     val count = MobilePdfTools.organizePages(this, srcUri, destUri, ops, pw)
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "Saved organized PDF ($count pages)!" + stillProtected(pw), Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, resources.getQuantityString(R.plurals.organized, count, count) + stillProtected(pw), Toast.LENGTH_LONG).show()
                         openDocumentUri(destUri, pw)
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "Organize failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.save_failed, e.said(this)), Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -232,7 +240,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             pendingFormValues = null
             if (srcUri == null || destUri == null || vals == null) return@registerForActivityResult
             val pw = currentPassword
-            Toast.makeText(this, "Saving filled PDF form…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.saving), Toast.LENGTH_SHORT).show()
             renderExecutor.execute {
                 try {
                     val count = MobilePdfTools.fillFormFields(this, srcUri, destUri, vals, flatten, pw)
@@ -240,7 +248,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         Toast.makeText(
                             this,
-                            "Saved $count filled field(s)${if (flatten) " (flattened)" else ""}!" + stillProtected(pw),
+                            resources.getQuantityString(R.plurals.form_saved, count, count) + stillProtected(pw),
                             Toast.LENGTH_LONG
                         ).show()
                         openDocumentUri(destUri, pw)
@@ -248,35 +256,35 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                 } catch (e: Exception) {
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        Toast.makeText(this, "Form save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.save_failed, e.said(this)), Toast.LENGTH_LONG).show()
                     }
                 }
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val prefs = readerPrefs()
+        themeMode = prefs.getInt("theme_mode", THEME_LIGHT)
         super.onCreate(savedInstanceState)
 
-        val prefs = readerPrefs()
         readingMode = prefs.getInt("reading_mode", MODE_VERTICAL)
-        themeMode = prefs.getInt("theme_mode", THEME_LIGHT)
         cropMargins = prefs.getBoolean("crop_margins", false)
         keepScreenOn = prefs.getBoolean("keep_screen_on", false)
         applyKeepScreenOn()
 
-        rootFrame = FrameLayout(this).apply {
-            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
+        rootFrame = FrameLayout(skin).apply {
+            setBackgroundColor(UiTokens.color(ui.BG_CANVAS))
         }
 
         // 1. Continuous Vertical Scroll Surface
         verticalLayoutManager = LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false)
-        verticalRecycler = RecyclerView(this).apply {
+        verticalRecycler = RecyclerView(skin).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             layoutManager = verticalLayoutManager
-            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
+            setBackgroundColor(UiTokens.color(ui.BG_CANVAS))
             setHasFixedSize(false)
             itemAnimator = null
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -302,7 +310,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(UiTokens.color(UiTokens.BG_CANVAS))
+            setBackgroundColor(UiTokens.color(ui.BG_CANVAS))
             onSwipePage = { delta ->
                 val step = if (readingMode == MODE_MANGA_RTL) -delta else delta
                 goToPage(pageIndex + step)
@@ -320,159 +328,8 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             }
         }
 
-        // 3. Top Floating Translucent Header Bar (48dp vector icon touch targets, zero emojis)
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.SURFACE_FLOATING, 0, UiTokens.BORDER_SUBTLE)
-            setPadding(dp(6), dp(8), dp(6), dp(8))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP
-            )
-        }
-        val backBtn = UiTokens.iconButton(
-            this, R.drawable.ic_zpdf_back, "Back to Library", fillHex = UiTokens.SURFACE_CARD
-        ) { leave() }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(dp(6), 0, dp(6), 0)
-            }
-        }
-        formatBadgeView = TextView(this).apply {
-            text = "PDF"
-            textSize = 10.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.BRAND_PRIMARY, 6)
-            setPadding(dp(6), dp(2), dp(6), dp(2))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, dp(8), 0) }
-        }
-        titleView = TextView(this).apply {
-            text = "ZPDF Reader"
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            textSize = 15.5f
-            setTypeface(null, Typeface.BOLD)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleCol.addView(formatBadgeView)
-        titleCol.addView(titleView)
-
-        val searchBtn = UiTokens.iconButton(
-            this, R.drawable.ic_zpdf_search, "Search Document", fillHex = UiTokens.SURFACE_CARD
-        ) { showSearchSheet() }
-        val gridBtn = UiTokens.iconButton(
-            this, R.drawable.ic_zpdf_grid, "Page Thumbnails (long-press for Table of Contents)", fillHex = UiTokens.SURFACE_CARD
-        ) { showThumbnailGridSheet() }.apply {
-            setOnLongClickListener {
-                showTocSheet()
-                true
-            }
-        }
-        starBtn = UiTokens.iconButton(
-            this, R.drawable.ic_zpdf_star_outline, "Bookmark Page", fillHex = UiTokens.SURFACE_CARD
-        ) { toggleBookmark() }.apply {
-            setOnLongClickListener {
-                showBookmarksDialog()
-                true
-            }
-        }
-        val settingsBtn = UiTokens.iconButton(
-            this, R.drawable.ic_zpdf_settings, "Reading Settings and Tools", fillHex = UiTokens.SURFACE_CARD
-        ) { showSettingsSheet() }
-
-        topBar.addView(backBtn)
-        topBar.addView(titleCol)
-        topBar.addView(searchBtn)
-        topBar.addView(gridBtn)
-        topBar.addView(starBtn)
-        topBar.addView(settingsBtn)
-
-        // 4. Bottom Floating Scrubber & Theme Dock
-        bottomDock = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.SURFACE_FLOATING, 18, UiTokens.BORDER_SUBTLE)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
-            ).apply {
-                setMargins(dp(12), 0, dp(12), dp(12))
-            }
-        }
-
-        pageSeek = SeekBar(this).apply {
-            max = 0
-            contentDescription = "Page scrubber"
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser && pageCount > 0) {
-                        pageLabel.text = "Page ${progress + 1} / $pageCount"
-                    }
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {
-                    userScrubbing = true
-                }
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    userScrubbing = false
-                    if (sb != null && pageCount > 0) goToPage(sb.progress)
-                }
-            })
-        }
-
-        val dockRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, 0)
-        }
-        val prevBtn = UiTokens.iconButton(
-            this, R.drawable.ic_zpdf_chevron_left, "Previous Page", sizeDp = 44, iconPaddingDp = 10
-        ) {
-            val step = if (readingMode == MODE_MANGA_RTL) 1 else -1
-            goToPage(pageIndex + step)
-        }
-        pageLabel = TextView(this).apply {
-            text = "Opening…"
-            setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-            textSize = 14f
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            minimumHeight = dp(44)
-            contentDescription = "Jump to page"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { promptJumpPage() }
-        }
-        themePill = makeMiniPill(themeName(themeMode)) {
-            themeMode = (themeMode + 1) % 4
-            readerPrefs().edit().putInt("theme_mode", themeMode).apply()
-            applyReadingTheme()
-        }
-        val nextBtn = UiTokens.iconButton(
-            this, R.drawable.ic_zpdf_chevron_right, "Next Page", sizeDp = 44, iconPaddingDp = 10
-        ) {
-            val step = if (readingMode == MODE_MANGA_RTL) -1 else 1
-            goToPage(pageIndex + step)
-        }
-
-        dockRow.addView(prevBtn)
-        dockRow.addView(pageLabel)
-        dockRow.addView(themePill)
-        dockRow.addView(nextBtn)
-
-        bottomDock.addView(pageSeek)
-        bottomDock.addView(dockRow)
-
-        // 5. Interactive Freehand Ink / Highlighter / Signature / Text Stamp Overlay & Toolbar
-        inkOverlay = InkOverlayView(this).apply {
+        // 3. Interactive Freehand Ink / Highlighter / Signature / Text Stamp Overlay
+        inkOverlay = InkOverlayView(skin).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -482,9 +339,9 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             onRequestTextStamp = { nx, ny -> promptTextStamp(nx, ny) }
             onRequestStickyNote = { nx, ny -> promptStickyNote(nx, ny) }
         }
-        annotateBar = buildAnnotateBar()
         ttsController = ReaderTtsController(
             activity = this,
+            skin = { skin },
             renderExecutor = renderExecutor,
             docLock = docLock,
             getDocument = { document },
@@ -494,15 +351,11 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             dp = { v -> dp(v) },
             makeMiniPill = { label, onClick -> makeMiniPill(label, onClick) },
         )
-        ttsBar = ttsController.buildTtsBar()
 
         rootFrame.addView(verticalRecycler)
         rootFrame.addView(singlePageView)
         rootFrame.addView(inkOverlay)
-        rootFrame.addView(topBar)
-        rootFrame.addView(bottomDock)
-        rootFrame.addView(annotateBar)
-        rootFrame.addView(ttsBar)
+        buildBars()
         setContentView(rootFrame)
 
         // Edge-to-edge system bar insets (Android 15 safe!)
@@ -544,18 +397,219 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         }
     }
 
+    /** The bars around the page, in the colours and the language of now. */
+    private fun buildBars() {
+        skin = makeSkin()
+        builtLook = UiTokens.builtFor(skin)
+        UiTokens.paintSystemBars(this, ui)
+
+        // 1. Top Floating Translucent Header Bar (48dp vector icon touch targets, zero emojis)
+        topBar = LinearLayout(skin).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiTokens.shapeBg(skin, ui.SURFACE_FLOATING, 0, ui.BORDER_SUBTLE)
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+        }
+        val backBtn = UiTokens.iconButton(
+            skin, R.drawable.ic_zpdf_back, getString(R.string.back_to_library), fillHex = ui.SURFACE_CARD
+        ) { leave() }
+        val titleCol = LinearLayout(skin).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(6), 0, dp(6), 0)
+            }
+        }
+        formatBadgeView = TextView(skin).apply {
+            text = "PDF"
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = UiTokens.shapeBg(skin, UiTokens.BRAND_PRIMARY, 6)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, dp(8), 0) }
+        }
+        titleView = TextView(skin).apply {
+            text = "ZPDF"
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
+            textSize = 15.5f
+            setTypeface(null, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        if (resources.configuration.screenWidthDp < 400) formatBadgeView.visibility = View.GONE  // the title needs the room
+        titleCol.addView(formatBadgeView)
+        titleCol.addView(titleView)
+
+        val searchBtn = UiTokens.iconButton(
+            skin, R.drawable.ic_zpdf_search, getString(R.string.search_in_file), fillHex = ui.SURFACE_CARD
+        ) { showSearchSheet() }
+        val gridBtn = UiTokens.iconButton(
+            skin, R.drawable.ic_zpdf_grid, getString(R.string.pages_say), fillHex = ui.SURFACE_CARD
+        ) { showThumbnailGridSheet() }.apply {
+            setOnLongClickListener {
+                showTocSheet()
+                true
+            }
+        }
+        starBtn = UiTokens.iconButton(
+            skin, R.drawable.ic_zpdf_star_outline, getString(R.string.bookmark_page), fillHex = ui.SURFACE_CARD
+        ) { toggleBookmark() }.apply {
+            setOnLongClickListener {
+                showBookmarksDialog()
+                true
+            }
+        }
+        val settingsBtn = UiTokens.iconButton(
+            skin, R.drawable.ic_zpdf_settings, getString(R.string.reader_settings), fillHex = ui.SURFACE_CARD
+        ) { showSettingsSheet() }
+
+        topBar.addView(backBtn)
+        topBar.addView(titleCol)
+        topBar.addView(searchBtn)
+        topBar.addView(gridBtn)
+        topBar.addView(starBtn)
+        topBar.addView(settingsBtn)
+
+        // 2. Bottom Floating Scrubber & Theme Dock
+        bottomDock = LinearLayout(skin).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTokens.shapeBg(skin, ui.SURFACE_FLOATING, 18, ui.BORDER_SUBTLE)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            ).apply {
+                setMargins(dp(12), 0, dp(12), dp(12))
+            }
+        }
+
+        pageSeek = SeekBar(skin).apply {
+            max = 0
+            contentDescription = getString(R.string.page_slider)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser && pageCount > 0) {
+                        showPageNumber(progress)
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    userScrubbing = true
+                }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    userScrubbing = false
+                    if (sb != null && pageCount > 0) goToPage(sb.progress)
+                }
+            })
+        }
+
+        val dockRow = LinearLayout(skin).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, 0)
+        }
+        val prevBtn = UiTokens.iconButton(
+            skin, R.drawable.ic_zpdf_chevron_left, getString(R.string.previous_page), sizeDp = 44, iconPaddingDp = 10
+        ) {
+            val step = if (readingMode == MODE_MANGA_RTL) 1 else -1
+            goToPage(pageIndex + step)
+        }
+        pageLabel = TextView(skin).apply {
+            text = getString(R.string.opening)
+            setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            contentDescription = getString(R.string.go_to_page)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { promptJumpPage() }
+        }
+        themePill = makeMiniPill(themeName(themeMode)) {
+            themeMode = (themeMode + 1) % 4
+            readerPrefs().edit().putInt("theme_mode", themeMode).apply()
+            applyReadingTheme()
+        }
+        val nextBtn = UiTokens.iconButton(
+            skin, R.drawable.ic_zpdf_chevron_right, getString(R.string.next_page), sizeDp = 44, iconPaddingDp = 10
+        ) {
+            val step = if (readingMode == MODE_MANGA_RTL) -1 else 1
+            goToPage(pageIndex + step)
+        }
+
+        dockRow.addView(prevBtn)
+        dockRow.addView(pageLabel)
+        dockRow.addView(themePill)
+        dockRow.addView(nextBtn)
+
+        bottomDock.addView(pageSeek)
+        bottomDock.addView(dockRow)
+
+        annotateBar = buildAnnotateBar()
+        ttsBar = ttsController.buildTtsBar()
+        for (bar in listOf(topBar, bottomDock, annotateBar, ttsBar)) rootFrame.addView(bar)
+    }
+
+    /** Day or night began, or the language changed: only the bars are new, the document and all marks stay. */
+    private fun refreshLook() {
+        if (builtLook.isEmpty() || builtLook == UiTokens.builtFor(makeSkin())) return
+        val title = titleView.text
+        val badge = formatBadgeView.text
+        val label = pageLabel.text
+        for (bar in listOf(topBar, bottomDock, annotateBar, ttsBar)) rootFrame.removeView(bar)
+        buildBars()
+        titleView.text = title
+        formatBadgeView.text = badge
+        pageLabel.text = label
+        topBar.visibility = if (barsVisible) View.VISIBLE else View.GONE
+        bottomDock.visibility = if (barsVisible && !annotateMode) View.VISIBLE else View.GONE
+        annotateBar.visibility = if (annotateMode) View.VISIBLE else View.GONE
+        if (pageCount > 0) {
+            pageSeek.max = pageCount - 1
+            pageSeek.progress = pageIndex
+            showPageNumber(pageIndex)
+            updateStarButton()
+        }
+        ViewCompat.requestApplyInsets(rootFrame)
+        applyReadingTheme()
+    }
+
+    override fun onNightModeChanged(mode: Int) = refreshLook()
+
+    override fun onLocalesChanged(locales: LocaleListCompat) = refreshLook()
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshLook()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        refreshLook()
+    }
+
     /** Close the document, but not over marks that aren't in a PDF yet. */
     private fun leave() {
         if (!inkOverlay.hasAnyStrokes()) {
             if (annotateMode) setAnnotateMode(false) else finish()
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("Save your marks?")
-            .setMessage("What you drew, typed or covered isn't saved in a PDF yet.")
-            .setPositiveButton("Save PDF") { _, _ -> saveMarks() }
-            .setNeutralButton("Keep working", null)
-            .setNegativeButton("Throw away") { _, _ ->
+        MaterialAlertDialogBuilder(skin)
+            .setTitle(getString(R.string.marks_title))
+            .setMessage(getString(R.string.marks_unsaved))
+            .setPositiveButton(getString(R.string.save_pdf)) { _, _ -> saveMarks() }
+            .setNeutralButton(getString(R.string.keep_working), null)
+            .setNegativeButton(getString(R.string.throw_away)) { _, _ ->
                 inkOverlay.clearAll()
                 finish()
             }
@@ -563,7 +617,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
     }
 
     private fun stillProtected(password: String?) =
-        if (password.isNullOrEmpty()) "" else " It has the same password."
+        if (password.isNullOrEmpty()) "" else " " + getString(R.string.same_password)
 
     private fun saveMarks() {
         val base = titleView.text.toString().removeSuffix(".pdf").ifBlank { "document" }
@@ -619,7 +673,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         currentPassword = password
         val displayName = DocumentOpener.queryDisplayName(this, uri)
         titleView.text = displayName
-        pageLabel.text = if (password != null) "Unlocking…" else "Opening…"
+        pageLabel.text = if (password != null) getString(R.string.unlocking) else getString(R.string.opening)
 
         renderExecutor.execute {
             try {
@@ -677,33 +731,33 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             } catch (pw: PdfPasswordRequiredException) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    pageLabel.text = "Password required"
+                    pageLabel.text = getString(R.string.password_needed)
                     promptPdfPassword(uri, pw.wrongPassword)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    pageLabel.text = "Could not open file"
-                    Toast.makeText(this, "Failed to open: ${e.message}", Toast.LENGTH_LONG).show()
+                    pageLabel.text = getString(R.string.open_failed_short)
+                    Toast.makeText(this, getString(R.string.open_failed, e.said(this)), Toast.LENGTH_LONG).show()
                 }
             }
         }
     }
 
     private fun promptPdfPassword(uri: Uri, wrongPassword: Boolean) {
-        val input = EditText(this).apply {
+        val input = EditText(skin).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            hint = "Enter PDF password"
+            hint = getString(R.string.password)
         }
-        AlertDialog.Builder(this)
-            .setTitle(if (wrongPassword) "Incorrect Password" else "Password-Protected PDF")
+        MaterialAlertDialogBuilder(skin)
+            .setTitle(if (wrongPassword) getString(R.string.password_wrong) else getString(R.string.password_needed))
             .setMessage(
-                if (wrongPassword) "That password didn't unlock this PDF. Please try again:"
-                else "Enter the password to unlock and read this PDF 100% offline:"
+                if (wrongPassword) getString(R.string.password_again)
+                else getString(R.string.password_enter)
             )
-            .setView(input)
+            .setView(UiTokens.inQuestion(input))
             .setCancelable(false)
-            .setPositiveButton("Unlock") { _, _ ->
+            .setPositiveButton(getString(R.string.unlock)) { _, _ ->
                 val entered = input.text.toString()
                 if (entered.isNotEmpty()) {
                     openDocumentUri(uri, entered)
@@ -711,7 +765,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                     promptPdfPassword(uri, wrongPassword = true)
                 }
             }
-            .setNegativeButton("Cancel") { _, _ ->
+            .setNegativeButton(getString(R.string.cancel)) { _, _ ->
                 if (document == null) finish()
             }
             .show()
@@ -735,11 +789,15 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             scheduleProgressUpdate(key, clamped, pageCount)
         }
         if (!userScrubbing) pageSeek.progress = clamped
-        pageLabel.text = "Page ${clamped + 1} / $pageCount"
+        showPageNumber(clamped)
         updateStarButton()
         if (scrollVertical && readingMode == MODE_VERTICAL) {
             verticalLayoutManager?.scrollToPositionWithOffset(clamped, dp(8))
         }
+    }
+
+    private fun showPageNumber(page: Int) {
+        pageLabel.text = getString(R.string.page_n_of, page + 1, pageCount)
     }
 
     private fun scheduleProgressUpdate(key: String, page: Int, total: Int) {
@@ -869,12 +927,28 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         else -> null
     }
 
+    /**
+     * What bars, sheets and questions are built with. Around a dark page they are dark, whatever the app is:
+     * a context of its own, because screens may share their resources and the library would turn dark too.
+     */
+    private fun makeSkin(): Context {
+        val darkPage = themeMode == THEME_NIGHT || themeMode == THEME_AMOLED
+        if (!darkPage || UiTokens.of(this).dark) return this
+        val dark = Configuration().apply {
+            fontScale = 0f  // (0: as it is)
+            uiMode = Configuration.UI_MODE_NIGHT_YES
+            setLocales(this@OfflinePdfActivity.resources.configuration.locales)
+        }
+        return ContextThemeWrapper(this, R.style.Theme_ZPDF).apply { applyOverrideConfiguration(dark) }
+    }
+
     private fun applyReadingTheme() {
+        refreshLook()
         val bg = when (themeMode) {
             THEME_AMOLED -> Color.BLACK
-            THEME_NIGHT -> Color.parseColor("#0E1117")
-            THEME_SEPIA -> Color.parseColor("#1D1914")
-            else -> Color.parseColor("#14171F")
+            THEME_NIGHT -> UiTokens.color(ui.BG_CANVAS)
+            THEME_SEPIA -> UiTokens.color(ui.BG_READER_SEPIA)
+            else -> UiTokens.color(ui.BG_READER)
         }
         rootFrame.setBackgroundColor(bg)
         verticalRecycler.setBackgroundColor(bg)
@@ -918,26 +992,26 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
     }
 
     private fun showSettingsSheet() {
-        val sheet = BottomSheetDialog(this)
-        val container = LinearLayout(this).apply {
+        val sheet = BottomSheetDialog(skin)
+        val container = LinearLayout(skin).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTokens.color(UiTokens.SURFACE_CARD))
-            setPadding(dp(20), dp(16), dp(20), dp(24))
+            setBackgroundColor(UiTokens.color(ui.SURFACE_CARD))
+            setPadding(dp(14), dp(16), dp(14), dp(24))
         }
 
         // Drag handle
-        container.addView(View(this).apply {
-            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.BORDER_STRONG, 3)
+        container.addView(View(skin).apply {
+            background = UiTokens.shapeBg(skin, ui.BORDER_STRONG, 3)
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setMargins(0, 0, 0, dp(16))
             }
         })
 
-        container.addView(sectionTitle("Reading Mode"))
+        container.addView(sectionTitle(getString(R.string.reading_mode)))
         container.addView(
             optionRow(
-                listOf("Vertical Scroll" to MODE_VERTICAL, "Page Flip" to MODE_FLIP_LTR, "Manga RTL" to MODE_MANGA_RTL),
+                listOf(getString(R.string.mode_scroll) to MODE_VERTICAL, getString(R.string.mode_flip) to MODE_FLIP_LTR, getString(R.string.mode_manga) to MODE_MANGA_RTL),
                 selected = readingMode
             ) { chosen ->
                 readingMode = chosen
@@ -947,10 +1021,10 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             }
         )
 
-        container.addView(sectionTitle("Reading Theme"))
+        container.addView(sectionTitle(getString(R.string.reading_theme)))
         container.addView(
             optionRow(
-                listOf("Light" to THEME_LIGHT, "Sepia" to THEME_SEPIA, "Night" to THEME_NIGHT, "AMOLED" to THEME_AMOLED),
+                listOf(getString(R.string.light) to THEME_LIGHT, getString(R.string.sepia) to THEME_SEPIA, getString(R.string.night) to THEME_NIGHT, getString(R.string.black) to THEME_AMOLED),
                 selected = themeMode
             ) { chosen ->
                 themeMode = chosen
@@ -960,15 +1034,15 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             }
         )
 
-        container.addView(sectionTitle("Display & Tools"))
-        val toolsRow = LinearLayout(this).apply {
+        container.addView(sectionTitle(getString(R.string.display_tools)))
+        val toolsRow = LinearLayout(skin).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, dp(4), 0, dp(12)) }
         }
-        toolsRow.addView(toggleChip("Auto-Crop", cropMargins) {
+        toolsRow.addView(toggleChip(getString(R.string.crop), cropMargins) {
             cropMargins = !cropMargins
             readerPrefs().edit().putBoolean("crop_margins", cropMargins).apply()
             bitmapCache.clear()
@@ -976,149 +1050,73 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             applyReadingModeUi()
             sheet.dismiss()
         })
-        toolsRow.addView(toggleChip("Rotate 90°", rotationDeg != 0) {
+        toolsRow.addView(toggleChip(getString(R.string.rotate), rotationDeg != 0) {
             rotationDeg = (rotationDeg + 90) % 360
             bitmapCache.clear()
             renderGen.incrementAndGet()
             applyReadingModeUi()
             sheet.dismiss()
         })
-        toolsRow.addView(toggleChip("Stay Awake", keepScreenOn) {
+        toolsRow.addView(toggleChip(getString(R.string.stay_awake), keepScreenOn) {
             keepScreenOn = !keepScreenOn
             readerPrefs().edit().putBoolean("keep_screen_on", keepScreenOn).apply()
             applyKeepScreenOn()
             sheet.dismiss()
         })
-        container.addView(toolsRow)
+        container.addView(UiTokens.evenHeight(toolsRow))
 
-        fun sheetAction(iconRes: Int, label: String, active: Boolean = false, onClick: () -> Unit): LinearLayout {
-            return UiTokens.iconTextPill(this, iconRes, label, active = active, minHeightDp = 44, onClick = onClick).apply {
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    setMargins(dp(4), 0, dp(4), 0)
-                }
+        val isPdf = synchronized(docLock) { document?.formatBadge == "PDF" }
+        val speaking = ::ttsController.isInitialized && ttsController.isSpeaking
+        val tiles = ArrayList<View>()
+        fun tile(iconRes: Int, label: Int, active: Boolean = false, onClick: () -> Unit) {
+            tiles.add(UiTokens.iconTile(skin, iconRes, getString(label), active) {
+                sheet.dismiss()
+                onClick()
+            })
+        }
+        tile(R.drawable.ic_zpdf_search, R.string.search) { showSearchSheet() }
+        tile(R.drawable.ic_zpdf_toc, R.string.contents) { showTocSheet() }
+        tile(R.drawable.ic_zpdf_grid, R.string.pages) { showThumbnailGridSheet() }
+        tile(R.drawable.ic_zpdf_star_outline, R.string.bookmarks) { showBookmarksDialog() }
+        if (isPdf) {
+            tile(R.drawable.ic_zpdf_edit, R.string.mark_and_sign, annotateMode) { setAnnotateMode(!annotateMode) }
+            tile(R.drawable.ic_zpdf_form, R.string.fill_form) { showFormFillSheet() }
+            tile(R.drawable.ic_zpdf_picture, R.string.save_picture) {
+                exportPagePngLauncher.launch("ZPDF_Page_${pageIndex + 1}.png")
             }
         }
-
-        val actionsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) }
+        tile(R.drawable.ic_zpdf_text, R.string.page_text) { showPageTextSheet() }
+        tile(R.drawable.ic_zpdf_speak, if (speaking) R.string.read_aloud_stop else R.string.read_aloud, speaking) {
+            toggleReadAloud()
         }
-        actionsRow.addView(sheetAction(R.drawable.ic_zpdf_search, "Search") {
-            sheet.dismiss()
-            showSearchSheet()
-        })
-        actionsRow.addView(sheetAction(R.drawable.ic_zpdf_toc, "Contents") {
-            sheet.dismiss()
-            showTocSheet()
-        })
-        actionsRow.addView(sheetAction(R.drawable.ic_zpdf_text, "Copy Text") {
-            sheet.dismiss()
-            showPageTextSheet()
-        })
-        container.addView(actionsRow)
-
-        val actionsRow2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) }
-        }
-        actionsRow2.addView(sheetAction(R.drawable.ic_zpdf_grid, "Pages") {
-            sheet.dismiss()
-            showThumbnailGridSheet()
-        })
-        actionsRow2.addView(sheetAction(R.drawable.ic_zpdf_star_outline, "Bookmarks") {
-            sheet.dismiss()
-            showBookmarksDialog()
-        })
-        actionsRow2.addView(sheetAction(R.drawable.ic_zpdf_print, "Print") {
-            sheet.dismiss()
-            printCurrentDocument()
-        })
-        actionsRow2.addView(sheetAction(R.drawable.ic_zpdf_share, "Share") {
-            sheet.dismiss()
-            shareCurrentDocument()
-        })
-        container.addView(actionsRow2)
-
-        val isPdfDoc = synchronized(docLock) { document?.formatBadge == "PDF" }
-        if (isPdfDoc) {
-            val actionsRowExport = LinearLayout(this).apply {
+        tile(R.drawable.ic_zpdf_print, R.string.print) { printCurrentDocument() }
+        tile(R.drawable.ic_zpdf_share, R.string.share) { shareCurrentDocument() }
+        tile(R.drawable.ic_zpdf_lan, R.string.send_to_computer) { sendCurrentDocToDesktop() }
+        for (four in tiles.chunked(4)) {
+            val row = LinearLayout(skin).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { setMargins(0, 0, 0, dp(8)) }
             }
-            actionsRowExport.addView(sheetAction(R.drawable.ic_zpdf_tools, "Export Page PNG") {
-                sheet.dismiss()
-                exportPagePngLauncher.launch("ZPDF_Page_${pageIndex + 1}.png")
-            })
-            actionsRowExport.addView(sheetAction(R.drawable.ic_zpdf_text, "OCR Page Text") {
-                sheet.dismiss()
-                showPageTextSheet()
-            })
-            container.addView(actionsRowExport)
-        }
-
-        val actionsRow3 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) }
-        }
-        actionsRow3.addView(sheetAction(R.drawable.ic_zpdf_edit, "Fill & Sign / Ink", active = annotateMode) {
-            sheet.dismiss()
-            val fmt = synchronized(docLock) { document?.formatBadge }
-            if (fmt != "PDF") {
-                Toast.makeText(this, "Fill & Sign and Ink saving are available for PDF files.", Toast.LENGTH_SHORT).show()
-            } else {
-                setAnnotateMode(!annotateMode)
+            for (view in four + List(4 - four.size) { View(skin) }) {
+                row.addView(view, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                })
             }
-        })
-        actionsRow3.addView(sheetAction(R.drawable.ic_zpdf_tools, "Fill PDF Form") {
-            sheet.dismiss()
-            val fmt = synchronized(docLock) { document?.formatBadge }
-            if (fmt != "PDF") {
-                Toast.makeText(this, "Interactive AcroForm filling is available for PDF files.", Toast.LENGTH_SHORT).show()
-            } else {
-                showFormFillSheet()
-            }
-        })
-        container.addView(actionsRow3)
-
-        val actionsRow4 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            container.addView(UiTokens.evenHeight(row))
         }
-        val speaking = ::ttsController.isInitialized && ttsController.isSpeaking
-        actionsRow4.addView(sheetAction(R.drawable.ic_zpdf_text, if (speaking) "Stop Read Aloud" else "Read Aloud", active = speaking) {
-            sheet.dismiss()
-            toggleReadAloud()
-        })
-        actionsRow4.addView(sheetAction(R.drawable.ic_zpdf_share, "Send to Desktop") {
-            sheet.dismiss()
-            sendCurrentDocToDesktop()
-        })
-        container.addView(actionsRow4)
 
-        sheet.setContentView(container)
+        sheet.setContentView(ScrollView(skin).apply { addView(container) })
         sheet.show()
     }
 
     private fun buildAnnotateBar(): LinearLayout {
-        val bar = LinearLayout(this).apply {
+        val bar = LinearLayout(skin).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            background = UiTokens.shapeBg(this@OfflinePdfActivity, UiTokens.SURFACE_FLOATING, 18, UiTokens.BRAND_PRIMARY)
+            background = UiTokens.shapeBg(skin, ui.SURFACE_FLOATING, 18, UiTokens.BRAND_PRIMARY)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1127,7 +1125,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             ).apply { setMargins(dp(10), 0, dp(10), dp(12)) }
         }
 
-        val row1 = LinearLayout(this).apply {
+        val row1 = LinearLayout(skin).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(8))
@@ -1145,18 +1143,24 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             val isText = !isSig && !isRedact && !isNote && inkOverlay.textStampMode
             val isHi = !isSig && !isRedact && !isNote && !isText && inkOverlay.activeHighlighter
             val isPen = !isSig && !isRedact && !isNote && !isText && !isHi
-            penBtn.background = UiTokens.rippleBg(this, if (isPen) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_ELEVATED, 10)
-            hiBtn.background = UiTokens.rippleBg(this, if (isHi) "#D97706" else UiTokens.SURFACE_ELEVATED, 10)
-            textBtn.background = UiTokens.rippleBg(this, if (isText) UiTokens.ACCENT_BLUE else UiTokens.SURFACE_ELEVATED, 10)
-            noteBtn.background = UiTokens.rippleBg(this, if (isNote) "#CA8A04" else UiTokens.SURFACE_ELEVATED, 10)
-            redactBtn.background = UiTokens.rippleBg(this, if (isRedact) "#DC2626" else UiTokens.SURFACE_ELEVATED, 10)
-            signBtn.background = UiTokens.rippleBg(this, if (isSig) UiTokens.ACCENT_GREEN else UiTokens.SURFACE_ELEVATED, 10)
+            for ((pill, on, fill) in listOf(
+                Triple(penBtn, isPen, UiTokens.BRAND_PRIMARY),
+                Triple(hiBtn, isHi, UiTokens.FILL_AMBER),
+                Triple(textBtn, isText, UiTokens.FILL_BLUE),
+                Triple(noteBtn, isNote, UiTokens.FILL_AMBER),
+                Triple(redactBtn, isRedact, UiTokens.BRAND_PRIMARY),
+                Triple(signBtn, isSig, UiTokens.FILL_GREEN),
+            )) {
+                pill.background = UiTokens.rippleBg(skin, if (on) fill else ui.SURFACE_ELEVATED, 10)
+                pill.setTextColor(if (on) Color.WHITE else UiTokens.color(ui.TEXT_PRIMARY))
+                pill.isSelected = on
+            }
         }
         inkOverlay.onSignatureStamped = {
             refreshModePills()
-            Toast.makeText(this, "Signature placed! Tap Save PDF when ready.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.signature_placed), Toast.LENGTH_SHORT).show()
         }
-        penBtn = makeMiniPill("Pen") {
+        penBtn = makeMiniPill(getString(R.string.pen)) {
             inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = false
             inkOverlay.stickyNoteMode = false
@@ -1165,7 +1169,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             inkOverlay.activeColor = Color.parseColor("#EF4444")
             refreshModePills()
         }
-        hiBtn = makeMiniPill("Highlight") {
+        hiBtn = makeMiniPill(getString(R.string.highlight)) {
             inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = false
             inkOverlay.stickyNoteMode = false
@@ -1174,7 +1178,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             inkOverlay.activeColor = Color.parseColor("#FACC15")
             refreshModePills()
         }
-        textBtn = makeMiniPill("Text") {
+        textBtn = makeMiniPill(getString(R.string.text)) {
             inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = true
             inkOverlay.stickyNoteMode = false
@@ -1182,27 +1186,27 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             inkOverlay.activeHighlighter = false
             inkOverlay.activeColor = Color.parseColor("#111827")
             refreshModePills()
-            Toast.makeText(this, "Tap anywhere on the page to place typed text or today's date.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.text_hint), Toast.LENGTH_SHORT).show()
         }
-        noteBtn = makeMiniPill("Note") {
+        noteBtn = makeMiniPill(getString(R.string.note)) {
             inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = false
             inkOverlay.stickyNoteMode = true
             inkOverlay.redactMode = false
             inkOverlay.activeHighlighter = false
             refreshModePills()
-            Toast.makeText(this, "Tap anywhere on the page to pin a PDF Sticky Note.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.note_hint), Toast.LENGTH_SHORT).show()
         }
-        redactBtn = makeMiniPill("Redact") {
+        redactBtn = makeMiniPill(getString(R.string.redact)) {
             inkOverlay.pendingSignature = null
             inkOverlay.textStampMode = false
             inkOverlay.stickyNoteMode = false
             inkOverlay.redactMode = true
             inkOverlay.activeHighlighter = false
             refreshModePills()
-            Toast.makeText(this, "Drag a box over sensitive content to permanently redact on Save.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.redact_hint), Toast.LENGTH_LONG).show()
         }
-        signBtn = makeMiniPill("Sign") {
+        signBtn = makeMiniPill(getString(R.string.sign)) {
             showSignatureLibrarySheet { sig ->
                 inkOverlay.textStampMode = false
                 inkOverlay.stickyNoteMode = false
@@ -1211,7 +1215,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                 inkOverlay.activeColor = Color.parseColor("#111827")
                 inkOverlay.pendingSignature = sig
                 refreshModePills()
-                Toast.makeText(this, "Tap anywhere on the page to stamp \"${sig.name}\".", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.sign_hint, sig.name), Toast.LENGTH_SHORT).show()
             }
         }
         refreshModePills()
@@ -1223,16 +1227,16 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         row1.addView(signBtn)
 
         val colors = listOf(
-            "#EF4444" to "Red",
-            "#2563EB" to "Blue",
-            "#111827" to "Black",
-            "#FACC15" to "Yellow",
-            "#22C55E" to "Green",
+            "#EF4444" to getString(R.string.red),
+            "#2563EB" to getString(R.string.blue),
+            "#111827" to getString(R.string.black),
+            "#FACC15" to getString(R.string.yellow),
+            "#22C55E" to getString(R.string.green),
         )
         for ((hex, name) in colors) {
-            val dot = View(this).apply {
-                background = pillBg(hex, dp(12).toFloat(), strokeColor = "#FFFFFF")
-                contentDescription = "Ink color $name"
+            val dot = View(skin).apply {
+                background = pillBg(hex, dp(12).toFloat(), strokeColor = ui.BORDER_STRONG)
+                contentDescription = getString(R.string.ink_color, name)
                 layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { setMargins(dp(4), 0, dp(4), 0) }
                 setOnClickListener {
                     inkOverlay.activeColor = Color.parseColor(hex)
@@ -1241,42 +1245,44 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             row1.addView(dot)
         }
 
-        val row2 = LinearLayout(this).apply {
+        val row2 = LinearLayout(skin).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        row2.addView(makeMiniPill("Undo") { inkOverlay.undoLastStroke() })
-        row2.addView(makeMiniPill("Clear") { inkOverlay.clearCurrentPage() })
-        row2.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
-        row2.addView(TextView(this).apply {
-            text = "Save PDF"
+        row2.addView(UiTokens.iconButton(
+            skin, R.drawable.ic_zpdf_undo, getString(R.string.undo), sizeDp = 44, iconPaddingDp = 11
+        ) { inkOverlay.undoLastStroke() })
+        row2.addView(makeMiniPill(getString(R.string.clear_page)) { inkOverlay.clearCurrentPage() })
+        row2.addView(TextView(skin).apply {
+            text = getString(R.string.save_pdf)
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             minimumHeight = dp(44)
-            background = UiTokens.rippleBg(this@OfflinePdfActivity, UiTokens.BRAND_PRIMARY, 10)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = UiTokens.rippleBg(skin, UiTokens.BRAND_PRIMARY, 10)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             layoutParams = LinearLayout.LayoutParams(
+                0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                1f
             ).apply { setMargins(dp(4), 0, dp(4), 0) }
             setOnClickListener {
                 if (!inkOverlay.hasAnyStrokes()) {
-                    Toast.makeText(this@OfflinePdfActivity, "Draw a highlight, signature, or text stamp first.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@OfflinePdfActivity, getString(R.string.marks_none), Toast.LENGTH_SHORT).show()
                 } else {
                     saveMarks()
                 }
             }
         })
-        row2.addView(makeMiniPill("Done") {
+        row2.addView(makeMiniPill(getString(R.string.done)) {
             setAnnotateMode(false)
             if (inkOverlay.hasAnyStrokes()) {
-                Toast.makeText(this, "Your marks are kept, but not saved in the PDF yet.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, getString(R.string.marks_kept), Toast.LENGTH_LONG).show()
             }
         })
 
-        val row1Scroll = android.widget.HorizontalScrollView(this).apply {
+        val row1Scroll = android.widget.HorizontalScrollView(skin).apply {
             isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1320,22 +1326,22 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         val activePc = PairedComputersStore.getActive(this)
         val url = activePc?.url?.trim()
         if (url.isNullOrBlank()) {
-            Toast.makeText(this, "Pair ZPDF Desktop first from the Home screen Desktop button.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.connect_first), Toast.LENGTH_LONG).show()
             return
         }
         val targetLabel = activePc.name.ifBlank { "ZPDF Desktop" }
-        Toast.makeText(this, "Sending document to $targetLabel…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, getString(R.string.sending), Toast.LENGTH_SHORT).show()
         renderExecutor.execute {
             try {
                 val sentName = CompanionSync.sendFileToDesktop(this, url, uri)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, "Opened \"$sentName\" on $targetLabel!", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, getString(R.string.sent_to, sentName, targetLabel), Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, "Send to Desktop failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, getString(R.string.send_failed, e.said(this)), Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -1358,7 +1364,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             inkOverlay.visibility = View.VISIBLE
             bottomDock.visibility = View.GONE
             annotateBar.visibility = View.VISIBLE
-            Toast.makeText(this, "Draw, highlight, pin notes, redact, or sign — then Save PDF.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.marks_hint), Toast.LENGTH_SHORT).show()
         } else {
             inkOverlay.visibility = View.GONE
             annotateBar.visibility = View.GONE
@@ -1379,13 +1385,13 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         val doc = synchronized(docLock) { document } ?: return
         val printManager = getSystemService(Context.PRINT_SERVICE) as? PrintManager
         if (printManager == null) {
-            Toast.makeText(this, "Print service unavailable on this device.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.print_none), Toast.LENGTH_SHORT).show()
             return
         }
         val safeTitle = doc.title.ifBlank { "ZPDF Document" }
         val adapter = PdfPrintDocumentAdapter(this, doc, docLock, safeTitle)
         val defaultAttrs = PrintAttributes.Builder()
-            .setResolution(PrintAttributes.Resolution("zpdf-high", "High (300 DPI)", 300, 300))
+            .setResolution(PrintAttributes.Resolution("zpdf-high", getString(R.string.print_quality), 300, 300))
             .build()
         printManager.print("ZPDF: $safeTitle", adapter, defaultAttrs)
     }
@@ -1398,9 +1404,9 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(Intent.createChooser(send, "Share Document"))
+            startActivity(Intent.createChooser(send, getString(R.string.share)))
         } catch (e: Exception) {
-            Toast.makeText(this, "Cannot share file: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.share_failed, e.said(this)), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1415,9 +1421,9 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             if (marked) R.drawable.ic_zpdf_star_filled else R.drawable.ic_zpdf_star_outline
         )
         starBtn.imageTintList = ColorStateList.valueOf(
-            UiTokens.color(if (marked) UiTokens.ACCENT_AMBER else UiTokens.TEXT_PRIMARY)
+            UiTokens.color(if (marked) ui.ACCENT_AMBER else ui.TEXT_PRIMARY)
         )
-        starBtn.contentDescription = if (marked) "Remove bookmark on page ${pageIndex + 1}" else "Bookmark page ${pageIndex + 1}"
+        starBtn.contentDescription = if (marked) getString(R.string.bookmark_remove, pageIndex + 1) else getString(R.string.bookmark_add, pageIndex + 1)
     }
 
     private fun toggleBookmark() {
@@ -1434,7 +1440,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         updateStarButton()
         Toast.makeText(
             this,
-            if (added) "Bookmarked page ${pageIndex + 1}" else "Removed bookmark",
+            if (added) getString(R.string.bookmark_added, pageIndex + 1) else getString(R.string.bookmark_removed),
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -1442,38 +1448,38 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
     private fun showBookmarksDialog() {
         val pages = getBookmarks().mapNotNull { it.toIntOrNull() }.sorted()
         if (pages.isEmpty()) {
-            Toast.makeText(this, "No bookmarks yet — tap the star icon to save a page.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.bookmarks_none), Toast.LENGTH_SHORT).show()
             return
         }
-        val labels = pages.map { "Page ${it + 1}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Bookmarks (${pages.size})")
+        val labels = pages.map { getString(R.string.page_n, it + 1) }.toTypedArray()
+        MaterialAlertDialogBuilder(skin)
+            .setTitle(getString(R.string.bookmarks_title, pages.size))
             .setItems(labels) { _, which -> goToPage(pages[which]) }
-            .setNegativeButton("Close", null)
+            .setNegativeButton(getString(R.string.close), null)
             .show()
     }
 
     private fun promptJumpPage() {
         if (pageCount <= 1) return
-        val input = EditText(this).apply {
+        val input = EditText(skin).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText((pageIndex + 1).toString())
         }
-        AlertDialog.Builder(this)
-            .setTitle("Go to Page (1–$pageCount)")
-            .setView(input)
-            .setPositiveButton("Go") { _, _ ->
+        MaterialAlertDialogBuilder(skin)
+            .setTitle(getString(R.string.go_to_title, pageCount))
+            .setView(UiTokens.inQuestion(input))
+            .setPositiveButton(getString(R.string.go)) { _, _ ->
                 val p = input.text.toString().trim().toIntOrNull()
                 if (p != null && p in 1..pageCount) goToPage(p - 1)
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(getString(R.string.cancel), null)
             .show()
     }
 
     // --- UI helper builders ---
-    private fun sectionTitle(label: String): TextView = TextView(this).apply {
+    private fun sectionTitle(label: String): TextView = TextView(skin).apply {
         text = label
-        setTextColor(Color.parseColor("#9CA3AF"))
+        setTextColor(UiTokens.color(ui.TEXT_MUTED))
         textSize = 12f
         setTypeface(null, Typeface.BOLD)
         setPadding(0, dp(6), 0, dp(8))
@@ -1484,7 +1490,7 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         selected: Int,
         onPick: (Int) -> Unit
     ): LinearLayout {
-        return LinearLayout(this).apply {
+        return LinearLayout(skin).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1493,22 +1499,23 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
             for ((label, value) in items) {
                 addView(toggleChip(label, value == selected) { onPick(value) })
             }
+            UiTokens.evenHeight(this)
         }
     }
 
     private fun toggleChip(label: String, active: Boolean, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
+        return TextView(skin).apply {
             text = label
             textSize = 13f
             gravity = Gravity.CENTER
             minimumHeight = dp(44)
             setTypeface(null, Typeface.BOLD)
-            setTextColor(if (active) Color.WHITE else UiTokens.color(UiTokens.TEXT_SECONDARY))
+            setTextColor(if (active) Color.WHITE else UiTokens.color(ui.TEXT_SECONDARY))
             background = UiTokens.rippleBg(
-                this@OfflinePdfActivity,
-                if (active) UiTokens.BRAND_PRIMARY else UiTokens.SURFACE_ELEVATED,
+                skin,
+                if (active) UiTokens.BRAND_PRIMARY else ui.SURFACE_ELEVATED,
                 10,
-                strokeHex = if (active) null else UiTokens.BORDER_SUBTLE
+                strokeHex = if (active) null else ui.BORDER_SUBTLE
             )
             setPadding(dp(8), dp(10), dp(8), dp(10))
             isSelected = active
@@ -1519,14 +1526,14 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
         }
     }
 
-    override fun makeMiniPill(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+    override fun makeMiniPill(label: String, onClick: () -> Unit): TextView = TextView(skin).apply {
         text = label
         textSize = 13f
         setTypeface(null, Typeface.BOLD)
         gravity = Gravity.CENTER
         minimumHeight = dp(44)
-        setTextColor(UiTokens.color(UiTokens.TEXT_PRIMARY))
-        background = UiTokens.rippleBg(this@OfflinePdfActivity, UiTokens.SURFACE_ELEVATED, 10, UiTokens.BORDER_SUBTLE)
+        setTextColor(UiTokens.color(ui.TEXT_PRIMARY))
+        background = UiTokens.rippleBg(skin, ui.SURFACE_ELEVATED, 10, ui.BORDER_SUBTLE)
         setPadding(dp(12), dp(8), dp(12), dp(8))
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1545,10 +1552,10 @@ class OfflinePdfActivity : AppCompatActivity(), ReaderSheetsHost {
     }
 
     private fun themeName(mode: Int): String = when (mode) {
-        THEME_SEPIA -> "Sepia"
-        THEME_NIGHT -> "Night"
-        THEME_AMOLED -> "AMOLED"
-        else -> "Light"
+        THEME_SEPIA -> getString(R.string.sepia)
+        THEME_NIGHT -> getString(R.string.night)
+        THEME_AMOLED -> getString(R.string.black)
+        else -> getString(R.string.light)
     }
 
     override fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

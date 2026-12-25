@@ -216,7 +216,7 @@ internal class PdfPageCopy(private val src: PDDocument, private val dst: PDDocum
         val waiting = ArrayDeque<COSBase>().apply { add(dst.documentCatalog.cosObject) }
         while (waiting.isNotEmpty()) {
             val at = waiting.removeLast()
-            check(at !in gone) { "The pages taken out couldn't be removed completely, so nothing was saved." }
+            if (at in gone) throw SaidException(R.string.pages_left, "A page taken out is still in the file")
             val inside = when (at) {
                 is COSDictionary -> at.keySet().mapNotNull { at.getDictionaryObject(it) }
                 is COSArray -> (0 until at.size()).mapNotNull { at.getObject(it) }

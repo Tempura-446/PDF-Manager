@@ -2,6 +2,7 @@
 package com.tempura446.zpdf
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
@@ -18,6 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 internal interface ReaderAdapterHost {
     val activity: Activity
+    /** What views, sheets and questions are built with; it has the page's day or night. */
+    val skin: Context
     val renderExecutor: ExecutorService
     val docLock: Any
     val document: OfflineDocument?
@@ -52,7 +55,6 @@ internal class VerticalPageAdapter(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { setMargins(host.dp(6), host.dp(5), host.dp(6), host.dp(5)) }
-            setBackgroundColor(Color.parseColor("#1B202A"))
         }
         val img = ImageView(parent.context).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -83,6 +85,7 @@ internal class VerticalPageAdapter(
     override fun onBindViewHolder(holder: PageVH, position: Int) {
         holder.boundPage = position
         holder.badge.text = "${position + 1}"
+        holder.frame.setBackgroundColor(UiTokens.color(UiTokens.of(host.skin).SURFACE_CARD))
         holder.image.colorFilter = host.currentColorFilter()
 
         val targetW = host.defaultPageWidthPx()
@@ -151,11 +154,10 @@ internal class ThumbnailGridAdapter(
                 host.dp(140),
             )
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(Color.parseColor("#0E1117"))
+            setBackgroundColor(UiTokens.color(UiTokens.of(host.skin).BG_CANVAS))
         }
         val lbl = TextView(parent.context).apply {
             textSize = 11.5f
-            setTextColor(Color.parseColor("#D1D5DB"))
             gravity = Gravity.CENTER
             setPadding(0, host.dp(4), 0, 0)
         }
@@ -170,26 +172,29 @@ internal class ThumbnailGridAdapter(
         val totalRot = (host.rotationDeg + op.extraRotationDeg) % 360
         holder.boundPage = position
         val isCurrent = (!isOrganizeMode() && srcPage == host.pageIndex)
+        val ui = UiTokens.of(host.skin)
         holder.card.background = host.pillBg(
-            "#1F2633",
+            ui.SURFACE_ELEVATED,
             host.dp(10).toFloat(),
             strokeColor = when {
-                isOrganizeMode() -> "#38BDF8"
-                isCurrent -> "#EA4335"
-                else -> "#2B3344"
+                isOrganizeMode() -> ui.ACCENT_BLUE
+                isCurrent -> UiTokens.BRAND_PRIMARY
+                else -> ui.BORDER_SUBTLE
             }
         )
         holder.lbl.text = if (op.extraRotationDeg != 0) {
-            "Page ${position + 1} (${op.extraRotationDeg}°)"
+            host.activity.getString(R.string.page_rotated, position + 1, op.extraRotationDeg)
         } else {
-            "Page ${position + 1}"
+            host.activity.getString(R.string.page_n, position + 1)
         }
         holder.lbl.setTextColor(
-            when {
-                isOrganizeMode() -> Color.parseColor("#38BDF8")
-                isCurrent -> Color.parseColor("#F87171")
-                else -> Color.parseColor("#D1D5DB")
-            }
+            UiTokens.color(
+                when {
+                    isOrganizeMode() -> ui.ACCENT_BLUE
+                    isCurrent -> ui.BRAND_SOFT
+                    else -> ui.TEXT_SECONDARY
+                }
+            )
         )
         holder.card.setOnClickListener { onSelect(position) }
 

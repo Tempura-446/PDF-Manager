@@ -137,7 +137,7 @@ object CompanionSync {
             try {
                 if (conn.responseCode == 404) return null
                 if (conn.responseCode !in 200..299) {
-                    throw IllegalStateException("Desktop returned HTTP ${conn.responseCode} (check LAN token)")
+                    throw ComputerSaidNoException(conn.responseCode)
                 }
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 val arr = JSONObject(body).optJSONArray("files") ?: return emptyList()
@@ -184,7 +184,7 @@ object CompanionSync {
         }
         try {
             if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("Download failed (HTTP ${conn.responseCode})")
+                throw ComputerSaidNoException(conn.responseCode)
             }
             val syncDir = File(context.applicationContext.filesDir, "desktop_sync").apply { mkdirs() }
             val safeName = file.name.replace(Regex("[^A-Za-z0-9._-]+"), "_")
@@ -246,7 +246,7 @@ object CompanionSync {
         }
         try {
             val input = context.contentResolver.openInputStream(uri)
-                ?: throw IllegalStateException("Cannot read local file")
+                ?: throw IllegalStateException(context.getString(R.string.cant_read))
             input.use { src ->
                 conn.outputStream.use { out ->
                     out.write(headerBytes)
@@ -256,7 +256,7 @@ object CompanionSync {
                 }
             }
             if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("Desktop rejected file (HTTP ${conn.responseCode})")
+                throw ComputerSaidNoException(conn.responseCode)
             }
             return name
         } finally {
@@ -299,7 +299,7 @@ object CompanionSync {
         try {
             conn.outputStream.use { it.write(payload) }
             if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("Sync failed (HTTP ${conn.responseCode})")
+                throw ComputerSaidNoException(conn.responseCode)
             }
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val merged = JSONObject(body).optJSONArray("items") ?: return 0

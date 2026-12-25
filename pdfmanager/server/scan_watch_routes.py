@@ -255,6 +255,11 @@ class ScanWatchRoutesMixin:
                 if parsed.scheme not in ("https", "http") or (parsed.scheme == "http" and not is_local):
                     raise UserError("translation API URL must use https:// (or http:// for localhost)")
             changes["translate_api_url"] = url or None
+            # The key belongs to the service it was given for: another one never gets it.
+            before = (urllib.parse.urlsplit(update.settings().get("translate_api_url") or "").hostname or "localhost").lower()
+            after = (urllib.parse.urlsplit(url).hostname or "localhost").lower()
+            if after != before and before not in ("localhost", "127.0.0.1", "::1"):
+                changes["translate_api_key"] = ""
         if "translate_model" in data:
             changes["translate_model"] = str(data["translate_model"] or "").strip() or None
         if data.get("translate_api_key"):

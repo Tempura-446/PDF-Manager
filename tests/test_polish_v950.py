@@ -57,7 +57,7 @@ def _multipart(fields: dict[str, str], files: list[tuple[str, str, bytes]]) -> t
 def test_kokoro_pack_in_models_manager_and_tts_reset(tmp_path, monkeypatch):
     packs = {p["id"]: p for p in models_manager.list_models()}
     assert "kokoro_tts" in packs
-    assert "Kokoro" in packs["kokoro_tts"]["name"]
+    assert "Kokoro" in packs["kokoro_tts"]["description"]
     assert any("kokoro" in name for name, _url in tts.KOKORO_FILES)
 
     # Singleton cache reset
@@ -178,7 +178,7 @@ def test_v950_frontend_wiring():
     assert "_stopReadAloud()" in render_js
 
     assert "/api/companion/files" in mobile_html
-    assert "Grab from Desktop" in mobile_html
+    assert "Get a file from the computer" in mobile_html
     assert "thumb-rm" in mobile_html
     assert "thumb-mv" in mobile_html
 
@@ -190,9 +190,9 @@ def test_v950_frontend_wiring():
 
     # v0.95.1 Command Palette + Read-Aloud live caption
     assert "rd-tts-caption" in reader_js
-    assert 'label: "Read aloud (Audiobook player)"' in reader_js
-    assert 'label: "Smart Redline with another PDF…"' in reader_js
-    assert 'label: "Vision-LLM OCR / Translate page…"' in reader_js
+    assert 'label: "Read aloud"' in reader_js
+    assert 'label: "Compare the text with another PDF…"' in reader_js
+    assert 'label: "Read or translate this page with AI vision…"' in reader_js
 
 
 def test_clear_all_progress_and_index_rebuild_endpoints(tmp_path, monkeypatch):

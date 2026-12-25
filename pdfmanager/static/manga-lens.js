@@ -101,7 +101,7 @@ export class MangaLens {
       this.useAi = this.aiChk.checked;
       store.set("pdfm-lens-ai", this.useAi);
     });
-    const aiLbl = el("label", { class: "rd-lens-chk", title: "Use Manga AI Pack (neural detector, Baberu OCR JA/ZH/EN, LaMa)" },
+    const aiLbl = el("label", { class: "rd-lens-chk", title: "Finds more bubbles and cleans the picture better; fetches its models once" },
       this.aiChk, el("span", {}, "Manga AI"));
 
     this.statusEl = el("span", { class: "rd-lens-status" }, "Ready");
@@ -114,7 +114,7 @@ export class MangaLens {
     this.applyBtn = el("button", { type: "button", class: "btn sm", disabled: true, title: "Burn edited bubbles into this PDF page (Undoable)" }, "Apply to PDF");
     this.applyBtn.addEventListener("click", () => this.applyToPdf());
 
-    const closeBtn = el("button", { type: "button", class: "btn sm", title: "Close Manga Lens (Esc)" }, "×");
+    const closeBtn = el("button", { type: "button", class: "btn sm rd-lens-close", title: "Close Manga Lens (Esc)", "aria-label": "Close Manga Lens" }, "×");
     closeBtn.addEventListener("click", () => this.close());
 
     this.bar = el("div", { class: "rd-lens-bar", role: "region", "aria-label": "Manga Lens" },
@@ -135,7 +135,7 @@ export class MangaLens {
   setPeek(on) {
     this.peeking = !!on;
     if (this.layer) this.layer.classList.toggle("peeking", this.peeking);
-    if (this.peekBtn) this.peekBtn.classList.toggle("seal", this.peeking);
+    if (this.peekBtn) this.peekBtn.setAttribute("aria-pressed", String(this.peeking));
   }
 
   #handleKeyDown(e) {

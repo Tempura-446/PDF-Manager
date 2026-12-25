@@ -163,23 +163,19 @@ def test_v300_browser_e2e_flows(live_app):
             print_dlg.locator('button[value="cancel"]').click()
             print_dlg.wait_for(state="hidden", timeout=5000)
 
-            # Check grouped overflow menu headers
+            # The More menu's groups open in its place
             more_btn = page.locator('.rd-toolbar button[title="More"]')
             more_btn.click()
             menu = page.locator(".rd-menu:not([hidden])")
             menu.wait_for(state="visible", timeout=5000)
-            labels = menu.locator(".label").evaluate_all(
+            labels = menu.locator("[aria-haspopup]").evaluate_all(
                 "els => els.map(el => (el.textContent || '').trim())"
             )
-            assert labels[:4] == [
-                "View & Themes",
-                "Document & Save",
-                "Review, Forms & OCR",
-                "AI, Translate & Export",
-            ], f"Unexpected grouped menu headers: {labels}"
+            assert labels == ["View", "Pages and forms", "Check and compare", "Read and translate", "Export"], labels
 
-            # 4. Launch Turbo Native Render from menu, verify rendered image naturalWidth > 0, Escape teardown
-            menu.locator("button", has_text="Turbo Native Render").click()
+            # 4. The fast view from the menu: rendered image naturalWidth > 0, Escape teardown
+            menu.locator("button", has_text="View").first.click()
+            menu.locator("button", has_text="Fast view").click()
             turbo_overlay = page.locator(".rd-turbo-overlay")
             turbo_overlay.wait_for(state="visible", timeout=10000)
             page.wait_for_function(

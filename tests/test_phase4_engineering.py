@@ -145,7 +145,7 @@ def test_benchmark_threshold_logic_and_live_regression_gate():
             "compare",
             "library_index",
             "--repeats",
-            "1",
+            "3",  # (the middle one counts: a machine's single hiccup is no regression)
             "--thresholds",
             str(ROOT / "packaging" / "perf_thresholds.json"),
             "--threshold-multiplier",

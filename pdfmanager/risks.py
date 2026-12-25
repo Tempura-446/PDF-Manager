@@ -354,6 +354,25 @@ def _dissociate(writer, spec):
             array[:] = [ref for ref in array if ref.get_object() is not spec]
 
 
+def drop_attached(writer, goes):
+    """Take out the attached files whose name ``goes`` says yes to; how many."""
+    dropped = 0
+    for name, (how, holder, at) in sorted(_attached(writer._root_object, writer.pages, writer._objects),
+                                          key=lambda item: -(item[1][2] if item[1][0] == "tree" else 0)):
+        if not goes(name):
+            continue
+        if how == "tree":
+            _dissociate(writer, holder[at].get_object())
+            del holder[at - 1:at + 1]
+        else:
+            _dissociate(writer, _get(at, "/FS") if at.get("/Subtype") == "/FileAttachment" else at)
+            for i in range(len(holder or ()) - 1, -1, -1):
+                if holder[i].get_object() is at:
+                    del holder[i]
+        dropped += 1
+    return dropped
+
+
 def _host(address):
     address = address.strip()
     host = urlsplit(address if "//" in address else "//" + address).hostname or ""
@@ -499,19 +518,7 @@ def make_safe(path, output, password=None):
     # Name tree pairs go last and from the back, so the earlier indexes hold.
     for holder, key in sorted(emptied, key=lambda item: -item[1]):
         del holder[key - 1:key + 1]
-    for name, (how, holder, at) in sorted(_attached(root, writer.pages, writer._objects),
-                                          key=lambda item: -(item[1][2] if item[1][0] == "tree" else 0)):
-        if not runnable(name):
-            continue
-        if how == "tree":
-            _dissociate(writer, holder[at].get_object())
-            del holder[at - 1:at + 1]
-        else:
-            _dissociate(writer, _get(at, "/FS") if at.get("/Subtype") == "/FileAttachment" else at)
-            for i in range(len(holder or ()) - 1, -1, -1):
-                if holder[i].get_object() is at:
-                    del holder[i]
-        removed["attachments"] += 1
+    removed["attachments"] += drop_attached(writer, runnable)
     if not sum(removed.values()) and _is_raw_readable(path, password):
         if str(path) != str(output):
             shutil.copyfile(path, output)  # untouched: what was signed is still what's there

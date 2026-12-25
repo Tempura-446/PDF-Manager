@@ -77,6 +77,10 @@ const DRAWING_SHAPES = [["polycloud", "Cloud, any shape"], ["polyline", "Line wi
 // on what is harmless.
 const FORM_SCRIPT = new RegExp("^[ \\t\\n\\r]*(?:(?:AFNumber_Format|AFNumber_Keystroke|AFPercent_Format|AFPercent_Keystroke|AFDate_Format|AFDate_FormatEx|AFDate_Keystroke|AFDate_KeystrokeEx|AFTime_Format|AFTime_FormatEx|AFTime_Keystroke|AFTime_KeystrokeEx|AFSpecial_Format|AFSpecial_Keystroke|AFSpecial_KeystrokeEx|AFRange_Validate|AFSimple_Calculate)[ \\t\\n\\r]*\\([ \\t\\n\\r]*(?:(?:(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|new[ \\t\\n\\r]+Array[ \\t\\n\\r]*\\([ \\t\\n\\r]*(?:(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')(?:[ \\t\\n\\r]*,[ \\t\\n\\r]*(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*'))*)?[ \\t\\n\\r]*\\))(?:[ \\t\\n\\r]*,[ \\t\\n\\r]*(?:(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|new[ \\t\\n\\r]+Array[ \\t\\n\\r]*\\([ \\t\\n\\r]*(?:(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')(?:[ \\t\\n\\r]*,[ \\t\\n\\r]*(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*'))*)?[ \\t\\n\\r]*\\)))*)?[ \\t\\n\\r]*\\)|event\\.value[ \\t\\n\\r]*=[ \\t\\n\\r]*(?:\\([ \\t\\n\\r]*)*[+-]?[ \\t\\n\\r]*(?:Number[ \\t\\n\\r]*\\([ \\t\\n\\r]*this\\.getField[ \\t\\n\\r]*\\([ \\t\\n\\r]*(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')[ \\t\\n\\r]*\\)\\.value[ \\t\\n\\r]*\\)|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?:[ \\t\\n\\r]*\\))*(?:[ \\t\\n\\r]*[+*/-][ \\t\\n\\r]*(?:\\([ \\t\\n\\r]*)*[+-]?[ \\t\\n\\r]*(?:Number[ \\t\\n\\r]*\\([ \\t\\n\\r]*this\\.getField[ \\t\\n\\r]*\\([ \\t\\n\\r]*(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')[ \\t\\n\\r]*\\)\\.value[ \\t\\n\\r]*\\)|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?:[ \\t\\n\\r]*\\))*)*)(?:[ \\t\\n\\r]*;[ \\t\\n\\r]*(?:(?:AFNumber_Format|AFNumber_Keystroke|AFPercent_Format|AFPercent_Keystroke|AFDate_Format|AFDate_FormatEx|AFDate_Keystroke|AFDate_KeystrokeEx|AFTime_Format|AFTime_FormatEx|AFTime_Keystroke|AFTime_KeystrokeEx|AFSpecial_Format|AFSpecial_Keystroke|AFSpecial_KeystrokeEx|AFRange_Validate|AFSimple_Calculate)[ \\t\\n\\r]*\\([ \\t\\n\\r]*(?:(?:(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|new[ \\t\\n\\r]+Array[ \\t\\n\\r]*\\([ \\t\\n\\r]*(?:(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')(?:[ \\t\\n\\r]*,[ \\t\\n\\r]*(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*'))*)?[ \\t\\n\\r]*\\))(?:[ \\t\\n\\r]*,[ \\t\\n\\r]*(?:(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|new[ \\t\\n\\r]+Array[ \\t\\n\\r]*\\([ \\t\\n\\r]*(?:(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')(?:[ \\t\\n\\r]*,[ \\t\\n\\r]*(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*'))*)?[ \\t\\n\\r]*\\)))*)?[ \\t\\n\\r]*\\)|event\\.value[ \\t\\n\\r]*=[ \\t\\n\\r]*(?:\\([ \\t\\n\\r]*)*[+-]?[ \\t\\n\\r]*(?:Number[ \\t\\n\\r]*\\([ \\t\\n\\r]*this\\.getField[ \\t\\n\\r]*\\([ \\t\\n\\r]*(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')[ \\t\\n\\r]*\\)\\.value[ \\t\\n\\r]*\\)|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?:[ \\t\\n\\r]*\\))*(?:[ \\t\\n\\r]*[+*/-][ \\t\\n\\r]*(?:\\([ \\t\\n\\r]*)*[+-]?[ \\t\\n\\r]*(?:Number[ \\t\\n\\r]*\\([ \\t\\n\\r]*this\\.getField[ \\t\\n\\r]*\\([ \\t\\n\\r]*(?:\"(?:[^\"\\\\\\n\\r]|\\\\[^\\n\\r])*\"|'(?:[^'\\\\\\n\\r]|\\\\[^\\n\\r])*')[ \\t\\n\\r]*\\)\\.value[ \\t\\n\\r]*\\)|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?:[ \\t\\n\\r]*\\))*)*))*[ \\t\\n\\r]*;?[ \\t\\n\\r]*$");
 const FORM_SCRIPT_MAX = 2000;
+// The page beside the file panel is comfortable to work on from this width (see _stepAside).
+const ROOM = 720;
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || "");
+const keySay = (keys) => (MAC ? keys.replace(/Ctrl\+/g, "⌘").replace(/Shift\+/g, "⇧") : keys);
 
 /** ``doc`` (pdf.js's) as the scripting sandbox may see it: without the
  *  document's own scripts and its pages' open and close actions, and with
@@ -159,7 +163,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     // Toolbar
     this.sidebarBtn = b("sidebar", "Show or hide the sidebar", { "aria-pressed": "true", disabled: true });
     // The document's name, and a dot (with the word, for screen readers) while it has changes not saved.
-    this.titleText = el("span", { class: "rd-title-text" });
+    this.heading = el("h1", { class: "rd-sr" });  // (the page's heading for screen readers: the bar's title isn't always there)
+    this.titleText = el("span", { class: "rd-title-text", "aria-hidden": "true" });
     this.titleDot = el("span", { class: "rd-dot", title: "Not saved", hidden: true });
     this.titleSr = el("span", { class: "rd-sr", hidden: true }, ", unsaved");
     this.titleEl = el("div", { class: "rd-title" }, this.titleText, this.titleDot, this.titleSr);
@@ -167,8 +172,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.nextBtn = b("down", "Next page", { class: "rd-btn rd-turn", disabled: true });
     this.pageInput = el("input", { type: "text", inputmode: "numeric", "aria-label": "Page number", disabled: true, autocomplete: "off" });
     this.pageCount = el("span", {}, "");
-    this.zoomOutBtn = b("minus", "Zoom out (Ctrl −)", { disabled: true });
-    this.zoomInBtn = b("plus", "Zoom in (Ctrl +)", { disabled: true });
+    this.zoomOutBtn = b("minus", "Zoom out (Ctrl −)", { class: "rd-btn rd-zoomstep", disabled: true });
+    this.zoomInBtn = b("plus", "Zoom in (Ctrl +)", { class: "rd-btn rd-zoomstep", disabled: true });
     this.zoomInput = el("input", { type: "text", class: "rd-zoominput", inputmode: "decimal", "aria-label": "Zoom (type a percentage)",
       title: "Zoom: type a percentage and press Enter; ↑ ↓ change it by 10% (with Shift, 1%)", autocomplete: "off", disabled: true });
     this.zoomMenuBtn = b("down", "Zoom presets", { class: "rd-btn rd-zoommenu-btn", "aria-haspopup": "menu", "aria-expanded": "false", disabled: true });
@@ -183,13 +188,14 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     // Changes not saved yet: Save and Undo come out where they're seen.
     this.saveNowBtn = el("button", { class: "rd-btn primary seal rd-savenow", type: "button", hidden: true,
       title: "Save your changes (Ctrl+S)", html: svg("save") + "<span>Save</span>" });
-    this.undoNowBtn = b("undo", "Undo the last change (Ctrl+Z)", { hidden: true });
+    this.undoNowBtn = b("undo", "Undo the last change (Ctrl+Z)", { class: "rd-btn rd-undonow", hidden: true });
     this.homeBtn = this.onHome ? b("home", "Home: all of ZPDF's tools (your documents stay open)") : null;
 
     const t = (name, label, title, attrs = {}) => el("button", { class: "rd-btn rd-labelled", type: "button", title, html: svg(name) + `<span>${label}</span>`, ...attrs });
-    this.ebookModeBtn = t("book", "Book View", "Reflowable E-Book Reading View (Aa)", { "aria-pressed": "false", disabled: true });
+    this.ebookModeBtn = t("book", "Book View", "Reflowable E-Book Reading View (Aa)", { class: "rd-btn rd-labelled rd-inmenu", "aria-pressed": "false", disabled: true });
     this.findBtn = b("search", "Find in document (Ctrl+F)", { "aria-pressed": "false", disabled: true });
-    this.printBtn = b("print", "Print (Ctrl+P)", { disabled: true });
+    this.printBtn = b("print", "Print (Ctrl+P)", { class: "rd-btn rd-inmenu", disabled: true });
+    this.editBtn = t("edittext", "Edit", "Change the text, pictures and links, or redact (E)", { "aria-pressed": "false", disabled: true });
     this.annotateBtn = t("pen", "Annotate & sign", "Annotate and sign", { "aria-pressed": "false", disabled: true });
     this.moreBtn = b("more", "More", { class: "rd-btn rd-more", "aria-haspopup": "menu", "aria-expanded": "false" });
 
@@ -198,7 +204,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     const paging = el("div", { class: "rd-group" }, this.prevBtn, this.nextBtn,
       el("label", { class: "rd-page" }, this.pageInput, this.pageCount));
     const zooming = el("div", { class: "rd-group rd-zoomgroup" }, this.zoomOutBtn, this.zoomInput, this.zoomMenuBtn, this.zoomInBtn);
-    this.pageTools = [paging, zooming, this.scaleBtn, this.findBtn, this.annotateBtn];  // they rest in Book View
+    this.pageTools = [paging, zooming, this.scaleBtn, this.findBtn, this.editBtn, this.annotateBtn];  // they rest in Book View
     const toolbar = el("div", { class: "rd-toolbar", role: "toolbar", "aria-label": "Reader" },
       el("div", { class: "rd-group" }, this.homeBtn, this.sidebarBtn),
       this.titleEl, paging,
@@ -206,12 +212,14 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       zooming,
       el("span", { class: "rd-sep" }),
       this.undoNowBtn, this.saveNowBtn, this.scaleBtn,
-      el("div", { class: "rd-group" }, this.ebookModeBtn, this.findBtn, this.printBtn, this.annotateBtn, this.moreBtn, this.panelBtn));
+      el("div", { class: "rd-group" }, this.ebookModeBtn, this.findBtn, this.printBtn, this.editBtn, this.annotateBtn, this.moreBtn, this.panelBtn));
 
     this._buildFind();  // the find bar (find.js)
 
-    // Annotation bar: the tools used most keep their words (and a single key
-    // each, see ANNOT_KEYS); the rest are in the labelled More tools menu.
+    // One bar with two sets of tools, for its two buttons: Edit (what's on the
+    // page already) and Annotate & sign (what's put on it). There the tools used
+    // most keep their words (and a single key each, see ANNOT_KEYS); the rest are
+    // in the labelled More tools menu.
     const tool = (name, label, mode) => el("button", { class: "rd-btn rd-tool", type: "button", title: label, "aria-pressed": "false", "data-mode": mode, html: svg(name) + `<span>${label}</span>` });
     this.annotTools = [
       tool("pointer", "Select", "NONE"), tool("highlight", "Highlight", "HIGHLIGHT"),
@@ -267,7 +275,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     // More tools: a menu of the rest; the one in use shows on its button.
     const byMode = (mode) => this.annotTools.find((t) => t.dataset.mode === mode);
     const inMenu = [["Mark text", ["UNDERLINE", "STRIKEOUT"]], ["Add", ["SHAPE", "STAMPS", "STAMP"]],
-      ["Change", ["EDITTEXT", "IMAGES", "LINKS"]], ["Protect", ["CERTSIGN", "REDACT"]]];
+      ["Sign", ["CERTSIGN"]]];
     this.moreTools = inMenu.flatMap(([, modes]) => modes.map(byMode));
     for (const item of this.moreTools) {
       item.classList.remove("compact");
@@ -279,13 +287,15 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.moreToolsMenu = el("div", { class: "rd-menu rd-toolsmenu", role: "menu", "aria-label": "More tools", hidden: true },
       ...inMenu.flatMap(([label, modes], i) => [...(i ? [el("hr")] : []), el("div", { class: "label", "aria-hidden": "true" }, label), ...modes.map(byMode)]));
     this.moreToolsBtn = el("button", { class: "rd-btn rd-tool rd-moretools", type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
-      title: "More tools: underline, shapes, stamps, pictures, links, Digital ID, redact", html: svg("more") + "<span>More tools</span>" + svg("down") });
+      title: "More tools: underline, strike out, shapes, stamps, pictures, Digital ID", html: svg("more") + "<span>More tools</span>" + svg("down") });
     const look = (words, control, tag = "label") => el(tag, { class: "rd-look" }, el("span", { "aria-hidden": "true" }, words), control);
     this.looks = [look("Colour", el("div", { class: "rd-swatches", role: "group", "aria-label": "Colour" }, ...this.swatches), "div"),
       look("Size", this.sizeSelect), look("Line", this.dashSelect), look("Fill", this.fillSelect)];
+    this.toolSets = { edit: ["EDITTEXT", "IMAGES", "LINKS", "REDACT"].map(byMode),
+      annotate: [...["HIGHLIGHT", "NOTE", "FREETEXT", "INK"].map(byMode), this.signBtn, this.moreToolsBtn] };
     this.annotbar = el("div", { class: "rd-findbar rd-annotbar", hidden: true, role: "toolbar", "aria-label": "Annotate" },
-      ...["NONE", "HIGHLIGHT", "NOTE", "FREETEXT", "INK"].map(byMode), this.signBtn, this.moreToolsBtn,
-      el("span", { class: "rd-sep" }),
+      byMode("NONE"), ...this.toolSets.edit, ...this.toolSets.annotate,
+      this.lookSep = el("span", { class: "rd-sep rd-looksep" }),
       this.looks[0], this.shapeSelect, this.stampSelect, this.stampDatedLabel, ...this.looks.slice(1),
       this.redactHow, this.redactApplyBtn,
       el("span", { class: "rd-sep" }), this.undoBtn, this.redoBtn, this.deleteBtn,
@@ -429,7 +439,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     overlayClose.addEventListener("click", () => this.closeCompare());
     // Skip link: past the bars, to the pages (out of sight until it has focus).
     this.skipLink = el("a", { class: "skip-link rd-skip", href: "#", onclick: (e) => { e.preventDefault(); this.container.focus(); } }, "Skip to the page");
-    this.root.append(this.skipLink, toolbar, this.tabbar, this.findbar, this.annotbar, this.formmodebar, this.checkocrbar, this.scalebar, this.overlaybar, this.splitBar, this.cropbar, this.sigbar, this.formbar, this.body, this.menu, this.ctxMenu, this.zoomMenu, this.moreToolsMenu, this.fileInput);
+    this.root.append(this.skipLink, this.heading, toolbar, this.tabbar, this.findbar, this.annotbar, this.formmodebar, this.checkocrbar, this.scalebar, this.overlaybar, this.splitBar, this.cropbar, this.sigbar, this.formbar, this.body, this.menu, this.ctxMenu, this.zoomMenu, this.moreToolsMenu, this.fileInput);
     // A drawing in progress takes every click in the window as the next
     // stroke; end it first when the tabs, toolbar or menu are used. This
     // listens on the window before pdf.js does, so it runs first.
@@ -465,11 +475,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
         } else if (e.key === "End") {
           e.preventDefault();
           items[items.length - 1].focus();
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          this.#closeMenu();
         }
-        return;
+        return;  // (Escape: see #onKey, the focus goes back to the menu's button)
       }
       const tab = e.target.closest('[role="tab"]');
       const tablist = tab && tab.closest('[role="tablist"]');
@@ -492,82 +499,115 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     });
   }
 
-  #menuItem(icon, label, onclick, checkable = null) {
+  #menuItem(icon, label, onclick, checkable = null, keys = "") {
     const attrs = { type: "button", role: checkable === null ? "menuitem" : "menuitemcheckbox" };
     if (checkable !== null) attrs["aria-checked"] = String(!!checkable);
     const btn = el("button", attrs);
     btn.innerHTML = svg(icon);
     btn.append(el("span", {}, label));
+    if (keys) btn.append(el("kbd", { "aria-hidden": "true" }, keySay(keys)));
     if (checkable !== null) btn.append(el("span", { class: "check", html: svg("check") }));
     btn.addEventListener("click", () => { this.#closeMenu(); onclick(); });
     return btn;
   }
 
+  /** The More menu: what's done with a file, and the rest in groups that open
+   *  in its place (with a way back), so it never needs scrolling. Every tool
+   *  is behind "All tools and commands". */
   #renderMenu() {
-    const has = !!this.doc;
+    const has = !!this.doc, item = (...args) => this.#menuItem(...args);
     const spread = this.pdfViewer && this.pdfViewer.spreadMode !== viewer.SpreadMode.NONE;
-    // (Open and the commands work without a document too.)
-    const pageTheme = this.pageTheme();
-    const always = [
-      this.#menuItem("open", "Open a PDF…", () => this.chooseFile()),
-      this.#menuItem("layers", "Workspace sessions…", () => this.openWorkspaceSessions()),
-      ...(this.onCommands ? [this.#menuItem("command", "Search commands and tools…", () => this.onCommands())] : []),
+    const theme = this.pageTheme();
+    const page = (icon, label, name) => item(icon, label, () => this.setPageTheme(theme === name ? "light" : name), theme === name);
+    const groups = [
+      ["View", "screen", [
+        item("spread", "Two-page view", () => this.toggleSpread(), spread),
+        item("spread", "Cover page alone", () => this.toggleCoverOffset(), !!this.coverOffset),
+        item("book", "Read right to left (manga)", () => this.toggleRtlReading(), !!this.rtlReading),
+        item("split", "Split view (side by side)", () => this.toggleSplitView(), this.splitOpen),
+        item("cw", "Rotate the view clockwise", () => this.rotate(90), null, "R"),
+        item("ccw", "Rotate the view counter-clockwise", () => this.rotate(-90), null, "Shift+R"),
+        page("moon", "Dark pages", "night"), page("book", "Sepia pages", "sepia"), page("screen", "Black and white pages", "eink"),
+        item("hand", "Hand tool (drag to scroll)", () => this.toggleHand(), this.container.classList.contains("hand")),
+        item("screen", "Fast view for very large files", () => this.toggleTurboMode(), !!this._turbo?.active),
+        item("link", "Ask before opening web links", () => store.set("pdfm-link-ask", !store.get("pdfm-link-ask", true)), store.get("pdfm-link-ask", true)),
+        item("full", "Full screen", () => this.toggleFullscreen()),
+      ]],
+      ["Pages and forms", "copypage", [
+        item("rect", "Crop pages…", () => this.openCropMode(), this.cropMode),
+        item("fillable", "Prepare form (add or edit fields)", () => this.openFormMode()),
+        item("fillable", "Make it fillable (find the form's fields)", () => this.makeFillable()),
+        item("edittext", "Check and correct recognised text…", () => this.openCheckOcr()),
+        item("badge", "Digital ID…", () => this.useTool("CERTSIGN")),
+      ]],
+      ["Check and compare", "check", [
+        item("layers", this.overlay ? "Stop comparing revisions" : "Compare with another revision…", () => (this.overlay ? this.closeCompare() : this.compareRevision())),
+        item("layers", "Compare the text with another PDF…", () => this.redlineWithFile()),
+        item("print", "Ready to print? (preflight)…", () => this.checkPreflight()),
+        item("access", "Check accessibility", () => this.checkAccessibility()),  // -- accessibility --
+      ]],
+      ["Read and translate", "book", [
+        item("book", "Book View (reflowed text)", () => this.toggleEbookView(), !!this._ebState?.active),
+        item("book", "Read aloud", () => this.toggleReadAloud(), !!this._ttsBar && !this._ttsBar.hidden),
+        item("edittext", "Translate this page…", () => this.translateCurrentPage()),
+        item("split", "Live bilingual reading…", () => this.openSplitView("__translate__")),
+        item("edittext", "Manga Lens (translate speech bubbles)", () => this.openMangaLens(), !!this.mangaLens?.active, "Shift+T"),
+        item("edittext", "Read or translate this page with AI vision…", () => this.openVlmPageTool()),
+        item("command", "Ask or summarize (local AI)…", () => openAiAssistant(this, "ask")),
+      ]],
+      ["Export", "export", [
+        item("book", "E-book (EPUB)…", () => this.exportCurrentAsEpub()),
+        item("book", "Newly typeset PDF…", () => this.openTypesetPdfDialog()),
+        item("save", "Markdown with figures and notes…", () => this.exportKnowledgeBundle()),
+        item("book", "Study cards and guide…", () => this.exportStudyPack()),
+      ]],
     ];
-    const items = [
-      ...always,
-      el("hr"),
-      el("div", { class: "label" }, "View & Themes"),
-      this.#menuItem("cw", "Rotate the view clockwise", () => this.rotate(90)),
-      this.#menuItem("ccw", "Rotate the view counter-clockwise", () => this.rotate(-90)),
-      this.#menuItem("spread", "Two-page view", () => this.toggleSpread(), spread),
-      this.#menuItem("spread", "Cover page alone (align spreads)", () => this.toggleCoverOffset(), !!this.coverOffset),
-      this.#menuItem("book", "Right-to-left manga reading", () => this.toggleRtlReading(), !!this.rtlReading),
-      this.#menuItem("spread", "Split view (side by side)", () => this.toggleSplitView(), this.splitOpen),
-      this.#menuItem("hand", "Hand tool (drag to scroll)", () => this.toggleHand(), this.container.classList.contains("hand")),
-      this.#menuItem("moon", "Page theme: Smart Night", () => this.setPageTheme(pageTheme === "night" ? "light" : "night"), pageTheme === "night"),
-      this.#menuItem("book", "Page theme: Warm Sepia", () => this.setPageTheme(pageTheme === "sepia" ? "light" : "sepia"), pageTheme === "sepia"),
-      this.#menuItem("screen", "Page theme: E-Ink High Contrast", () => this.setPageTheme(pageTheme === "eink" ? "light" : "eink"), pageTheme === "eink"),
-      this.#menuItem("screen", "Turbo Native Render (PDFium C++ — CAD / Huge PDFs)", () => this.toggleTurboMode(), !!this._turbo?.active),
-      this.#menuItem("full", "Full screen", () => this.toggleFullscreen()),
-      el("hr"),
-      el("div", { class: "label" }, "Document & Save"),
-      this.#menuItem("print", "Print…", () => this.print()),
-      ...(this.activeTab?.fileId ? [this.#menuItem("save", "Save", () => this.save())] : []),
-      this.#menuItem("save", this.activeTab?.fileId ? "Save as…" : this._edited() ? "Save a copy with your changes…" : "Save a copy…", () => this.saveCopy()),
-      this.#menuItem("info", "Document properties", () => this.showProperties()),
-      this.#menuItem("link", "Ask before opening web links", () => store.set("pdfm-link-ask", !store.get("pdfm-link-ask", true)), store.get("pdfm-link-ask", true)),
-      this.#menuItem("x", "Close this document", () => this.closeTab()),
-      el("hr"),
-      el("div", { class: "label" }, "Review, Forms & OCR"),
-      this.#menuItem("layers", this.overlay ? "Stop comparing revisions" : "Compare with another revision…", () => (this.overlay ? this.closeCompare() : this.compareRevision())),
-      this.#menuItem("layers", "Smart Redline with another PDF…", () => this.redlineWithFile()),
-      this.#menuItem("badge", "Digital ID…", () => this.useTool("CERTSIGN")),
-      this.#menuItem("fillable", "Prepare form (add or edit form fields)", () => this.openFormMode()),
-      this.#menuItem("fillable", "Make it fillable (find the form's fields)", () => this.makeFillable()),
-      this.#menuItem("edittext", "Check & Edit OCR text layer…", () => this.openCheckOcr()),
-      this.#menuItem("rect", "Crop pages visually…", () => this.openCropMode(), this.cropMode),
-      this.#menuItem("print", "Print preflight check…", () => this.checkPreflight()),
-      this.#menuItem("access", "Check accessibility", () => this.checkAccessibility()),  // -- accessibility --
-      el("hr"),
-      el("div", { class: "label" }, "AI, Translate & Export"),
-      this.#menuItem("edittext", "Translate this page…", () => this.translateCurrentPage()),
-      this.#menuItem("edittext", "Vision-LLM OCR / Translate page…", () => this.openVlmPageTool()),
-      this.#menuItem("book", "Reflowable Reading View (Aa)", () => this.toggleEbookView(), !!this._ebState?.active),
-      this.#menuItem("book", "Re-Typeset E-Book as PDF…", () => this.openTypesetPdfDialog()),
-      this.#menuItem("book", "Export as EPUB E-Book…", () => this.exportCurrentAsEpub()),
-      this.#menuItem("book", "Read aloud (Audiobook player)", () => this.toggleReadAloud(), !!this._ttsBar && !this._ttsBar.hidden),
-      this.#menuItem("book", "Export Study Flashcards / Guide…", () => this.exportStudyPack()),
-      this.#menuItem("save", "Export Markdown + Figures + Notes (Obsidian / Notion)…", () => this.exportKnowledgeBundle()),
-      this.#menuItem("edittext", "Manga Lens (live page overlay & bubble editor)", () => this.openMangaLens(), !!this.mangaLens?.active),
-      this.#menuItem("split", "Live bilingual reading…", () => this.openSplitView("__translate__")),
-      this.#menuItem("command", "Local AI assistant (Ask / Summarize / Extract)…", () => openAiAssistant(this, "ask")),
+    const parts = groups.map(([name, icon, rows]) => {
+      const back = el("button", { type: "button", role: "menuitem", class: "rd-menuback", "aria-label": `Back from ${name}`, html: svg("prev") }, el("span", {}, name));
+      const part = el("div", { class: "rd-menupart", role: "group", "aria-label": name, hidden: true }, back, el("hr"), ...rows);
+      const btn = el("button", { type: "button", role: "menuitem", "aria-haspopup": "true", "aria-expanded": "false", html: svg(icon) },
+        el("span", {}, name), el("span", { class: "rd-menuinto", html: svg("next") }));
+      btn.addEventListener("click", () => this.#menuPart(part, btn));
+      back.addEventListener("click", () => this.#menuPart(null, btn));
+      for (const row of rows) row.disabled = !has;
+      btn.disabled = !has;
+      return { part, btn };
+    });
+    // (Open, the sessions and the commands work without a document too.)
+    const file = this.activeTab?.fileId;
+    const doc = [
+      ...(file ? [item("save", "Save", () => this.save(), null, "Ctrl+S")] : []),
+      item("save", file ? "Save as…" : this._edited() ? "Save a copy with your changes…" : "Save a copy…", () => this.saveCopy(), null, file ? "Ctrl+Shift+S" : "Ctrl+S"),
+      item("print", "Print…", () => this.print(), null, "Ctrl+P"),
+      item("info", "Document properties", () => this.showProperties()),
     ];
-    if (this.onEdit && this.tools.length) {
-      items.push(el("hr"), el("div", { class: "label" }, "Edit with"));
-      for (const [id, label] of this.tools) items.push(this.#menuItem("tool", label, () => this.#edit(id)));
-    }
-    for (const item of items) if (item.tagName === "BUTTON" && !always.includes(item)) item.disabled = !has;
-    this.menu.replaceChildren(...items);
+    const close = item("x", "Close this document", () => this.closeTab(), null, this.ownWindow() ? "Ctrl+W" : "");
+    for (const row of [...doc, close]) row.disabled = !has;
+    this.menuTop = el("div", { class: "rd-menupart", role: "none" },
+      item("open", "Open a PDF…", () => this.chooseFile(), null, "Ctrl+O"), ...doc, close, el("hr"),
+      ...parts.map((p) => p.btn), el("hr"),
+      item("layers", "Workspace sessions…", () => this.openWorkspaceSessions()),
+      ...(this.onCommands ? [item("command", "All tools and commands…", () => this.onCommands(), null, "Ctrl+K")] : []));
+    this.menu.replaceChildren(this.menuTop, ...parts.map((p) => p.part));
+  }
+
+  /** Show one group of the menu in its place, or (null) the menu itself again, at the group's row. */
+  #menuPart(part, btn) {
+    for (const p of this.menu.children) p.hidden = p !== (part || this.menuTop);
+    btn.setAttribute("aria-expanded", String(!!part));
+    this.menu.scrollTop = 0;
+    (part ? part.querySelector("button:not(.rd-menuback):not(:disabled)") : btn).focus();
+  }
+
+  /** The menu's groups by key: Right opens one; Left and Escape go back. (The arrows, Home and End: #wireAriaNav.) */
+  #menuKey(e) {
+    const row = e.target.closest("button"), back = row?.parentElement.querySelector(".rd-menuback");
+    if (e.key === "ArrowRight" && row?.hasAttribute("aria-haspopup")) row.click();
+    else if ((e.key === "ArrowLeft" || e.key === "Escape") && back) back.click();
+    else if (e.key === "Tab") { this.#closeMenu(); return; }
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
   }
 
   #toggleMenu() {
@@ -697,7 +737,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this._wireFind();
 
     // Annotating
-    this.annotateBtn.addEventListener("click", () => (this.annotbar.hidden ? this.openAnnotate() : this.closeAnnotate()));
+    this.editBtn.addEventListener("click", () => this._toggleTools("edit"));
+    this.annotateBtn.addEventListener("click", () => this._toggleTools("annotate"));
     for (const btn of this.annotTools) btn.addEventListener("click", () => {
       const fromMenu = !this.moreToolsMenu.hidden && this.moreToolsMenu.contains(btn);
       if (fromMenu) this._closeToolsMenu(true);
@@ -839,8 +880,25 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.container.addEventListener("pointermove", (e) => this._markupMove(e));
     window.addEventListener("pointerup", (e) => this._markupUp(e));
 
+    this.menu.addEventListener("keydown", (e) => this.#menuKey(e));
+    document.addEventListener("keydown", (e) => this.#onTabKey(e), { capture: true });
     document.addEventListener("keydown", (e) => this.#onKey(e));
     document.addEventListener("keyup", (e) => this._markKeyUp(e));
+  }
+
+  /** The documents' own keys, wherever the focus is (a box being typed in keeps
+   *  the others to itself): Ctrl+W closes the one shown, Ctrl+Tab and
+   *  Ctrl+Page Down go to the next, with Shift or Page Up to the one before.
+   *  (A browser keeps them for its own tabs; ZPDF's own window passes them on.) */
+  #onTabKey(e) {
+    if (!this.active || e.altKey || !(e.ctrlKey || e.metaKey) || document.querySelector("dialog[open]")) return;
+    const key = e.key.toLowerCase();
+    if (key === "w" && !e.shiftKey && this.activeTab) this.closeTab();
+    else if (e.ctrlKey && ["tab", "pagedown", "pageup"].includes(key) && this.tabs.length > 1) this._nextTab(key === "pageup" || (key === "tab" && e.shiftKey) ? -1 : 1);
+    else if (key === "s" && this.textEditor) this._saveKey(e);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
   }
 
   #onKey(e) {
@@ -912,7 +970,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       return;
     }
     // With no tool left on, Escape closes the annotate bar (focus back on its button).
-    if (e.key === "Escape" && !this.annotbar.hidden) { this.closeAnnotate(); if (this.findbar.hidden) this.annotateBtn.focus(); return; }
+    if (e.key === "Escape" && !this.annotbar.hidden) { this.closeAnnotate(); if (this.findbar.hidden) (this.toolSet === "edit" ? this.editBtn : this.annotateBtn).focus(); return; }
     const v = this.pdfViewer;
     switch (e.key) {
       case "n": case "j": v.nextPage(); break;
@@ -985,14 +1043,15 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
    *  comes over the pages when asked for and goes again. */
   #panelDocked() { return !this.wideQuery || this.wideQuery.matches; }
   get panelOpen() { return this.#panelDocked() ? store.get("pdfm-file-panel", true) !== false : !!this.overlayOpen; }
-  /** While the annotate bar or the find bar is open the file panel steps
-   *  aside (to its button), so the page has the room; it comes back when
-   *  they close. Its open/closed choice isn't changed. Opened again by hand
+  /** While the annotate bar or the find bar is open and the page beside the
+   *  file panel is narrow, the panel steps aside (to its button), so the page
+   *  has the room; it comes back when they close. With room for both nothing
+   *  moves. Its open/closed choice isn't changed. Opened again by hand
    *  meanwhile, it stays. */
   _stepAside() {
     const busy = !this.annotbar.hidden || !this.findbar.hidden;
     if (!busy) this.panelKept = false;
-    const aside = busy && !this.panelKept;
+    const aside = busy && !this.panelKept && (this.panelAside || this.container.clientWidth < ROOM);
     if (aside === !!this.panelAside) return;
     const had = aside && this.side.contains(document.activeElement);
     this.panelAside = aside;
@@ -1031,7 +1090,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       const main = buttons.some(([, , primary]) => primary);
       const form = el("form", { method: "dialog" }, el("h3", {}, title), ...body,
         el("div", { class: "actions" }, ...buttons.map(([value, label, primary]) => (primary || !main
-          ? el("button", { value, class: primary ? (primary === "seal" ? "primary seal" : "primary") : null, type: "submit" }, label)
+          // (A window that only closes has no main action: its Close stays plain.)
+          ? el("button", { value, class: primary && label !== "Close" ? "primary" : null, type: "submit" }, label)
           : el("button", { value, type: "button", onclick: () => dialog.close(value) }, label)))));
       const dialog = el("dialog", { class: "rd-dialog" }, form);
       // ``ready``: whether the main button can do its work yet; if not (Enter
@@ -1304,6 +1364,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this._setEditMode(name, name === "STAMP");
   }
   editWith(toolId) { return this.#edit(toolId); }
+  /** Is this ZPDF's own window (not a tab of a browser, which keeps Ctrl+W and Ctrl+Tab for itself)? */
+  ownWindow() { return !!this.isDesktop() || matchMedia("(display-mode: standalone)").matches; }
 
 
   /** What there is to do with the open document, for the command palette:
@@ -1381,24 +1443,24 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
         { icon: "spread", label: "Switch split pane", keys: "F6", words: "focus left right pane", run: () => this.switchSplitPane() },
         { icon: "spread", label: this.splitSync.checked ? "Turn off sync scroll in split view" : "Turn on sync scroll in split view", words: "lock scroll compare", run: () => { this.splitSync.checked = !this.splitSync.checked; } },
       ] : []),
-      { icon: "moon", label: "Page theme: Smart Night", words: "dark pages night invert reading", run: () => this.setPageTheme(this.pageTheme() === "night" ? "light" : "night") },
-      { icon: "book", label: "Page theme: Warm Sepia", words: "sepia warm paper reading comfort", run: () => this.setPageTheme(this.pageTheme() === "sepia" ? "light" : "sepia") },
-      { icon: "screen", label: "Page theme: E-Ink High Contrast", words: "eink grayscale monochrome contrast paper", run: () => this.setPageTheme(this.pageTheme() === "eink" ? "light" : "eink") },
-      { icon: "screen", label: "Turbo Native Render (PDFium C++ — CAD / Huge PDFs)", words: "turbo fast render pdfium native cad blueprint huge large speed", run: () => this.toggleTurboMode() },
+      { icon: "moon", label: "Dark pages", words: "dark pages night invert reading", run: () => this.setPageTheme(this.pageTheme() === "night" ? "light" : "night") },
+      { icon: "book", label: "Sepia pages", words: "sepia warm paper reading comfort", run: () => this.setPageTheme(this.pageTheme() === "sepia" ? "light" : "sepia") },
+      { icon: "screen", label: "Black and white pages", words: "eink grayscale monochrome contrast paper", run: () => this.setPageTheme(this.pageTheme() === "eink" ? "light" : "eink") },
+      { icon: "screen", label: "Fast view for very large files", words: "turbo fast render pdfium native cad blueprint huge large speed", run: () => this.toggleTurboMode() },
       { icon: "layers", label: "Workspace sessions (save / restore tabs)", words: "workspace session tabs split view restore save", run: () => this.openWorkspaceSessions() },
       { icon: "edittext", label: "Edit all OCR text-layer words", words: "ocr typo fix invisible text layer replace", run: () => this.openCheckOcr(null, { allWords: true }) },
       { icon: "hand", label: "Hand tool", words: "drag scroll pan", run: () => this.toggleHand() },
       { icon: "full", label: "Full screen", words: "presentation", run: () => this.toggleFullscreen() },
       { icon: "print", label: "Print", keys: "Ctrl+P", run: () => this.print() },
       { icon: "rect", label: "Crop pages visually", words: "trim margins box cut", run: () => this.openCropMode() },
-      { icon: "print", label: "Print preflight check", words: "dpi cmyk rgb bleed fonts hairline press", run: () => this.checkPreflight() },
+      { icon: "print", label: "Ready to print? (preflight)", words: "dpi cmyk rgb bleed fonts hairline press", run: () => this.checkPreflight() },
       { icon: "edittext", label: "Translate this page", words: "translate language offline page spanish french german chinese", run: () => this.translateCurrentPage() },
-      { icon: "edittext", label: "Vision-LLM OCR / Translate page…", words: "vlm vision llm ollama ocr translate scan handwriting table formula", run: () => this.openVlmPageTool() },
-      { icon: "book", label: "Read aloud (Audiobook player)", words: "tts speech voice kokoro listen audio narrator read aloud", run: () => this.toggleReadAloud() },
-      { icon: "book", label: "Export Study Flashcards / Guide…", words: "study anki flashcards cloze quiz notes highlights exam", run: () => this.exportStudyPack() },
-      { icon: "save", label: "Export Markdown + Figures + Notes (Obsidian / Notion)…", words: "obsidian notion markdown bundle zip vault notes callouts figures", run: () => this.exportKnowledgeBundle() },
-      { icon: "layers", label: "Smart Redline with another PDF…", words: "redline contract diff compare legal clause changes specification", run: () => this.redlineWithFile() },
-      { icon: "edittext", label: "Manga Lens (translate page overlay & bubble editor)", keys: "Shift+T", words: "manga lens comic bubble translate overlay edit scanlation", run: () => this.openMangaLens() },
+      { icon: "edittext", label: "Read or translate this page with AI vision…", words: "vlm vision llm ollama ocr translate scan handwriting table formula", run: () => this.openVlmPageTool() },
+      { icon: "book", label: "Read aloud", words: "tts speech voice kokoro listen audio narrator read aloud", run: () => this.toggleReadAloud() },
+      { icon: "book", label: "Export study cards and a guide…", words: "flashcards study anki flashcards cloze quiz notes highlights exam", run: () => this.exportStudyPack() },
+      { icon: "save", label: "Export as Markdown with figures and notes…", words: "obsidian notion markdown bundle zip vault notes callouts figures", run: () => this.exportKnowledgeBundle() },
+      { icon: "layers", label: "Compare the text with another PDF…", words: "smart redline contract diff compare legal clause changes specification", run: () => this.redlineWithFile() },
+      { icon: "edittext", label: "Manga Lens (translate speech bubbles)", keys: "Shift+T", words: "manga lens comic bubble translate overlay edit scanlation", run: () => this.openMangaLens() },
       { icon: "split", label: "Live bilingual reading", words: "translate bilingual book split view side by side language", run: () => this.openSplitView("__translate__") },
       { icon: "command", label: "Ask this PDF (Local AI)", words: "ai assistant ask question ollama lm studio local llm chat citations", run: () => openAiAssistant(this, "ask") },
       { icon: "command", label: "Summarize PDF (Local AI)", words: "ai summary chapter bullets study notes ollama local llm", run: () => openAiAssistant(this, "summarize") },
@@ -1407,7 +1469,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       { icon: "save", label: this.activeTab?.fileId ? "Save as" : this._edited() ? "Save a copy with your changes" : "Save a copy",
         keys: this.activeTab?.fileId ? "Ctrl+Shift+S" : "Ctrl+S", words: "download export copy", run: () => this.saveCopy() },
       { icon: "info", label: "Document properties", words: "info metadata author title", run: () => this.showProperties() },
-      { icon: "x", label: "Close this document", words: "tab", run: () => this.closeTab() },
+      { icon: "x", label: "Close this document", words: "tab", ...(this.ownWindow() ? { keys: "Ctrl+W" } : {}), run: () => this.closeTab() },
       open,
     ];
     return list.map((c) => ({ ...c, svg: svg(c.icon || "book") }));

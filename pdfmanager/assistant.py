@@ -71,7 +71,7 @@ def _chat(
     try:
         content = resp["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
-        raise core.PdfManagerError("Local AI endpoint returned an unexpected response format.") from None
+        raise core.PdfManagerError("The AI model sent an answer ZPDF can't read.") from None
     return str(content or "").strip(), mdl
 
 

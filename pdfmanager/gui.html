@@ -45,7 +45,7 @@
   <div class="main-col">
   <header class="topbar">
     <span class="topbar-name">ZPDF</span><span id="version"></span>
-    <button class="find" id="find" type="button" aria-haspopup="dialog" aria-label="Search tools and commands" data-i18n-aria-label="nav.commands">
+    <button class="find" id="find" type="button" aria-haspopup="dialog">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4-4"/></svg><span id="find-label" data-i18n="nav.search_tools">Search tools</span><kbd id="find-keys">Ctrl K</kbd>
     </button>
   </header>
@@ -186,8 +186,8 @@
           </select></label>
         <p class="dlg-hint">Default for Make searchable (OCR); you can still override it per file in the tool.</p>
         <div id="ocr-gpu-wrap" hidden>
-          <label class="dlg-check"><input type="checkbox" id="set-ocr-gpu"> Use graphics card for OCR (DirectML, experimental)</label>
-          <p class="dlg-hint">Tries ONNX Runtime's DirectML provider on Windows; falls back to the CPU automatically if anything goes wrong.</p>
+          <label class="dlg-check"><input type="checkbox" id="set-ocr-gpu"> Use the graphics card for OCR (experimental)</label>
+          <p class="dlg-hint">Can be faster on Windows. If the graphics card can't do it, ZPDF carries on without it.</p>
         </div>
       </section>
       <section class="set-card" id="shell-menu" hidden>
@@ -195,7 +195,7 @@
         <label class="dlg-check"><input type="checkbox" id="set-shell-menu"> Show ZPDF in the right-click menu</label>
         <p class="dlg-hint">Right-click PDFs in File Explorer for ZPDF › Combine, Make searchable (OCR), Make smaller
           or Open, and pictures for Make a PDF with ZPDF. On Windows 11 they're under <em>Show more options</em>.
-          This changes at once; it's for you only.</p>
+          It's for you only.</p>
       </section>
     </div>
 
@@ -204,11 +204,11 @@
         <h3 data-i18n="settings.language">Language</h3>
         <label class="dlg-field inline"><span data-i18n="settings.interface_language">Interface language</span>
           <select id="set-language"><option value="en">English</option></select></label>
-        <p class="dlg-hint">Starter locales are automatic translations. Offline translation models and language packs are stored locally on this computer.</p>
+        <p class="dlg-hint">The languages other than English are automatic translations. Language packs are kept on this computer.</p>
         <div class="set-actions">
           <button type="button" class="btn secondary" id="set-pack-browse" data-i18n="settings.language.browse">Download language packs…</button>
           <button type="button" class="btn secondary" id="set-pack-install" data-i18n="settings.language.install_file">Install language pack from file…</button>
-          <button type="button" class="btn secondary" id="set-translate-unload" title="Release cached offline translation models from RAM">Free model RAM</button>
+          <button type="button" class="btn secondary" id="set-translate-unload" title="Translation models stay ready for the next page for a while; this lets go of the memory they use">Free up memory</button>
           <input type="file" id="set-pack-file" accept=".zip,.argosmodel" hidden>
         </div>
         <div id="set-pack-catalog-wrap" hidden class="set-subbox">
@@ -225,8 +225,8 @@
       </section>
 
       <section class="set-card">
-        <h3>Offline AI models (OCR &amp; Manga AI)</h3>
-        <p class="dlg-hint">Pre-download or remove optional ONNX weights for PP-OCRv6 (Medium &amp; Tiny; Small is built in) and Manga AI Pack (neural bubbles, Baberu OCR v1.2 JA/ZH/EN, LaMa inpainting).</p>
+        <h3>Extra models for this computer</h3>
+        <p class="dlg-hint">For reading scans better or faster, translating manga and reading aloud. Fetched once, they work without internet.</p>
         <div id="ai-dl-wrap" hidden class="set-dl-row">
           <span class="job-progress" id="ai-dl-bar" role="progressbar" aria-label="AI model download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></span>
           <button type="button" class="btn secondary pb-small" id="ai-dl-cancel" data-i18n="common.cancel">Cancel</button>
@@ -239,21 +239,21 @@
         <h3 data-i18n="settings.translate.engine">PDF translation engine</h3>
         <label class="dlg-field">
           <select id="set-translate-engine" aria-label="PDF translation engine">
-            <option value="offline" data-i18n="settings.translate.offline">Built-in offline (MADLAD-400 / OPUS-MT / Language Packs)</option>
-            <option value="llm" data-i18n="settings.translate.llm">Smart AI (Local Ollama / LM Studio or OpenAI-compatible API)</option>
+            <option value="offline" data-i18n="settings.translate.offline">Built in, works offline</option>
+            <option value="llm" data-i18n="settings.translate.llm">An AI model of your own (Ollama, LM Studio or an online service)</option>
           </select></label>
         <div id="set-translate-llm-wrap" hidden class="set-subbox">
-          <p class="dlg-hint">Context-aware AI translation &amp; Vision-LLM OCR. Works 100% offline &amp; free with local <strong>Ollama</strong> (<code>http://localhost:11434/v1</code>, e.g. <code>translategemma:4b</code>, <code>qwen2.5vl:7b</code>, <code>qwen2.5:7b</code>) or any OpenAI-compatible HTTPS API.</p>
-          <label class="dlg-field"><span data-i18n="settings.translate.endpoint">Endpoint URL</span>
+          <p class="dlg-hint">Translates with the context in mind, and reads pages with AI vision. Free and offline with <strong>Ollama</strong> on this computer (<code>http://localhost:11434/v1</code>, e.g. <code>translategemma:4b</code>, <code>qwen2.5vl:7b</code>, <code>qwen2.5:7b</code>) or an online service that works like OpenAI’s.</p>
+          <label class="dlg-field"><span data-i18n="settings.translate.endpoint">Address of the service</span>
             <input type="text" id="set-translate-url" placeholder="http://localhost:11434/v1" autocomplete="off"></label>
           <label class="dlg-field"><span data-i18n="settings.translate.model">Model name</span>
             <input type="text" id="set-translate-model" list="translate-model-presets" placeholder="translategemma:4b" autocomplete="off"></label>
           <datalist id="translate-model-presets">
-            <option value="translategemma:4b">TranslateGemma 4B (fast multimodal translation, 55+ langs)</option>
-            <option value="translategemma:12b">TranslateGemma 12B (high-accuracy multimodal translation)</option>
-            <option value="qwen2.5vl:7b">Qwen2.5-VL 7B (Vision-LLM OCR &amp; manga translation)</option>
-            <option value="qwen2.5:7b">Qwen2.5 7B (general local LLM translation)</option>
-            <option value="hunyuan-mt:7b">Hunyuan-MT 7B (dedicated local translation LLM)</option>
+            <option value="translategemma:4b">TranslateGemma 4B (fast, 55+ languages, pictures too)</option>
+            <option value="translategemma:12b">TranslateGemma 12B (more accurate, slower)</option>
+            <option value="qwen2.5vl:7b">Qwen2.5-VL 7B (reads pages as pictures, manga too)</option>
+            <option value="qwen2.5:7b">Qwen2.5 7B (all-round)</option>
+            <option value="hunyuan-mt:7b">Hunyuan-MT 7B (made for translating)</option>
           </datalist>
           <label class="dlg-field"><span data-i18n="settings.translate.api_key">API key (optional for local Ollama)</span> <em id="set-translate-key-state"></em>
             <div class="set-inline-row">
@@ -261,16 +261,12 @@
               <button type="button" class="btn secondary" id="set-translate-key-clear" hidden data-i18n="common.clear">Clear</button>
             </div></label>
           <div class="set-actions">
-            <button type="button" class="btn secondary" id="set-translate-save" data-i18n="settings.translate.save">Save AI translation settings</button>
             <button type="button" class="btn secondary" id="set-translate-test" data-i18n="settings.translate.test">Test connection</button>
           </div>
         </div>
         <label class="dlg-field"><span data-i18n="settings.translate.glossary">Translation glossary &amp; keep-verbatim terms (optional)</span>
           <textarea id="set-translate-glossary" rows="3" placeholder="One per line: keep verbatim (e.g. Acme Corp) or map (e.g. Force Majeure = 不可抗力)"></textarea></label>
-        <div class="set-actions">
-          <button type="button" class="btn secondary" id="set-translate-glossary-save" data-i18n="settings.translate.save_glossary">Save glossary</button>
-          <span class="dlg-hint">Applies to both offline (MADLAD-400 / OPUS-MT / Language Packs) and Smart AI translation.</span>
-        </div>
+        <p class="dlg-hint">For both kinds of translation.</p>
       </section>
     </div>
 
@@ -375,6 +371,10 @@
       <section class="set-card">
         <h3 data-i18n="settings.updates">Updates</h3>
         <label class="dlg-check"><input type="checkbox" id="set-check"> Check for new versions when ZPDF starts</label>
+        <div class="set-actions">
+          <button type="button" class="btn secondary" id="set-check-now" data-i18n="settings.updates.check_now">Check for updates now</button>
+        </div>
+        <p class="dlg-status" id="update-status" aria-live="polite"></p>
         <details class="set-details">
           <summary>Developer / custom GitHub repository settings</summary>
           <div class="set-subbox">
@@ -403,12 +403,10 @@
       </section>
     </div>
 
-    <p class="dlg-status" id="set-status" aria-live="polite"></p>
     <div class="dlg-buttons">
-      <button type="button" class="btn secondary" id="set-check-now" data-i18n="settings.updates.check_now">Check now</button>
-      <span style="flex:1"></span>
+      <p class="dlg-status" id="set-status" aria-live="polite"></p>
+      <p class="dlg-hint" id="set-hint" data-i18n="settings.saved_at_once">Changes are saved as you make them.</p>
       <button type="button" class="btn secondary" value="cancel" id="set-cancel" data-i18n="common.close">Close</button>
-      <button type="submit" class="btn seal" id="set-save" data-i18n="common.save">Save</button>
     </div>
   </form>
 </dialog>
@@ -445,7 +443,7 @@
     <div class="dlg-buttons">
       <span style="flex:1"></span>
       <button type="button" class="btn secondary" id="update-later" data-i18n="update.later">Later</button>
-      <button type="button" class="btn" id="update-go" data-i18n="update.now">Update now</button>
+      <button type="button" class="btn seal" id="update-go" data-i18n="update.now">Update now</button>
     </div>
   </form>
 </dialog>

@@ -17,10 +17,12 @@ can be copied out. There are two ways to really get rid of it:
 
 Pages without redactions are left untouched either way. Bookmark titles
 that contain the searched words have those words blacked out too (as
-"███"), since they would otherwise give them away.
+"███"), since they would otherwise give them away. The other places that no
+page shows (details, form values, comments, links, attached files) are looked
+through afterwards; with ``clean`` the words go from there too, see
+redactplaces.py.
 """
 
-import html
 import io
 import logging
 import re
@@ -29,11 +31,12 @@ from pypdf import PdfReader, Transformation
 from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, StreamObject,
                            RectangleObject, TextStringObject)
 
-from pdfmanager import core, progress
+from pdfmanager import core, progress, redactplaces
+from pdfmanager.redactplaces import (BLACKED, _drop_annotations, _drop_details_of_parts,  # noqa: F401 - (used from here)
+                                     _scrub_outline)
 
 PAD = 1.5  # points added around found text
 METHODS = ("remove", "image")
-BLACKED = "███"  # what replaces the searched words in bookmark titles
 
 # Ready-made patterns for things people often need to black out.
 PRESETS = {
@@ -64,15 +67,16 @@ def luhn_valid(value):
 
 
 def find_text(path, terms=(), patterns=(), case_sensitive=False, whole_words=False,
-              password=None):
+              password=None, words=()):
     """Boxes around every match: {0-based page: [(x0, y0, x1, y1), ...]} in
     PDF points (origin bottom left, before the page's rotation). ``terms``
-    are plain text, ``patterns`` regular expressions."""
+    are plain text, ``patterns`` regular expressions, ``words`` what was read
+    under boxes (``Report.terms``)."""
     import pypdfium2 as pdfium
 
     from pdfmanager import redactcontent
 
-    regexes = _regexes(terms, patterns, case_sensitive, whole_words)
+    regexes = _regexes(terms, patterns, case_sensitive, whole_words) + _box_regexes(words, case_sensitive)
     luhn_pattern = PRESETS["credit_card"]
     found = {}
     if not regexes:
@@ -184,8 +188,12 @@ class Report(dict):
     - ``bookmarks``: how many bookmark titles had words blacked out;
     - ``unseen``: how many pages that no reader shows were left out of the
       file (see core.drop_unseen_pages);
-    - ``proof``: the check made on the written file (``check_redacted``), or
-      None when nothing was redacted or the check couldn't be made.
+    - ``proof``: the check made on the written file (``check_redacted``),
+      also when no page shows the words: they can be left in hidden places;
+    - ``cleaned``: the hidden places the words were taken out of (with
+      ``clean``), as the check names them;
+    - ``terms``: the words looked for: the ones given, and what was read
+      under the boxes.
     """
 
     def __init__(self, counts=(), method="remove", pictures=None, bookmarks=0, redaction_log=None, unseen=0):
@@ -195,6 +203,8 @@ class Report(dict):
         self.bookmarks = bookmarks
         self.unseen = unseen
         self.proof = None
+        self.cleaned = []
+        self.terms = []
         self.redaction_log = list(redaction_log or [])
 
 
@@ -329,7 +339,7 @@ def _box_regexes(box_terms, case_sensitive=False):
 
 def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False,
            whole_words=False, dpi=200, password=None, method="remove",
-           reason_code=None, actor=None):
+           reason_code=None, actor=None, clean=False):
     """Black out every match of ``terms``/``patterns`` and the given
     ``boxes`` ({0-based page: [(x0, y0, x1, y1)]} in PDF points, or
     "PAGE:X0,Y0,X1,Y1" strings with 1-based pages). ``method`` "remove"
@@ -337,6 +347,8 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
     was; "image" turns the redacted pages into pictures (``dpi``).
     Optional ``reason_code`` (e.g. FOIA ``"(b)(6)"`` or ``"GDPR Art. 17"``)
     is recorded in ``report.redaction_log`` and stamped on rasterized boxes.
+    With ``clean`` the words also go from the places no page shows (see
+    redactplaces.py), where the check finds them otherwise.
     Returns a :class:`Report`: {1-based page: number of areas blacked out}."""
     if method not in METHODS:
         raise core.PdfManagerError(f"unknown redaction method {method!r}; use "
@@ -370,6 +382,7 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
     elif not areas:
         writer = core.clone_document(reader)
     pictures, bookmarks = {}, 0
+    sanitize_regexes = list(regexes)  # (a word can be left in a bookmark or a hidden place alone)
     if areas:
         removed_widgets = set()
         removed = {}
@@ -410,6 +423,7 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
                 replaced_pages.append(writer.pages[number])
             _prune_structure(writer, replaced_pages)
         _prune_fields(writer, removed_widgets)
+    if sanitize_regexes:
         bookmarks = _scrub_outline(writer, sanitize_regexes)
         _drop_details_of_parts(writer, sanitize_regexes)
     unseen = core.drop_unseen_pages(writer)
@@ -449,18 +463,15 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
         redaction_log=redaction_log,
         unseen=unseen,
     )
-    if areas:
+    if areas or regexes:
         # Look again, in the file as written: is anything redacted still kept somewhere?
-        check_terms = list(terms)
-        seen_terms = {t.lower() for t in check_terms}
-        for t in box_terms:
-            if t.lower() not in seen_terms:
-                seen_terms.add(t.lower())
-                check_terms.append(t)
+        known = {t.lower() for t in terms}
+        report.terms = [*terms, *(t for t in box_terms if t.lower() not in known)]
+        look_for = regexes + _box_regexes(box_terms, case_sensitive)
         try:
-            report.proof = check_redacted(
-                output, check_terms, patterns, case_sensitive, whole_words, areas, password
-            )
+            report.proof = check_redacted(output, areas=areas, password=password, regexes=look_for)
+            if clean and hidden_places(report.proof):
+                report.cleaned, report.proof = _clean_places(output, output, look_for, report.proof, areas, password)
         except Exception as exc:  # noqa: BLE001 - the check failing must not lose the redacted file
             report.proof = {
                 "clean": False,
@@ -471,6 +482,7 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
                 "warnings": [f"Redaction verification could not complete: {exc}"],
                 "checks": {},
             }
+    if areas or bookmarks or report.cleaned:
         try:
             auditlog.record(
                 "redact",
@@ -488,69 +500,35 @@ def redact(path, output, terms=(), patterns=(), boxes=None, case_sensitive=False
     return report
 
 
-def _xmp_text(stream):
-    """The details (XMP) in ``stream``, to look for words in."""
-    data = stream.read_bytes() if hasattr(stream, "read_bytes") else stream.get_data()
-    charset = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
-    return html.unescape(data.decode(charset, "replace"))
+def hidden_places(proof):
+    """The places in a check's result that ``clean`` can take the words out of."""
+    return list(dict.fromkeys(f["where"] for f in proof["found"] if f.get("hidden")))
 
 
-def _drop_details_of_parts(writer, regexes):
-    """A picture, a drawing or a font can have details of its own, like the
-    document's: those that say one of the words go."""
-    for item in writer._objects:
-        if not isinstance(item, DictionaryObject) or "/Metadata" not in item or item is writer._root_object:
-            continue
-        try:
-            details = item["/Metadata"].get_object()
-            stays = isinstance(details, StreamObject) and not any(r.search(_xmp_text(details)) for r in regexes)
-        except Exception:  # can't be read: nor can it be said to be clean
-            stays = False
-        if not stays:
-            del item["/Metadata"]
+def _clean_places(path, output, regexes, proof, areas=None, password=None):
+    """Take the words out of the hidden places ``proof`` names, and look
+    again: (the places that are clean now, the new check's result)."""
+    writer = core.clone_document(core.open_pdf(path, password))
+    redactplaces.clean(writer, regexes, {f["file"] for f in proof["found"] if "file" in f})
+    core._write(writer, output)
+    after = check_redacted(output, areas=areas, password=password, regexes=regexes)
+    left = {f["where"] for f in after["found"]}
+    return [where for where in hidden_places(proof) if where not in left], after
 
 
-def _drop_annotations(page, areas):
-    """Remove the comments, links and form fields on ``page`` that touch
-    one of ``areas`` (and the pop-ups of removed comments); ``areas`` can
-    also be a function that says whether one goes, from its box and itself.
-    Returns ids of removed form widgets."""
-    goes = areas if callable(areas) else lambda box, _annot: any(
-        box[0] < a[2] and box[2] > a[0] and box[1] < a[3] and box[3] > a[1] for a in areas)
-    annots = page.get("/Annots")
-    annots = annots.get_object() if annots is not None else None
-    if not isinstance(annots, ArrayObject):
-        return set()
-    gone, widgets, kept, broken = set(), set(), [], False
-    for ref in annots:
-        annot = ref.get_object() if ref is not None else None
-        if not isinstance(annot, DictionaryObject):
-            broken = True  # dangling or broken: nothing worth keeping
-            continue
-        try:
-            x0, y0, x1, y1 = (float(v) for v in annot.get("/Rect", [0, 0, 0, 0]))
-        except (TypeError, ValueError):
-            x0 = y0 = x1 = y1 = 0.0
-        box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-        if goes(box, annot):
-            gone.add(getattr(ref, "idnum", id(annot)))
-            if annot.get("/Subtype") == "/Widget":
-                widgets.add(getattr(ref, "idnum", None))
-            continue
-        kept.append((ref, annot))
-    if not gone and not broken:
-        return set()
-    result = ArrayObject()
-    for ref, annot in kept:
-        parent = annot.raw_get("/Parent") if "/Parent" in annot else None
-        if annot.get("/Subtype") == "/Popup" and getattr(parent, "idnum", None) in gone:
-            continue
-        popup = annot.raw_get("/Popup") if "/Popup" in annot else None
-        if getattr(popup, "idnum", None) in gone:
-            del annot["/Popup"]
-        result.append(ref)
-    page[NameObject("/Annots")] = result
-    return widgets - {None}
+def clean(path, output, terms, password=None):
+    """The step after: ``path`` has been blacked out by boxes, ``terms`` is
+    what was under them (``Report.terms``). Takes those words out of the
+    places no page shows. Returns a :class:`Report` with ``cleaned`` and
+    ``proof``."""
+    regexes = _box_regexes([str(t) for t in terms])
+    if not regexes:
+        raise core.PdfManagerError("say which words to take out")
+    report = Report()
+    report.terms = list(terms)
+    report.cleaned, report.proof = _clean_places(
+        path, output, regexes, check_redacted(path, password=password, regexes=regexes), password=password)
+    return report
 
 
 def _prune_alt_text(writer, removed, regexes):
@@ -589,34 +567,6 @@ def _prune_alt_text(writer, removed, regexes):
             kid = kid.get_object() if kid is not None else None
             if isinstance(kid, DictionaryObject):
                 pending.append((kid, page))
-
-
-def _scrub_outline(writer, regexes):
-    """Black out the searched words in bookmark titles, which would give
-    them away otherwise. Returns how many titles changed."""
-    outlines = writer._root_object.get("/Outlines")
-    if outlines is None or not regexes:
-        return 0
-    changed = 0
-    pending = [outlines.get_object()]
-    seen = set()
-    while pending:
-        node = pending.pop()
-        if not isinstance(node, DictionaryObject) or id(node) in seen:
-            continue
-        seen.add(id(node))
-        title = node.get("/Title")
-        if title is not None:
-            new = str(title)
-            for regex in regexes:
-                new = regex.sub(BLACKED, new)
-            if new != str(title):
-                node[NameObject("/Title")] = TextStringObject(new)
-                changed += 1
-        for key in ("/First", "/Next"):
-            if node.get(key) is not None:
-                pending.append(node[key].get_object())
-    return changed
 
 
 def _visible_box(page):
@@ -878,10 +828,7 @@ def _inspect_attachment_bytes(
     name: str,
     raw_att: bytes,
     *,
-    terms,
-    patterns,
-    case_sensitive: bool,
-    whole_words: bool,
+    regexes,
     search,
     note,
     skip_attachment,
@@ -925,10 +872,7 @@ def _inspect_attachment_bytes(
                     return True
                 sub_res = check_redacted(
                     sub_pdf,
-                    terms=terms,
-                    patterns=patterns,
-                    case_sensitive=case_sensitive,
-                    whole_words=whole_words,
+                    regexes=regexes,
                     _depth=depth + 1,
                 )
             attachments_checked.append(name)
@@ -968,10 +912,7 @@ def _inspect_attachment_bytes(
                         sub_inc = _inspect_attachment_bytes(
                             member_label,
                             data,
-                            terms=terms,
-                            patterns=patterns,
-                            case_sensitive=case_sensitive,
-                            whole_words=whole_words,
+                            regexes=regexes,
                             search=search,
                             note=note,
                             skip_attachment=skip_attachment,
@@ -1036,12 +977,22 @@ def _is_a_program(stream, data):
             or data.startswith((b"%!PS-AdobeFont", b"%!FontType1")) or data[36:40] == b"acsp")
 
 
+# What is written in drawing instructions: their strings and remarks. The rest are coordinates ("1 0 0 1 72 700"),
+# which can look like somebody's number.
+_WRITTEN = re.compile(rb"\((?:\\.|[^\\()]|\([^()]*\))*\)|%[^\r\n]*", re.S)
+
+
 def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_words=False, areas=None,
-                   password=None, _depth=0):
+                   password=None, _depth=0, regexes=None):
     """Look through the PDF at ``path`` for what should be gone: the words
     and kinds of numbers that were redacted (``terms``, ``patterns``),
     anywhere they could be kept, and any text left under the redacted
-    ``areas`` ({0-based page: [boxes]}).
+    ``areas`` ({0-based page: [boxes]}). ``regexes``: what to look for,
+    ready made, in place of the words and patterns.
+
+    What is found in a place no page shows, and could be taken out of there
+    (see redactplaces.py), comes with ``"hidden": True``, and what is in an
+    attached file with its name (``"file"``).
 
     Returns ``{"clean", "status", "checked", "found", "skipped", "warnings",
     "checks", "attachments_checked", "attachments_skipped", "inspection_errors"}``
@@ -1052,8 +1003,10 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
 
     from pdfmanager import redactcontent
 
-    regexes = _regexes(terms, patterns, case_sensitive, whole_words)
+    if regexes is None:
+        regexes = _regexes(terms, patterns, case_sensitive, whole_words)
     found, seen = [], set()
+    more = {}  # what is said with a find in the place now looked at
     skipped, warnings, checks = [], [], {}
     attachments_checked, attachments_skipped, inspection_errors = [], [], []
 
@@ -1061,7 +1014,7 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
         what = " ".join(str(what).split())[:80]
         if (where, what) not in seen:
             seen.add((where, what))
-            found.append({"where": where, "what": what})
+            found.append({"where": where, "what": what, **more})
 
     def skip(where, reason, check_key=None):
         reason_str = str(reason) or "unreadable"
@@ -1118,16 +1071,17 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
 
     reader = core.open_pdf(path, password)
     root = reader.trailer["/Root"].get_object()
+    more = {"hidden": True}
     checked.append("document details")
     before_meta = len(found)
     try:
         info = reader.trailer.get("/Info")
         info = info.get_object() if info is not None else {}
         for key, value in info.items():
-            search(str(value), f"the document's details ({INFO_NAMES.get(key, key.lstrip('/').lower())})")
+            search("" if redactplaces.files_own(value) else str(value), f"the document's details ({INFO_NAMES.get(key, key.lstrip('/').lower())})")
         meta = root.get("/Metadata")
         if meta is not None:
-            search(_xmp_text(meta.get_object()), "the document's details (XMP)")
+            search(redactplaces.xmp_text(meta.get_object()), "the document's details (XMP)")
         checks["metadata"] = "findings" if len(found) > before_meta else "passed"
     except Exception as exc:  # noqa: BLE001 - report unreadable metadata as incomplete verification
         skip("document details", exc, "metadata")
@@ -1150,22 +1104,25 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
         acroform = root.get("/AcroForm")
         if acroform is not None:
             for field in risks._walk(acroform.get_object().get("/Fields"), "/Kids"):
-                for key in ("/V", "/DV", "/TU"):
+                for key in ("/V", "/DV", "/TU", "/RV"):
                     if key in field:
                         search(str(field[key].get_object()), f"a form field ({field.get('/T', 'unnamed')})")
         checks["form_values"] = "findings" if len(found) > before_forms else "passed"
     except Exception as exc:  # noqa: BLE001
         skip("form values", exc, "form_values")
 
-    checked.append("comments")
+    checked += ["comments", "links"]
     before_comments = len(found)
     try:
         for number, page in enumerate(reader.pages):
             for ref in page.get("/Annots") or []:
                 annot = ref.get_object()
-                if not isinstance(annot, DictionaryObject) or annot.get("/Subtype") in ("/Widget", "/Link"):
+                if not isinstance(annot, DictionaryObject) or annot.get("/Subtype") == "/Widget":
                     continue
-                for key in ("/Contents", "/RC", "/Subj"):
+                if annot.get("/Subtype") == "/Link":
+                    any(search(text, f"a link on page {number + 1}") for text in redactplaces.addresses(annot))
+                    continue
+                for key in ("/Contents", "/RC", "/Subj", "/T"):
                     if key in annot:
                         search(str(annot[key].get_object()), f"a comment on page {number + 1}")
         checks["comments"] = "findings" if len(found) > before_comments else "passed"
@@ -1178,6 +1135,7 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
     try:
         others = {}  # what is attached to a page, or to something on one
         for name, (how, _holder, at) in risks.attached_files(path, password, reader):
+            more = {"hidden": True, "file": name}
             search(name, f"the name of an attached file ({name})")
             if how != "tree":
                 spec = risks._get(at, "/FS") if at.get("/Subtype") == "/FileAttachment" else at
@@ -1187,15 +1145,13 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
                 if data is not None:
                     others.setdefault(name, []).append(data.get_data())
         for name, contents in (*(reader.attachments or {}).items(), *others.items()):
+            more = {"hidden": True, "file": name}
             for data in contents if isinstance(contents, list) else [contents]:
                 raw_att = bytes(data)
                 if _inspect_attachment_bytes(
                     name,
                     raw_att,
-                    terms=terms,
-                    patterns=patterns,
-                    case_sensitive=case_sensitive,
-                    whole_words=whole_words,
+                    regexes=regexes,
                     search=search,
                     note=note,
                     skip_attachment=skip_attachment,
@@ -1212,10 +1168,11 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
     except Exception as exc:  # noqa: BLE001 - report unreadable attachment as incomplete verification
         skip("attachments", exc, "attachments")
 
+    more = {}
     # The rest of the file's data: anything written in the open that the
     # places above don't cover.
     if regexes:
-        checked.append("inner data")
+        checked += ["descriptions for screen readers", "inner data"]
         before_inner = len(found)
         inner_incomplete = False
         try:
@@ -1228,13 +1185,27 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
                            and isinstance(obj.get("/Metadata"), pikepdf.Stream)}
                 if documents_own is not None:
                     details.discard(documents_own.objgen)
+                drawings = set()
+                for page in pdf.pages:
+                    contents = page.obj.get("/Contents")
+                    drawings |= {part.objgen for part in (contents if isinstance(contents, pikepdf.Array) else [contents])
+                                 if isinstance(part, pikepdf.Stream)}
                 for obj in pdf.objects:
+                    if isinstance(obj, pikepdf.Dictionary):
+                        more = {"hidden": True}
+                        for key in redactplaces.SPOKEN:
+                            if isinstance(obj.get(key), pikepdf.String):
+                                search(str(obj[key]), "a description for screen readers")
+                        more = {}
+                        continue
                     if isinstance(obj, pikepdf.Stream) and obj.objgen in details:
                         try:
-                            search(_xmp_text(obj), "the details of a picture or drawing (XMP)")
+                            more = {"hidden": True}
+                            search(redactplaces.xmp_text(obj), "the details of a picture or drawing (XMP)")
                         except Exception as exc:  # noqa: BLE001
                             inner_incomplete = True
                             skip("the details of a picture or drawing", exc, "inner_streams")
+                        more = {}
                         continue
                     if not isinstance(obj, pikepdf.Stream) or obj.get("/Subtype") == "/Image" \
                             or obj.get("/Type") in ("/EmbeddedFile", "/Metadata", "/XRef", "/ObjStm"):
@@ -1256,6 +1227,8 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
                         )
                         continue
                     before = len(found)
+                    if obj.objgen in drawings or obj.get("/Subtype") == "/Form" or "/PatternType" in obj:
+                        data = b"\n".join(_WRITTEN.findall(data))
                     search(data.decode("latin-1"), "the file's inner data")
                     # (What the page text already showed is the same find, not another.)
                     found[before:] = [f for f in found[before:] if f["what"] not in in_pages]
@@ -1301,8 +1274,52 @@ def check_redacted(path, terms=(), patterns=(), case_sensitive=False, whole_word
     }
 
 
-def proof_words(proof):
-    """The check's result as one sentence for the person."""
+def places_said(places):
+    """The places the check names, those of a kind together: ["the
+    document's details (title, author)", "form fields (client, city)"]."""
+    kinds = {}
+    for where in places:
+        kind, inside = re.fullmatch(r"(the document's details|a form field|a comment on page|a link on page|the text of page)? ?(.*)",
+                                    where, re.S).groups()
+        kinds.setdefault(kind or where, []).append(inside.strip("()"))
+    many = {"a form field": "form fields", "a comment on page": "comments on pages", "a link on page": "links on pages",
+            "the text of page": "the text of pages"}
+    said = []
+    for kind, names in kinds.items():
+        if kind == "the document's details" or kind in many:
+            some = ", ".join(names[:6]) + ("..." if len(names) > 6 else "")
+            kind = many.get(kind, kind) if len(names) > 1 else kind
+            said.append(f"{kind} {some}" if "page" in kind else f"{kind} ({some})")
+        else:
+            said.append(kind)
+    return said
+
+
+def unseen_words(report):
+    """What's said first when no page shows the words: that they were only in a
+    bookmark or in hidden places, or None if they are nowhere."""
+    if report or not (report.bookmarks or report.cleaned or (report.proof and report.proof["found"])):
+        return None
+    return "what you look for stands on no page"
+
+
+def cleaned_words(places):
+    """Where the words were also taken out of, as one sentence."""
+    files = [w for w in places if "attached file" in w]
+    said = places_said([w for w in places if w not in files])
+    words = []
+    if said:
+        words.append("Also taken out of " + (", ".join(said[:-1]) + " and " if len(said) > 1 else "") + said[-1] + ".")
+    if files:
+        names = list(dict.fromkeys(re.search(r"attached file \(([^()!]*)", w).group(1) for w in files))
+        words.append(f"Also removed, because {'it says' if len(names) == 1 else 'they say'} it: the attached "
+                     f"file{'s' if len(names) > 1 else ''} {', '.join(names)}.")
+    return " ".join(words)
+
+
+def proof_words(proof, step="“Clean those too”"):
+    """The check's result as one sentence for the person; ``step`` is how
+    they take the words out of the hidden places as well."""
     status = proof.get("status") or (STATUS_CLEAN if proof.get("clean") else STATUS_FINDINGS)
     if status == STATUS_CLEAN:
         places = [p for p in proof["checked"] if p not in ("under the boxes", "earlier versions")]
@@ -1329,15 +1346,16 @@ def proof_words(proof):
     by_what = {}
     for item in proof["found"]:
         by_what.setdefault(item["what"], []).append(item["where"])
-    parts = [f'"{what}" is still in ' + "; ".join(wheres[:4]) + ("..." if len(wheres) > 4 else "")
-             for what, wheres in list(by_what.items())[:4]]
+    parts = [f'"{what}" is still in ' + "; ".join(said[:5]) + ("..." if len(said) > 5 else "")
+             for what, said in ((what, places_said(wheres)) for what, wheres in list(by_what.items())[:4])]
     more = "" if len(by_what) <= 4 else f" (and {len(by_what) - 4} more)"
     fix = []
-    wheres = " ".join(w for item in proof["found"] for w in [item["where"]])
-    if "details" in wheres or "attached" in wheres:
-        fix.append("Remove hidden data takes out document details and attached files")
-    if "comment" in wheres or "form field" in wheres or "bookmark" in wheres:
-        fix.append("comments, form values and bookmarks can be changed in the reader")
+    hidden = hidden_places(proof)
+    wheres = " ".join(item["where"] for item in proof["found"] if not item.get("hidden"))
+    if hidden:
+        every = len(hidden) == len({item["where"] for item in proof["found"]})
+        fix.append(f"{step} takes {'it' if len(by_what) == 1 else 'them'} out of "
+                   + ("there" if every else "the places no page shows"))
     if "under a box" in wheres or "text of page" in wheres or "inner data" in wheres:
         fix.append("black it out again with the method that turns pages into pictures")
     if "earlier versions" in wheres:
@@ -1346,7 +1364,8 @@ def proof_words(proof):
         " Also, verification was incomplete for some parts of the file."
         if (proof.get("skipped") or proof.get("warnings")) else ""
     )
+    advice = "; ".join(fix)
     return ("Careful: " + ". ".join(parts) + more + "."
-            + (" " + "; ".join(fix).capitalize() + "." if fix else "")
+            + (f" {advice[0].upper()}{advice[1:]}." if advice else "")
             + incomplete_note)
 

@@ -97,7 +97,7 @@ object OfflineOcrEngine {
         try {
             context.contentResolver.openInputStream(srcUri)?.use { input ->
                 FileOutputStream(tmpIn).use { out -> input.copyTo(out, 65536) }
-            } ?: throw IllegalStateException("Cannot read input PDF")
+            } ?: throw IllegalStateException(context.getString(R.string.cant_read))
 
             var pfd: ParcelFileDescriptor? = null
             var renderer: PdfRenderer? = null
@@ -184,7 +184,7 @@ object OfflineOcrEngine {
 
             context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
                 tmpOut.inputStream().use { input -> input.copyTo(out, 65536) }
-            } ?: throw IllegalStateException("Cannot write searchable PDF")
+            } ?: throw IllegalStateException(context.getString(R.string.cant_write))
             return Pair(pageCount, totalLines)
         } finally {
             try { tmpIn.delete() } catch (_: Exception) {}

@@ -3,6 +3,7 @@ package com.tempura446.zpdf
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
@@ -21,6 +22,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -65,10 +67,16 @@ class QrPairScannerActivity : AppCompatActivity() {
             if (granted) {
                 startCamera()
             } else {
-                Toast.makeText(this, "Camera permission is required to scan QR codes.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, getString(R.string.code_permission), Toast.LENGTH_LONG).show()
                 finish()
             }
         }
+
+    /** Dark, like the camera's picture. (Set here, this screen has settings of its own and changes no other's.) */
+    override fun attachBaseContext(newBase: Context) {
+        delegate.localNightMode = AppCompatDelegate.MODE_NIGHT_YES
+        super.attachBaseContext(newBase)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -100,7 +108,7 @@ class QrPairScannerActivity : AppCompatActivity() {
             )
         }
         val closeBtn = TextView(this).apply {
-            text = "Close"
+            text = getString(R.string.close)
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -109,7 +117,7 @@ class QrPairScannerActivity : AppCompatActivity() {
             setOnClickListener { finish() }
         }
         val title = TextView(this).apply {
-            text = "Scan Desktop QR Code"
+            text = getString(R.string.scan_code)
             textSize = 16.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -117,7 +125,7 @@ class QrPairScannerActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         torchBtn = TextView(this).apply {
-            text = "Flash"
+            text = getString(R.string.light_off)
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -126,12 +134,12 @@ class QrPairScannerActivity : AppCompatActivity() {
             setOnClickListener {
                 val cam = camera ?: return@setOnClickListener
                 if (!cam.cameraInfo.hasFlashUnit()) {
-                    Toast.makeText(this@QrPairScannerActivity, "No flash on this device", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@QrPairScannerActivity, getString(R.string.light_none), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 torchEnabled = !torchEnabled
                 cam.cameraControl.enableTorch(torchEnabled)
-                text = if (torchEnabled) "Flash ON" else "Flash"
+                text = if (torchEnabled) getString(R.string.light_on) else getString(R.string.light_off)
                 setTextColor(if (torchEnabled) Color.parseColor("#FACC15") else Color.WHITE)
             }
         }
@@ -142,7 +150,7 @@ class QrPairScannerActivity : AppCompatActivity() {
 
         // Bottom hint card
         statusText = TextView(this).apply {
-            text = "Point at the QR code in ZPDF Desktop → Connect Phone.\nYou can pair as many computers as you like."
+            text = getString(R.string.code_how)
             textSize = 13.5f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -226,7 +234,7 @@ class QrPairScannerActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, "Camera error: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, getString(R.string.camera_failed, e.said(this)), Toast.LENGTH_LONG).show()
                     finish()
                 }
             }

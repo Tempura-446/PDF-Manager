@@ -4,6 +4,41 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.8.0
+
+The interface upgrades from the audit: what you use most is easier to reach, the words are everyday ones, and the Android app has a light look and speaks five languages.
+
+**If you blacked out words with an earlier version and gave the file to others:** ZPDF's check could say that nothing was left while the words were still in the address of a link, in the name of a comment's author or in a description for screen readers. Nobody sees them on the page, but they can be found. Run the Redact tool on it once more with the same words and tick "Clean hidden places too".
+
+Reader:
+
+- **Edit has its own button.** Edit text, Edit pictures, Links and Redact were three clicks deep.
+- **The "…" menu is short**: 13 rows instead of about 40 and the tools; the rest is in five groups.
+- **New keys**: Ctrl+Tab goes to the next document, Ctrl+W closes it (in ZPDF's own window), Ctrl+O opens a file on every page. A line or a note you're still typing is kept when you close or save quickly; it was lost.
+- **Calmer**: opening Edit, Annotate or Find leaves the file panel and the zoom as they are where there's room. The toolbar fits every window, and Manga Lens fits small ones and can always be closed.
+
+Redact (`redact.py`):
+
+- **"Clean those too"**: after Black out, ZPDF says where the words still are without being seen (title, keywords, form values, comments, links, descriptions, attached files), and one button takes them out of there. Undo brings them back. On the command line: `--clean-hidden`.
+- The reader says when the words can still be read on other pages, and marks them there.
+- **Words left only in hidden places or bookmarks are found too.** A file that shows them on no page got "nothing found".
+- Blacking out phone or ID numbers no longer always ends in a warning, and "Anna" isn't found inside "Savannah" any more.
+
+Everywhere:
+
+- **One main colour**: the button that does the work is the same red on every page; teal marks what's chosen.
+- **Everyday words** instead of technical names, in all five languages.
+- **Settings count at once**: no Save buttons, and what can't be kept is said there. The key of a translation service stays with its address: choosing another service removes it, so that it's never sent there.
+- **Large screens are used**: the page is in the middle, and a tool's options stand beside its files.
+- **Bookshelf**: books are named by their titles, also in "Continue reading" and when words are found inside them. Titles that a program made up ("untitled") aren't shown. Every button on a card works by keyboard, and the chosen filter is announced.
+- **The page a phone gets from Connect Phone** says in plain words what it does, has larger buttons, and says what to do when the computer can't be reached.
+
+Android:
+
+- **Light and dark**: the app follows the phone, or what you choose in Settings.
+- **English, German, Spanish, French and Chinese**: like the phone, or chosen in Settings; both count at once and lose nothing.
+- **The reader's tools** are a grid of icons with their names. While you mark, "Done" is always in reach. No name is cut off on a narrow phone.
+
 ## 3.7.3
 
 An audit of the whole of ZPDF 3.7.2 (the app, its tools and the Android app) found 25 bugs; fixing them brought up a few more. All are fixed here.

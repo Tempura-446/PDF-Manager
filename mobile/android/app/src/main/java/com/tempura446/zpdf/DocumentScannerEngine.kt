@@ -9,6 +9,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PointF
+import androidx.annotation.StringRes
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
@@ -21,11 +22,11 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-enum class ScanFilter(val label: String) {
-    MAGIC_COLOR("Magic Color"),
-    BW_DOCUMENT("B&W Scan"),
-    GRAYSCALE("Grayscale"),
-    ORIGINAL("Original"),
+enum class ScanFilter(@StringRes val label: Int) {
+    MAGIC_COLOR(R.string.filter_color),
+    BW_DOCUMENT(R.string.filter_bw),
+    GRAYSCALE(R.string.filter_gray),
+    ORIGINAL(R.string.filter_original),
 }
 
 /**

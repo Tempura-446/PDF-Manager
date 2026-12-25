@@ -103,6 +103,6 @@ def test_bars_book_view_and_bookshelf(tmp_path, monkeypatch):
     assert book["end"].startswith("Ch 3/3 · 100% ·") and book["end"].endswith("~0 min left"), book
     # Its own bar at the bottom is free, and the page tools rest while it's open.
     assert book["next"] and not book["pill"], book
-    assert book["resting"] == [True] * 5 and book["turned"] == 0, book
-    assert book["find"] and book["back"] == [False] * 5 and not book["open"], book
+    assert book["resting"] == [True] * 6 and book["turned"] == 0, book
+    assert book["find"] and book["back"] == [False] * 6 and not book["open"], book
     assert "Finished" in seen["finished"], seen["finished"]

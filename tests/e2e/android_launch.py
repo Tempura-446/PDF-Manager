@@ -20,9 +20,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 APP = "com.tempura446.zpdf"
+TEXTS = Path(__file__).resolve().parents[2] / "mobile" / "android" / "app" / "src" / "main" / "res" / "values" / "strings.xml"
+# What is pressed, by the names the app's own texts have: a new wording needs no change here.
+PRESSED = ("reader_settings", "page_text", "back_to_library", "computer", "scan_code")
 IMAGE = "system-images;android-34;google_apis;x86_64"
 # The word on the test page, in strokes on a grid: a page without text, like a scan.
 WORD = "HELLO"
@@ -32,6 +36,12 @@ STROKES = {
     "L": [[(0, 6), (0, 0), (4, 0)]],
     "O": [[(1.3, 0), (2.7, 0), (4, 1.5), (4, 4.5), (2.7, 6), (1.3, 6), (0, 4.5), (0, 1.5), (1.3, 0)]],
 }
+
+
+def app_texts():
+    """The words on the app's buttons: {name in PRESSED: text}."""
+    texts = {node.get("name"): node.text or "" for node in ET.parse(TEXTS).getroot().iter("string")}
+    return {name: texts[name].replace("\\'", "'") for name in PRESSED}
 
 
 def drawn_page():
@@ -88,8 +98,8 @@ class Phone:
                 found.append((label, (box[0] + box[2]) // 2, (box[1] + box[3]) // 2))
         return found
 
-    def see(self, what, seconds=30):
-        """The shortest label with ``what`` in it, once it shows."""
+    def see(self, what, seconds=30, scroll=False):
+        """The shortest label with ``what`` in it, once it shows; ``scroll`` looks further down for it."""
         seen = []
 
         def there():
@@ -100,6 +110,8 @@ class Phone:
                     self.shell(f"input tap {label[1]} {label[2]}")
                     return None
             fits = [label for label in seen if what.lower() in label[0].lower()]
+            if scroll and seen and not fits:
+                self.shell(f"input swipe {self.middle} {self.height * 4 // 5} {self.middle} {self.height * 2 // 5} 400")
             return min(fits, key=lambda label: len(label[0]), default=None)  # the button, not a text about it
 
         try:
@@ -107,8 +119,8 @@ class Phone:
         except AssertionError as exc:
             raise SystemExit(f"FAILED: {exc}; there is only {[label[0] for label in seen]}")
 
-    def tap(self, what):
-        label, x, y = self.see(what)
+    def tap(self, what, scroll=False):
+        label, x, y = self.see(what, scroll=scroll)
         self.shell(f"input tap {x} {y}")
         print(f"ok: pressed {label!r}", flush=True)
 
@@ -178,10 +190,13 @@ def boot(sdk, image, folder, slow):
 
 
 def check(phone, apk, pictures=None):
+    texts = app_texts()
     phone.shell(f"pm uninstall {APP}", check=False)
     phone.run("install", "-r", "-g", str(apk), timeout=300)
     print("ok: installed", flush=True)
     phone.run("logcat", "-c")
+    phone.middle, phone.height = (int(n) for n in re.findall(r"(\d+)x(\d+)", phone.shell("wm size"))[-1])
+    phone.middle //= 2
 
     def shot(name):
         if pictures:
@@ -212,16 +227,16 @@ def check(phone, apk, pictures=None):
     shot("2-pdf")
 
     # The parts that ML Kit does.
-    phone.tap("Reading Settings and Tools")
-    phone.tap("OCR Page Text")
+    phone.tap(texts["reader_settings"])
+    phone.tap(texts["page_text"], scroll=True)
     phone.see(WORD, 60)
     print("ok: the page's text is recognised", flush=True)
     shot("3-text")
     phone.shell("input keyevent BACK")
-    phone.tap("Back to Library")
+    phone.tap(texts["back_to_library"])
     phone.expect("MainActivity")
-    phone.tap("Pair Desktop")
-    phone.tap("Scan QR Code")
+    phone.tap(texts["computer"])
+    phone.tap(texts["scan_code"], scroll=True)
     phone.expect("QrPairScannerActivity")
     shot("4-qr")
 

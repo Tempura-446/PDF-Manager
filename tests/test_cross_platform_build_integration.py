@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import types
 import zipfile
@@ -193,6 +194,18 @@ def _launch_check():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_the_launch_check_presses_what_the_app_calls_its_buttons():
+    """In 3.8.0 the buttons got everyday names, and the check still looked for the old ones."""
+    check = _launch_check()
+    texts = check.app_texts()
+    assert set(texts) == set(check.PRESSED) and all(texts.values())
+    code = "".join(p.read_text(encoding="utf-8") for p in (ANDROID / "src" / "main" / "java").rglob("*.kt"))
+    assert not [name for name in texts if not re.search(rf"R\.string\.{name}\b", code)]
+    steps = (ROOT / "tests" / "e2e" / "android_launch.py").read_text(encoding="utf-8").partition("\ndef check(")[2]
+    assert set(re.findall(r'phone\.tap\(texts\["(\w+)"\]', steps)) == set(texts)
+    assert steps.count("phone.tap(") == len(texts)  # (none by words written there)
 
 
 @pytest.mark.parametrize("log, wrong", [

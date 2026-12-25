@@ -2,6 +2,7 @@
 package com.tempura446.zpdf
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Typeface
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -18,6 +19,7 @@ import java.util.concurrent.ExecutorService
  */
 internal class ReaderTtsController(
     private val activity: Activity,
+    private val skin: () -> Context,
     private val renderExecutor: ExecutorService,
     private val docLock: Any,
     private val getDocument: () -> OfflineDocument?,
@@ -27,6 +29,7 @@ internal class ReaderTtsController(
     private val dp: (Int) -> Int,
     private val makeMiniPill: (String, () -> Unit) -> TextView,
 ) {
+    private val ui get() = UiTokens.of(skin())
     lateinit var ttsBar: LinearLayout
         private set
     private lateinit var ttsStatusLabel: TextView
@@ -37,12 +40,13 @@ internal class ReaderTtsController(
     val isSpeaking: Boolean get() = ttsSpeaking
     private var ttsRate = 1.0f
 
+    /** Built again (for day or night, or another language), it shows what it showed. */
     fun buildTtsBar(): LinearLayout {
-        val bar = LinearLayout(activity).apply {
+        val bar = LinearLayout(skin()).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            background = UiTokens.shapeBg(activity, UiTokens.SURFACE_FLOATING, 14, UiTokens.ACCENT_GREEN)
+            visibility = if (ttsSpeaking) View.VISIBLE else View.GONE
+            background = UiTokens.shapeBg(skin(), ui.SURFACE_FLOATING, 14, ui.ACCENT_GREEN)
             setPadding(dp(12), dp(8), dp(10), dp(8))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -50,14 +54,14 @@ internal class ReaderTtsController(
                 Gravity.TOP,
             ).apply { setMargins(dp(12), dp(64), dp(12), 0) }
         }
-        ttsStatusLabel = TextView(activity).apply {
-            text = "Read Aloud"
+        ttsStatusLabel = TextView(skin()).apply {
+            text = if (ttsSpeaking) ttsStatusLabel.text else activity.getString(R.string.read_aloud)
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(UiTokens.color(UiTokens.ACCENT_GREEN))
+            setTextColor(UiTokens.color(ui.ACCENT_GREEN))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        ttsSpeedBtn = makeMiniPill("1.0x") {
+        ttsSpeedBtn = makeMiniPill("${ttsRate}x") {
             ttsRate = when {
                 ttsRate < 1.1f -> 1.25f
                 ttsRate < 1.4f -> 1.5f
@@ -68,7 +72,7 @@ internal class ReaderTtsController(
             ttsEngine?.setSpeechRate(ttsRate)
             if (ttsSpeaking) speakCurrentPage()
         }
-        val stopBtn = makeMiniPill("Stop") { stopReadAloud() }
+        val stopBtn = makeMiniPill(activity.getString(R.string.stop)) { stopReadAloud() }
         bar.addView(ttsStatusLabel)
         bar.addView(ttsSpeedBtn)
         bar.addView(stopBtn)
@@ -83,7 +87,7 @@ internal class ReaderTtsController(
         }
         if (ttsEngine == null) {
             ttsSpeaking = true
-            ttsStatusLabel.text = "Starting offline voice…"
+            ttsStatusLabel.text = activity.getString(R.string.voice_starting)
             ttsBar.visibility = View.VISIBLE
             ttsEngine = TextToSpeech(activity) { status ->
                 if (status == TextToSpeech.SUCCESS) {
@@ -118,7 +122,7 @@ internal class ReaderTtsController(
                         ttsEngine = null
                         if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                         ttsBar.visibility = View.GONE
-                        Toast.makeText(activity, "Text-to-Speech engine unavailable on this device.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(activity, activity.getString(R.string.voice_none), Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -134,7 +138,7 @@ internal class ReaderTtsController(
         val total = getPageCount()
         ttsSpeaking = true
         ttsBar.visibility = View.VISIBLE
-        ttsStatusLabel.text = "Reading Page ${targetPage + 1} / $total"
+        ttsStatusLabel.text = activity.getString(R.string.voice_page, targetPage + 1, total)
         renderExecutor.execute {
             val text = try {
                 doc.extractPageText(targetPage).replace(Regex("\\s+"), " ").trim()
@@ -148,7 +152,7 @@ internal class ReaderTtsController(
                         goToPage(targetPage + 1)
                         speakCurrentPage()
                     } else {
-                        Toast.makeText(activity, "No readable text found on this page.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(activity, activity.getString(R.string.text_none), Toast.LENGTH_SHORT).show()
                         stopReadAloud()
                     }
                     return@runOnUiThread

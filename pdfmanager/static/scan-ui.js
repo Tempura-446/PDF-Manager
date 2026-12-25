@@ -97,7 +97,7 @@ function buildScan() {
     scanSeg("from", "Paper from", [["flatbed", "Glass (flatbed)"], ["feeder", "Document feeder"]], prefs.from, { describedBy: "scan-from-hint" }),
     el("p", { class: "hint", id: "scan-from-hint", hidden: true }),
     el("div", { class: "scan-checks", id: "scan-duplex-row", hidden: true }, scanCheck("scan-duplex", "Both sides of each sheet", false)),
-    el("button", { type: "button", class: "btn scan-go", id: "scan-go", onclick: () => scanAcquire() }, icon("scan"), el("span", { id: "scan-go-label" }, "Scan")));
+    el("button", { type: "button", class: "btn seal scan-go", id: "scan-go", onclick: () => scanAcquire() }, icon("scan"), el("span", { id: "scan-go-label" }, "Scan")));
   const photosPart = el("div", { class: "scan-part", id: "scan-photos-part", role: "group", "aria-label": "Photo settings" },
     drop, photoInput, replaceInput,
     scanSeg("look", "Look", [["document", "Document"], ["colour", "Keep colours"], ["photo", "As taken"]], prefs.look, { describedBy: "scan-look-hint" }),
