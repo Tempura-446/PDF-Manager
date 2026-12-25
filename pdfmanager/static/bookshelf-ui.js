@@ -113,7 +113,7 @@ function _triggerBlobDownload(blob, filename) {
 }
 
 function buildBookshelfSection({ inHome, openInReaderById } = {}) {
-  const continueGrid = el("div", { class: "continue-grid" });
+  const continueGrid = el("div", { class: "continue-grid", role: "list", "aria-label": "Continue reading" });
   const shelfGrid = el("div", { class: "shelf-grid" });
   const shelfFilter = el("input", { type: "search", class: "shelf-filter", placeholder: "Filter library…", "aria-label": "Filter bookshelf" });
   const addFolderBtn = el("button", { type: "button", class: "btn secondary pb-small" }, "+ Add folder");
@@ -452,6 +452,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
   const shelfTagsBar = el("div", { class: "shelf-tags-bar", hidden: true });
   const shelfControlsBar = el("div", { class: "shelf-controls", hidden: true });
 
+  let cardCount = 0;
   const makeBookCard = (item, seq, { compact = false } = {}) => {
     const img = el("img", {
       class: "shelf-cover",
@@ -479,141 +480,61 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
       subText = `${item.folder} / ${item.subfolder}`;
     }
 
-    const dismissBtn = compact
-      ? el("span", {
-          role: "button",
-          tabIndex: 0,
-          class: "continue-dismiss",
-          title: `Dismiss “${item.stem}” from Continue Reading`,
-          "aria-label": `Dismiss ${item.stem} from Continue Reading`,
-          onclick: async (e) => {
-            e.stopPropagation();
-            e.preventDefault();
-            try {
-              await jsonApi("/api/library/progress/clear", { id: item.id });
-              refreshShelf(shelfFilter.value);
-            } catch (err) {
-              if (typeof appToast === "function") appToast(err?.message || "Could not dismiss item");
-            }
-          },
-          onkeydown: (e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.stopPropagation();
-              e.preventDefault();
-              e.currentTarget.click();
-            }
-          },
-        }, "×")
-      : null;
-    const favBtn = !compact
-      ? el("span", {
-          role: "button",
-          tabIndex: 0,
-          class: item.favorite ? "shelf-fav-btn starred" : "shelf-fav-btn",
-          title: item.favorite ? "Remove from Favorites" : "Add to Favorites",
-          "aria-label": item.favorite ? `Unstar ${item.stem}` : `Star ${item.stem}`,
-          onclick: async (e) => {
-            e.stopPropagation();
-            e.preventDefault();
-            try {
-              await jsonApi("/api/library/favorite", { id: item.id });
-              refreshShelf(shelfFilter.value);
-            } catch (err) {
-              if (typeof appToast === "function") appToast(err?.message || "Could not update favorite");
-            }
-          },
-          onkeydown: (e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.stopPropagation();
-              e.preventDefault();
-              e.currentTarget.click();
-            }
-          },
-        }, item.favorite ? "★" : "☆")
-      : null;
-    const infoBtn = !compact
-      ? el("span", {
-          role: "button",
-          tabIndex: 0,
-          class: "shelf-info-btn",
-          title: "Book details, metadata & EPUB/PDF export",
-          "aria-label": `Details for ${item.title || item.stem}`,
-          onclick: (e) => {
-            e.stopPropagation();
-            e.preventDefault();
-            openBookDetails(item);
-          },
-          onkeydown: (e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.stopPropagation();
-              e.preventDefault();
-              openBookDetails(item);
-            }
-          },
-        }, "ⓘ")
-      : null;
-
+    // The title opens the book, and its button lies over the whole card; the small ones stand above it.
+    const title = item.title || item.stem, factsId = `shelf-facts-${++cardCount}`;
+    const small = (cls, name, label, run, failed, more = {}, words = null) => el("button", {
+      type: "button", class: cls, title: label, "aria-label": `${label}: ${title}`, ...more,
+      onclick: async () => {
+        try { await run(); } catch (err) { appToast(err?.message || failed); }
+      },
+    }, icon(name), words);
     const itemTags = Array.isArray(item.tags) ? item.tags : [];
+    // Shown again after a change, the same button of the same book has the focus.
+    const again = async (cls) => {
+      await refreshShelf(shelfFilter.value);
+      shelfGrid.querySelector(`[data-book="${item.id}"] .${cls}`)?.focus();
+    };
+    const buttons = compact
+      ? [small("continue-dismiss", "x", "Take out of Continue reading", async () => {
+          await jsonApi("/api/library/progress/clear", { id: item.id });
+          refreshShelf(shelfFilter.value);
+        }, "Could not take it out")]
+      : [small(item.favorite ? "shelf-fav-btn starred" : "shelf-fav-btn", "star", "Favorite", async () => {
+          await jsonApi("/api/library/favorite", { id: item.id });
+          await again("shelf-fav-btn");
+        }, "Could not update favorite", { "aria-pressed": String(!!item.favorite) }),
+        small("shelf-info-btn", "info", "Details and export", () => openBookDetails(item), "Could not open the details")];
     const tagRow = !compact
       ? el("div", { class: "shelf-card-tags" },
           ...(item.series ? [el("span", { class: "shelf-series-pill" }, `${item.series}${item.series_index ? ` #${item.series_index}` : ""}`)] : []),
           ...itemTags.slice(0, 2).map((t) => el("span", { class: "shelf-tag-mini" }, t)),
-          el("span", {
-            role: "button",
-            tabIndex: 0,
-            class: "shelf-tag-edit",
-            title: "Edit tags for this book",
-            "aria-label": `Edit tags for ${item.stem}`,
-            onclick: async (e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              const raw = window.prompt(`Tags for “${item.title || item.stem}” (comma-separated):`, itemTags.join(", "));
-              if (raw === null) return;
-              try {
-                await jsonApi("/api/library/tags", { id: item.id, tags: raw });
-                refreshShelf(shelfFilter.value);
-              } catch (err) {
-                if (typeof appToast === "function") appToast(err?.message || "Could not save tags");
-              }
-            },
-            onkeydown: (e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.stopPropagation();
-                e.preventDefault();
-                e.currentTarget.click();
-              }
-            },
-          }, itemTags.length ? "✎" : "+ tag"),
+          small("shelf-tag-edit", itemTags.length ? "pencil" : "plus", itemTags.length ? "Edit tags" : "Add tags", async () => {
+            const raw = window.prompt(`Tags for “${title}” (comma-separated):`, itemTags.join(", "));
+            if (raw === null) return;
+            await jsonApi("/api/library/tags", { id: item.id, tags: raw });
+            await again("shelf-tag-edit");
+          }, "Could not save tags", {}, itemTags.length ? null : "Add tags"),
         )
       : null;
 
-    return el("button", {
-      type: "button",
-      class: compact ? "shelf-card continue-card" : "shelf-card",
-      title: item.path,
-      onclick: async () => {
-        try {
-          await openBookInReader(item);
-        } catch (err) {
-          if (typeof appToast === "function") appToast(err?.message || "Could not open book");
-        }
-      },
-    },
-      dismissBtn,
-      favBtn,
-      infoBtn,
-      el("div", { class: "shelf-thumb" }, img, el("span", { class: "shelf-badge" }, item.ext), progBar),
+    return el("div", { class: compact ? "shelf-card continue-card" : "shelf-card", role: "listitem", title: item.path, "data-book": item.id },
+      el("div", { class: "shelf-thumb" }, el("span", { class: "shelf-blank" }, icon("booklet")), img, el("span", { class: "shelf-badge" }, item.ext), progBar),
       el("div", { class: "shelf-card-body" },
-        el("div", { class: "shelf-name" }, item.title || item.stem),
+        el("button", { type: "button", class: "shelf-open", "aria-describedby": factsId, onclick: async () => {
+          try { await openBookInReader(item); } catch (err) { appToast(err?.message || "Could not open book"); }
+        } }, el("span", { class: "shelf-name" }, title)),
         (!compact && item.author) ? el("div", { class: "shelf-author" }, item.author) : null,
-        el("div", { class: "shelf-folder" }, subText),
+        el("div", { class: "shelf-folder", id: factsId }, subText),
         tagRow,
       ),
+      ...buttons,
     );
   };
 
   const renderShelfCards = (seq) => {
     shelfGrid.classList.toggle("list-view", listView);
+    if (lastItems.length) { shelfGrid.setAttribute("role", "list"); shelfGrid.setAttribute("aria-label", "Books"); }
+    else { shelfGrid.removeAttribute("role"); shelfGrid.removeAttribute("aria-label"); }
     if (!lastItems.length) {
       shelfGrid.replaceChildren(el("p", { class: "start-empty" },
         lastFolders.length ? "No PDF, E-Book, or CBZ/CBR files matched." : "Add a local folder of PDFs, e-books (EPUB/FB2/MOBI), or manga to browse by cover art."));
@@ -871,7 +792,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
           },
         },
           el("div", { class: "shelf-search-top" },
-            el("span", { class: "shelf-search-title" }, hit.stem),
+            el("span", { class: "shelf-search-title" }, hit.title || hit.stem),
             el("span", { class: "shelf-search-badge" }, `${hit.ext} · ${_EBOOK_EXTS.has(String(hit.ext || "").toUpperCase()) ? "ch." : "p."} ${hit.page}`),
           ),
           el("div", { class: "shelf-search-snip" },
@@ -930,7 +851,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
                   if (typeof appToast === "function") appToast(err?.message || "Could not open source");
                 }
               },
-            }, `[${c.num}] ${c.stem} · p. ${c.page}`)))
+            }, `[${c.num}] ${c.title || c.stem} · p. ${c.page}`)))
         : null;
       const closeBtn = el("button", {
         type: "button",

@@ -1286,11 +1286,18 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   background: var(--surface);
   color: inherit;
   box-shadow: var(--shadow-xs);
-  cursor: pointer;
   transition: transform var(--t) var(--ease), border-color var(--t) var(--ease), box-shadow var(--t) var(--ease);
 }
+/* The title is the button that opens the book: it covers the card, and the small buttons stand above it. */
+.shelf-open { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.shelf-open::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.shelf-open:focus-visible { outline: none; }
+.shelf-card button svg.i { width: 14px; height: 14px; stroke-width: 2; }
+/* While a cover is on its way, and for a book that has none. */
+.shelf-blank { position: absolute; inset: 0; display: grid; place-items: center; color: var(--faint); }
+.shelf-blank svg.i { width: 34px; height: 34px; stroke-width: 1.2; }
 .shelf-card:hover { transform: translateY(-2px); border-color: var(--accent); box-shadow: var(--shadow-lift); }
-.shelf-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-color: var(--accent); }
+.shelf-card:has(.shelf-open:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; border-color: var(--accent); }
 .shelf-fav-btn {
   position: absolute;
   top: 12px;
@@ -1299,10 +1306,11 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   width: 24px;
   height: 24px;
   border-radius: 50%;
+  padding: 0;
+  border: 0;
   background: rgba(18, 20, 26, 0.78);
   color: #fff;
-  font-size: 13px;
-  line-height: 1;
+  cursor: pointer;
   display: grid;
   place-items: center;
   opacity: 0;
@@ -1312,6 +1320,7 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   opacity: 1;
   color: #facc15;
 }
+.shelf-fav-btn.starred svg { fill: currentColor; }
 .shelf-card:hover .shelf-fav-btn,
 .shelf-card:focus-within .shelf-fav-btn,
 .shelf-fav-btn:focus-visible {
@@ -1362,15 +1371,24 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   white-space: nowrap;
 }
 .shelf-tag-edit {
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  opacity: 0.6;
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  margin-left: -5px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  font: inherit;
+  font-size: 11px;
+  background: none;
+  color: var(--muted);
   cursor: pointer;
 }
 .shelf-tag-edit:focus-visible { opacity: 1; outline: 2px solid var(--focus); outline-offset: 1px; }
-.shelf-card:hover .shelf-tag-edit,
-.shelf-tag-edit:hover { opacity: 1; }
+.shelf-tag-edit:hover { background: var(--surface-3); color: var(--text); }
 .shelf-thumb {
   position: relative;
   width: 100%;
@@ -1380,7 +1398,7 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   background: rgba(128, 128, 128, 0.12);
   margin-bottom: 7px;
 }
-.shelf-cover { width: 100%; height: 100%; object-fit: cover; display: block; }
+.shelf-cover { position: relative; width: 100%; height: 100%; object-fit: cover; display: block; }
 .shelf-cover:not([src]) { visibility: hidden; }  /* (no broken picture while it's on its way) */
 .shelf-badge {
   position: absolute;
@@ -1458,8 +1476,7 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   border-radius: 50%;
   background: rgba(18, 20, 26, 0.82);
   color: #fff;
-  font-size: 14px;
-  line-height: 1;
+  padding: 0;
   cursor: pointer;
   display: grid;
   place-items: center;
@@ -1645,10 +1662,11 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   width: 24px;
   height: 24px;
   border-radius: 50%;
+  padding: 0;
+  border: 0;
   background: rgba(18, 20, 26, 0.78);
   color: #fff;
-  font-size: 12px;
-  line-height: 1;
+  cursor: pointer;
   display: grid;
   place-items: center;
   opacity: 0;
@@ -1657,6 +1675,8 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
 .shelf-card:hover .shelf-info-btn,
 .shelf-card:focus-within .shelf-info-btn,
 .shelf-info-btn:focus-visible { opacity: 1; }
+.shelf-info-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (hover: none) { .shelf-fav-btn, .shelf-info-btn, .continue-dismiss { opacity: 1; } }
 .shelf-grid.list-view {
   grid-template-columns: 1fr;
   gap: 8px;

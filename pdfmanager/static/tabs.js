@@ -346,7 +346,7 @@ export const Tabs = (Base) => class extends Base {
     }
     // With one document (no tab bar) the title says it too.
     this.titleDot.hidden = this.titleSr.hidden = !ui.titleDot;
-    this.titleText.textContent = ui.heading;
+    this.heading.textContent = this.titleText.textContent = ui.heading;
     this.titleEl.title = ui.heading;
     if (ui.title) document.title = ui.title;
     // Save and Undo in the toolbar while there are changes to keep or take

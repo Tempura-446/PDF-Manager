@@ -45,6 +45,18 @@ def seen(tmp_path_factory):
             cfg = {name: opened.add(a_pdf(folder / f"{name}.pdf", 5)) for name in ("report", "menu", "calm", "twice")}
             clean = everywhere(folder / "clean.pdf")
             cfg |= {"clean": opened.add(clean), "cleanPath": str(clean)}
+            shelf = folder / "shelf"
+            shelf.mkdir()
+            for name, title, author in (("mdick_v2_final", "Moby Dick; or, The Whale", "Herman Melville"), ("scan0001", "untitled", "(anonymous)"),
+                                        ("report-17", "Microsoft Word - rep17.docx", "Unknown")):
+                c = canvas.Canvas(str(shelf / f"{name}.pdf"))
+                c.setTitle(title)
+                c.setAuthor(author)
+                for n in range(3):
+                    c.drawString(72, 700, f"Call me page {n + 1} of the whale")
+                    c.showPage()
+                c.save()
+            cfg["shelf"] = str(shelf)
             cfg |= {"three": [opened.add(a_pdf(folder / f"{name}.pdf", 2)) for name in ("One", "Two", "Three")], "shots": os.environ.get("ZPDF_SHOTS"),
                    "only": os.environ.get("ZPDF_ONLY")}
             run = subprocess.run([node, str(HERE / "upgrades38.js"), url, json.dumps(cfg)],
@@ -150,6 +162,31 @@ def test_large_screens_are_used(seen):
         assert at["folder"]["files"] is None and at["folder"]["options"][0] == at["folder"]["name"][0], at["folder"]
     at = seen["wide"]["1280"]["watermark"]
     assert at["options"][1] > at["files"][3] and at["under"] == 0 and at["over"] <= 0, f"smaller windows as before: {at}"
+
+
+def test_the_bookshelf_names_books_and_works_by_keyboard(seen):
+    s = seen["shelf"]
+    assert s["cards"] == {"Moby Dick; or, The Whale": "Herman Melville", "scan0001": "", "report-17": ""}, s["cards"]
+    assert s["inside"] == 0 and s["blank"] >= 24, s
+    title = "Moby Dick; or, The Whale"
+    assert s["names"] == [title, f"Add tags: {title}", f"Favorite: {title}", f"Details and export: {title}"], s["names"]
+    assert [c.split()[0] for c in s["stops"]] == ["shelf-tag-edit", "shelf-fav-btn", "shelf-info-btn"], s["stops"]
+    assert s["favorite"] == [f"Favorite: {title}", "true"] and s["details"] == title, s
+    assert s["heading"] == ["mdick_v2_final.pdf"], s["heading"]
+    assert s["goingOn"] == title and s["found"] == title, s
+    for theme, pairs in s["muted"].items():
+        for ink, paper in pairs:
+            assert contrast(ink, paper) >= 4.5, f"{theme}: {ink} on {paper}"
+
+
+@pytest.mark.parametrize("title, shown", [
+    ("untitled", None), ("(anonymous)", None), ("Untitled Document 3", None), ("Microsoft Word - offer.docx", None), ("offer_final.indd", None), ("  ", None), (None, None),
+    ("Document2", None), ("Presentation", None), ("The Unknown Soldier", "The Unknown Soldier"), ("Anonymous Lawyer", "Anonymous Lawyer"), ("1984", "1984"),
+    ("Documentary Film", "Documentary Film"), ("Using  Node.js\nin Practice", "Using Node.js in Practice"), ("百年孤独", "百年孤独")])
+def test_a_title_nobody_gave_is_no_title(title, shown):
+    from pdfmanager import ebooks
+
+    assert ebooks.real_title(title, "file") == (shown or "file")
 
 
 def contrast(a, b):

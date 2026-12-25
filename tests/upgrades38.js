@@ -313,6 +313,70 @@ const { chromium } = require("playwright");
         await page.close();
       }
     },
+    // The Bookshelf by keyboard and for screen readers: titles, plain placeholders, a button for each thing.
+    async shelf() {
+      const seen = (out.shelf = {}), page = await open(null);
+      let go;
+      const held = new Promise((r) => { go = r; });
+      await page.route("**/api/library/thumb/**", async (route) => { await held; await route.continue().catch(() => {}); });
+      await page.evaluate((path) => jsonApi("/api/library/folder", { path }), cfg.shelf);
+      const home = async () => { await page.goto("about:blank"); await page.goto(url); await page.waitForSelector(".shelf-grid .shelf-card"); };
+      await home();
+      seen.cards = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll(".shelf-grid .shelf-card")].map((c) => [c.querySelector(".shelf-name").textContent, c.querySelector(".shelf-author")?.textContent || ""])));
+      seen.inside = await page.evaluate(() => document.querySelectorAll("button button, button [tabindex], button [role=button]").length);
+      seen.blank = await page.evaluate(() => { const b = document.querySelector(".shelf-grid .shelf-blank svg"); return b.getBoundingClientRect().width; });
+      await page.locator(".shelf-grid").scrollIntoViewIfNeeded();
+      await shot(page, "shelf_waiting");
+      go();
+      const moby = page.locator(".shelf-grid .shelf-card", { hasText: "Moby Dick" });
+      await moby.locator("img[src]").waitFor();
+      seen.names = await moby.getByRole("button").evaluateAll((bs) => bs.map((b) => b.getAttribute("aria-label") || b.textContent));
+      // By keyboard: favorite it, and the same button still has the focus.
+      await moby.locator(".shelf-open").focus();
+      const stops = [];
+      for (let i = 0; i < 3; i++) { await page.keyboard.press("Tab"); stops.push(await page.evaluate(() => document.activeElement.className)); }
+      seen.stops = stops;
+      await moby.locator(".shelf-fav-btn").focus();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector(".shelf-fav-btn[aria-pressed='true']") && document.activeElement.classList.contains("shelf-fav-btn"));
+      seen.favorite = await page.evaluate(() => [document.activeElement.getAttribute("aria-label"), document.activeElement.getAttribute("aria-pressed")]);
+      await page.waitForFunction(() => [...document.querySelectorAll(".shelf-grid .shelf-cover")].every((i) => i.naturalWidth > 1));
+      await shot(page, "shelf_covers");
+      await moby.locator(".shelf-info-btn").click();
+      seen.details = await page.textContent("dialog.book-detail-modal h3");
+      await page.keyboard.press("Escape");
+      // Anywhere on the card opens the book; the reader has a heading, and Continue reading the title.
+      await moby.click();
+      await page.waitForFunction(() => reader?.doc && reader.loading.hidden);
+      seen.heading = await page.evaluate(() => [...document.querySelectorAll("h1")].filter((h) => h.getClientRects().length).map((h) => h.textContent));
+      await page.keyboard.press("PageDown");
+      await page.waitForTimeout(1200);
+      await home();
+      seen.goingOn = await page.locator(".continue-card .shelf-name").first().textContent();
+      await page.locator(".continue-card .continue-dismiss").first().focus();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => ![...document.querySelectorAll(".continue-card .shelf-name")].some((n) => /Moby/.test(n.textContent)));
+      // Words found inside a book name it by its title.
+      await page.click("button:has-text('Inside text')");
+      await page.fill(".shelf-filter", "whale");
+      seen.found = await page.locator(".shelf-search-title").first().textContent();
+      await page.close();
+      const read = await open(cfg.report);
+      seen.muted = await read.evaluate(() => {
+        const px = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+        const rgb = (c) => { px.fillStyle = c; px.fillRect(0, 0, 1, 1); return [...px.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+        const stage = document.querySelector(".rd-eb-stage"), was = stage.dataset.ebTheme;
+        const all = {};
+        for (const theme of ["light", "sepia", "cream", "dark"]) {
+          stage.dataset.ebTheme = theme;
+          const cs = getComputedStyle(stage);
+          all[theme] = ["--eb-bg", "--eb-surface"].map((n) => [rgb(cs.getPropertyValue("--eb-muted")), rgb(cs.getPropertyValue(n))]);
+        }
+        stage.dataset.ebTheme = was || "";
+        return all;
+      });
+      await read.close();
+    },
     // The button that does the work is the same red everywhere; teal shows what's chosen.
     async colour() {
       const seen = (out.colour = {});

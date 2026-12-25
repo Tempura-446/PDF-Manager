@@ -2205,6 +2205,23 @@ def parse_ebook(path, *, load_assets: bool = True, parse_chapters: bool = True) 
     raise core.PdfManagerError(f"Unsupported e-book format: {ext or p.suffix}")
 
 
+# What programs write where nobody gave a title or an author, and titles that are only the name of the file it was made from.
+_NOBODYS = re.compile(r"\W*(?:untitled|unknown|unspecified|anonymous|no title|none|null|document|presentation)\W*(?:document|author)?[\W\d_]*", re.I)
+_FILE_NAMED = re.compile(r"microsoft (?:word|excel|powerpoint|publisher|visio) ?- .*"
+                         r"|.*\.(?:docx?|xlsx?|pptx?|pdf|indd|qx[dp]|tex|dvi|ps|rtf|odt|txt|pages|pub|wpd|cdr|ai|eps|html?)", re.I | re.S)
+
+
+def real_title(title, fallback):
+    """``title`` if somebody gave the book one, else ``fallback`` (its file name)."""
+    title = " ".join(str(title or "").split())
+    return fallback if not title or _NOBODYS.fullmatch(title) or _FILE_NAMED.fullmatch(title) else title
+
+
+def real_author(author):
+    author = " ".join(str(author or "").split())
+    return "" if _NOBODYS.fullmatch(author) else author
+
+
 def read_metadata(path) -> dict:
     """Fast unified book metadata reader for EPUB, FB2, MOBI/AZW, CBZ (ComicInfo.xml), and PDF."""
     p = Path(path)
@@ -2239,8 +2256,8 @@ def read_metadata(path) -> dict:
         try:
             reader = core.open_pdf(p)
             info = reader.metadata or {}
-            title = str(info.get("/Title") or "").strip() or p.stem
-            author = str(info.get("/Author") or "").strip()
+            title = real_title(info.get("/Title"), p.stem)
+            author = real_author(info.get("/Author"))
             subj = str(info.get("/Subject") or "").strip()
             return _normalize_meta({
                 "title": title,

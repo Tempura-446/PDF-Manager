@@ -163,7 +163,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     // Toolbar
     this.sidebarBtn = b("sidebar", "Show or hide the sidebar", { "aria-pressed": "true", disabled: true });
     // The document's name, and a dot (with the word, for screen readers) while it has changes not saved.
-    this.titleText = el("span", { class: "rd-title-text" });
+    this.heading = el("h1", { class: "rd-sr" });  // (the page's heading for screen readers: the bar's title isn't always there)
+    this.titleText = el("span", { class: "rd-title-text", "aria-hidden": "true" });
     this.titleDot = el("span", { class: "rd-dot", title: "Not saved", hidden: true });
     this.titleSr = el("span", { class: "rd-sr", hidden: true }, ", unsaved");
     this.titleEl = el("div", { class: "rd-title" }, this.titleText, this.titleDot, this.titleSr);
@@ -438,7 +439,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     overlayClose.addEventListener("click", () => this.closeCompare());
     // Skip link: past the bars, to the pages (out of sight until it has focus).
     this.skipLink = el("a", { class: "skip-link rd-skip", href: "#", onclick: (e) => { e.preventDefault(); this.container.focus(); } }, "Skip to the page");
-    this.root.append(this.skipLink, toolbar, this.tabbar, this.findbar, this.annotbar, this.formmodebar, this.checkocrbar, this.scalebar, this.overlaybar, this.splitBar, this.cropbar, this.sigbar, this.formbar, this.body, this.menu, this.ctxMenu, this.zoomMenu, this.moreToolsMenu, this.fileInput);
+    this.root.append(this.skipLink, this.heading, toolbar, this.tabbar, this.findbar, this.annotbar, this.formmodebar, this.checkocrbar, this.scalebar, this.overlaybar, this.splitBar, this.cropbar, this.sigbar, this.formbar, this.body, this.menu, this.ctxMenu, this.zoomMenu, this.moreToolsMenu, this.fileInput);
     // A drawing in progress takes every click in the window as the next
     // stroke; end it first when the tabs, toolbar or menu are used. This
     // listens on the window before pdf.js does, so it runs first.

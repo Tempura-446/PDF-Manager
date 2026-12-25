@@ -321,8 +321,8 @@ def _all_items_cached(folders):
                     "size_bytes": size_bytes,
                     "mtime": mtime,
                     "mtime_ns": mtime_ns,
-                    "title": bmeta.get("title") or stem,
-                    "author": bmeta.get("author") or "",
+                    "title": ebooks.real_title(bmeta.get("title"), stem),
+                    "author": ebooks.real_author(bmeta.get("author")),
                     "authors": list(bmeta.get("authors") or ()),
                     "series": bmeta.get("series") or "",
                     "series_index": bmeta.get("series_index") or "",
@@ -454,12 +454,16 @@ def scan_library(query="", *, tag="", favorite_only=False, fmt="", status="", so
         {"name": k, "count": v}
         for k, v in sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
     ]
+    recent = list_recent_progress(limit=8, _prog_map=prog_map)
+    named = titles_of([item["path"] for item in recent])
+    for item in recent:
+        item["title"], item["author"] = named.get(item["path"], (item["stem"], ""))
     return {
         "folders": folders,
         "items": enriched,
         "total_items": len(filtered),
         "format_counts": format_counts,
-        "recent": list_recent_progress(limit=8, _prog_map=prog_map),
+        "recent": recent,
         "all_tags": all_tags,
         "favorites_count": favorites_count,
     }
@@ -847,7 +851,7 @@ def get_book_details(book_id):
         "ext": ext_lower.lstrip(".").upper(),
         "is_ebook": ext_lower in ebooks.EBOOK_EXTS,
         "size_bytes": int(st.st_size),
-        "metadata": meta,
+        "metadata": {**meta, "title": ebooks.real_title(meta.get("title"), ebooks.book_stem(p.name)), "author": ebooks.real_author(meta.get("author"))},
         "toc": toc_preview[:40],
         "favorite": bool(umeta.get("favorite")),
         "tags": list(umeta.get("tags") or ()),
@@ -890,6 +894,25 @@ def clear_all_progress():
             except OSError as exc:
                 _LOG.debug("bookshelf.clear_all_progress: %s", exc)
     return count
+
+
+def titles_of(paths):
+    """{path: (title, author)} of these books (kept from the last time each was read)."""
+    out, dirty = {}, False
+    with _BOOKMETA_LOCK:
+        cache = _load_bookmeta_cache()
+        for raw in paths:
+            p = Path(raw)
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            meta, new = _cached_book_metadata(p, universal.file_ext(p), int(st.st_mtime_ns), int(st.st_size), cache)
+            dirty = dirty or new
+            out[raw] = (ebooks.real_title(meta.get("title"), ebooks.book_stem(p.name)), ebooks.real_author(meta.get("author")))
+        if dirty:
+            _save_bookmeta_cache(cache)
+    return out
 
 
 def list_recent_progress(limit=12, *, _prog_map=None):
@@ -1006,8 +1029,10 @@ def search_library(query, *, limit=50, max_per_book=3):
 
     all_items = _all_items_cached(list_folders())
     res = library_index.search_fts(query, all_items, limit=limit, max_per_book=max_per_book)
+    titles = {item["id"]: item["title"] for item in all_items}
     for hit in res.get("results") or ():
         hit.pop("excerpt", None)
+        hit["title"] = titles.get(hit["id"], hit["stem"])
     return res
 
 
@@ -1016,7 +1041,11 @@ def ask_library(query, *, top_k=6, model=None):
     from pdfmanager import library_index
 
     all_items = _all_items_cached(list_folders())
-    return library_index.ask_library(query, all_items, top_k=top_k, model=model)
+    res = library_index.ask_library(query, all_items, top_k=top_k, model=model)
+    titles = {item["id"]: item["title"] for item in all_items}
+    for source in res.get("citations") or ():
+        source["title"] = titles.get(source["id"], source["stem"])
+    return res
 
 
 def index_status():
