@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Tempura-446. Licensed under the PolyForm Internal Use License 1.0.0 with a personal-use permission; see LICENSE.
 """The Android app's texts: the same ones in every language, and none left in the code."""
 import re
 import xml.etree.ElementTree as ET
