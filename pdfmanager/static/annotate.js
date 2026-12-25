@@ -24,13 +24,39 @@ function viewRect(viewport, [x0, y0, x1, y1]) {
 }
 
 
+/** The set of tools (one of the bar's two) that ``mode`` belongs to. */
+const EDITS = new Set(["EDITTEXT", "IMAGES", "LINKS", "REDACT"]);
+const setOf = (mode) => (EDITS.has(mode) ? "edit" : "annotate");
+
 /** Reader's annotating, as a class it extends (see Measuring in
  *  measuring.js): the annotate bar and its tools (pdf.js's editors and the
  *  reader's own markup), colours and sizes, notes, stamps and shapes, the
  *  Comments tab, pictures and links on the page, and Redact. */
 export const Annotating = (Base) => class extends Base {
   // ---- annotating and signing ------------------------------------------------------
-  openAnnotate() {
+  /** The toolbar's Edit and Annotate & sign: the bar with that set of tools, or closed again.
+   *  Edit starts with changing words, what it's opened for most. */
+  _toggleTools(set) {
+    if (!this.annotbar.hidden && this.toolSet === set) { this.closeAnnotate(); return; }
+    this._openTools(set);
+    if (set === "edit") this._setEditMode("EDITTEXT");
+  }
+  /** Open the bar with ``set``; a tool of the other one is put away. */
+  _openTools(set) {
+    if (this.editMode && this.editMode !== "NONE" && setOf(this.editMode) !== set) this._setEditMode("NONE");
+    this.openAnnotate(set);
+  }
+  #showSet(set) {
+    this.toolSet = set;
+    for (const [name, tools] of Object.entries(this.toolSets)) for (const tool of tools) tool.hidden = name !== set;
+    if (set === "edit") this._closeToolsMenu();
+    this.annotbar.setAttribute("aria-label", set === "edit" ? "Edit" : "Annotate");
+    const open = !this.annotbar.hidden;
+    this.editBtn.setAttribute("aria-pressed", String(open && set === "edit"));
+    this.annotateBtn.setAttribute("aria-pressed", String(open && set === "annotate"));
+  }
+
+  openAnnotate(set = this.toolSet || "annotate") {
     if (!this.doc) return;
     this._ebGiveWay();
     // Over the find bar: it gives way, and comes back when this bar closes.
@@ -42,7 +68,7 @@ export const Annotating = (Base) => class extends Base {
       this.gaveWay = { bar: "find" };
     } else if (wasHidden) this.gaveWay = null;
     this._stepAside();
-    this.annotateBtn.setAttribute("aria-pressed", "true");
+    this.#showSet(set);
     this._refresh({ notify: false });
     this._showEditMode(this.editMode || "NONE");
   }
@@ -50,7 +76,7 @@ export const Annotating = (Base) => class extends Base {
     if (this.annotbar.hidden) return;
     this._closeToolsMenu();
     this.annotbar.hidden = true;
-    this.annotateBtn.setAttribute("aria-pressed", "false");
+    this.#showSet(this.toolSet);
     this._refresh({ notify: false });
     if (this.editMode && this.editMode !== "NONE") this._setEditMode("NONE");
     this._endHint();
@@ -168,6 +194,7 @@ export const Annotating = (Base) => class extends Base {
     if (name === "NONE" && this.textEditMode) name = "EDITTEXT";
     if (name === "NONE" && this.markupMode) name = this.markupMode;
     this.editMode = name;
+    if (name !== "NONE") this.#showSet(setOf(name));
     this._undoButtons();
     for (const btn of this.annotTools) btn.setAttribute(this.moreTools.includes(btn) ? "aria-checked" : "aria-pressed", String(btn.dataset.mode === name));
     this.#showMoreTools(name);
@@ -187,6 +214,7 @@ export const Annotating = (Base) => class extends Base {
     this.root.querySelector(".rd-swatches").hidden = !key;
     for (const look of this.looks) look.hidden = look.lastElementChild.hidden;
     this.#showRedactBar(name);
+    this.lookSep.hidden = name !== "REDACT" && !this.looks.some((look) => !look.hidden) && this.shapeSelect.hidden && this.stampSelect.hidden;
     this.annotRoom.fit();
   }
 

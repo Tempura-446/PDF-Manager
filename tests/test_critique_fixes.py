@@ -201,9 +201,8 @@ def test_critique_fixes_in_a_browser(app, tmp_path, monkeypatch):
     # More tools: a labelled menu button, keyboard operable; the tool in use shows on it.
     m = out["menuOpen"]
     assert m["open"] and m["expanded"] == "true" and m["role"] == "menuitemradio" and m["focus"] == "Underline", m
-    assert m["items"] == ["Underline", "Strike out", "Shapes", "Stamp", "Add picture", "Edit text", "Edit pictures", "Links",
-                          "Digital ID", "Redact"], m
-    assert out["menuDown"]["focus"] == "Strike out" and out["menuEnd"]["focus"] == "Redact"
+    assert m["items"] == ["Underline", "Strike out", "Shapes", "Stamp", "Add picture", "Digital ID"], m
+    assert out["menuDown"]["focus"] == "Strike out" and out["menuEnd"]["focus"] == "Digital ID"
     e = out["menuEsc"]
     assert not e["open"] and e["expanded"] == "false" and e["focus"] == "More tools" and e["barOpen"], e
     p = out["menuPicked"]

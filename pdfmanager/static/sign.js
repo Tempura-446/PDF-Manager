@@ -25,7 +25,7 @@ export const Signing = (Base) => class extends Base {
     // Annotating first: until then the line's page may have no layer to put
     // pictures on yet (just after the file opened), which put the signature
     // in the middle of the view instead of on its line.
-    if (this.annotbar.hidden) this.openAnnotate();
+    if (this.annotbar.hidden || this.toolSet !== "annotate") this._openTools("annotate");
     // (The layer pdf.js uses for the page shown stands in when the line's page
     // has none of its own yet, e.g. in a window that was minimized.)
     const current = this.uiManager?.currentLayer;

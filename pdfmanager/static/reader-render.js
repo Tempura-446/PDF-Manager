@@ -202,7 +202,7 @@ export const ReaderRender = (Base) => class extends Base {
     this.pageInput.value = "";
     this.pageCount.textContent = "";
     for (const c of [this.sidebarBtn, this.prevBtn, this.nextBtn, this.pageInput, this.zoomOutBtn, this.zoomInBtn,
-      this.zoomInput, this.zoomMenuBtn, this.findBtn, this.printBtn, this.annotateBtn, this.scaleBtn]) c.disabled = true;
+      this.zoomInput, this.zoomMenuBtn, this.findBtn, this.printBtn, this.editBtn, this.annotateBtn, this.scaleBtn]) c.disabled = true;
     this.zoomInput.value = "";
     this.sidebar.hidden = true;
     this.root.classList.remove("reading");
@@ -283,7 +283,7 @@ export const ReaderRender = (Base) => class extends Base {
     this.pageInput.value = "";
     this.pageCount.textContent = "";
     for (const c of [this.sidebarBtn, this.prevBtn, this.nextBtn, this.pageInput, this.zoomOutBtn, this.zoomInBtn,
-      this.zoomInput, this.zoomMenuBtn, this.findBtn, this.printBtn, this.annotateBtn, this.scaleBtn]) c.disabled = true;
+      this.zoomInput, this.zoomMenuBtn, this.findBtn, this.printBtn, this.editBtn, this.annotateBtn, this.scaleBtn]) c.disabled = true;
     this.zoomInput.value = "";
     this.sidebar.hidden = true;
     if (this.splitOpen) this.closeSplitView();
@@ -489,7 +489,7 @@ export const ReaderRender = (Base) => class extends Base {
       this.empty.hidden = true;
       this.broken.hidden = true;
       for (const c of [this.sidebarBtn, this.prevBtn, this.nextBtn, this.pageInput, this.zoomOutBtn, this.zoomInBtn,
-        this.zoomInput, this.zoomMenuBtn, this.findBtn, this.printBtn, this.annotateBtn, this.scaleBtn]) c.disabled = false;
+        this.zoomInput, this.zoomMenuBtn, this.findBtn, this.printBtn, this.editBtn, this.annotateBtn, this.scaleBtn]) c.disabled = false;
       this.pageCount.textContent = `of ${doc.numPages}`;
       this.root.classList.add("reading");
       this._applyPanel();

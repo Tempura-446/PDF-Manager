@@ -167,8 +167,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.nextBtn = b("down", "Next page", { class: "rd-btn rd-turn", disabled: true });
     this.pageInput = el("input", { type: "text", inputmode: "numeric", "aria-label": "Page number", disabled: true, autocomplete: "off" });
     this.pageCount = el("span", {}, "");
-    this.zoomOutBtn = b("minus", "Zoom out (Ctrl −)", { disabled: true });
-    this.zoomInBtn = b("plus", "Zoom in (Ctrl +)", { disabled: true });
+    this.zoomOutBtn = b("minus", "Zoom out (Ctrl −)", { class: "rd-btn rd-zoomstep", disabled: true });
+    this.zoomInBtn = b("plus", "Zoom in (Ctrl +)", { class: "rd-btn rd-zoomstep", disabled: true });
     this.zoomInput = el("input", { type: "text", class: "rd-zoominput", inputmode: "decimal", "aria-label": "Zoom (type a percentage)",
       title: "Zoom: type a percentage and press Enter; ↑ ↓ change it by 10% (with Shift, 1%)", autocomplete: "off", disabled: true });
     this.zoomMenuBtn = b("down", "Zoom presets", { class: "rd-btn rd-zoommenu-btn", "aria-haspopup": "menu", "aria-expanded": "false", disabled: true });
@@ -183,13 +183,14 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     // Changes not saved yet: Save and Undo come out where they're seen.
     this.saveNowBtn = el("button", { class: "rd-btn primary seal rd-savenow", type: "button", hidden: true,
       title: "Save your changes (Ctrl+S)", html: svg("save") + "<span>Save</span>" });
-    this.undoNowBtn = b("undo", "Undo the last change (Ctrl+Z)", { hidden: true });
+    this.undoNowBtn = b("undo", "Undo the last change (Ctrl+Z)", { class: "rd-btn rd-undonow", hidden: true });
     this.homeBtn = this.onHome ? b("home", "Home: all of ZPDF's tools (your documents stay open)") : null;
 
     const t = (name, label, title, attrs = {}) => el("button", { class: "rd-btn rd-labelled", type: "button", title, html: svg(name) + `<span>${label}</span>`, ...attrs });
-    this.ebookModeBtn = t("book", "Book View", "Reflowable E-Book Reading View (Aa)", { "aria-pressed": "false", disabled: true });
+    this.ebookModeBtn = t("book", "Book View", "Reflowable E-Book Reading View (Aa)", { class: "rd-btn rd-labelled rd-inmenu", "aria-pressed": "false", disabled: true });
     this.findBtn = b("search", "Find in document (Ctrl+F)", { "aria-pressed": "false", disabled: true });
-    this.printBtn = b("print", "Print (Ctrl+P)", { disabled: true });
+    this.printBtn = b("print", "Print (Ctrl+P)", { class: "rd-btn rd-inmenu", disabled: true });
+    this.editBtn = t("edittext", "Edit", "Change the text, pictures and links, or redact (E)", { "aria-pressed": "false", disabled: true });
     this.annotateBtn = t("pen", "Annotate & sign", "Annotate and sign", { "aria-pressed": "false", disabled: true });
     this.moreBtn = b("more", "More", { class: "rd-btn rd-more", "aria-haspopup": "menu", "aria-expanded": "false" });
 
@@ -198,7 +199,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     const paging = el("div", { class: "rd-group" }, this.prevBtn, this.nextBtn,
       el("label", { class: "rd-page" }, this.pageInput, this.pageCount));
     const zooming = el("div", { class: "rd-group rd-zoomgroup" }, this.zoomOutBtn, this.zoomInput, this.zoomMenuBtn, this.zoomInBtn);
-    this.pageTools = [paging, zooming, this.scaleBtn, this.findBtn, this.annotateBtn];  // they rest in Book View
+    this.pageTools = [paging, zooming, this.scaleBtn, this.findBtn, this.editBtn, this.annotateBtn];  // they rest in Book View
     const toolbar = el("div", { class: "rd-toolbar", role: "toolbar", "aria-label": "Reader" },
       el("div", { class: "rd-group" }, this.homeBtn, this.sidebarBtn),
       this.titleEl, paging,
@@ -206,12 +207,14 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       zooming,
       el("span", { class: "rd-sep" }),
       this.undoNowBtn, this.saveNowBtn, this.scaleBtn,
-      el("div", { class: "rd-group" }, this.ebookModeBtn, this.findBtn, this.printBtn, this.annotateBtn, this.moreBtn, this.panelBtn));
+      el("div", { class: "rd-group" }, this.ebookModeBtn, this.findBtn, this.printBtn, this.editBtn, this.annotateBtn, this.moreBtn, this.panelBtn));
 
     this._buildFind();  // the find bar (find.js)
 
-    // Annotation bar: the tools used most keep their words (and a single key
-    // each, see ANNOT_KEYS); the rest are in the labelled More tools menu.
+    // One bar with two sets of tools, for its two buttons: Edit (what's on the
+    // page already) and Annotate & sign (what's put on it). There the tools used
+    // most keep their words (and a single key each, see ANNOT_KEYS); the rest are
+    // in the labelled More tools menu.
     const tool = (name, label, mode) => el("button", { class: "rd-btn rd-tool", type: "button", title: label, "aria-pressed": "false", "data-mode": mode, html: svg(name) + `<span>${label}</span>` });
     this.annotTools = [
       tool("pointer", "Select", "NONE"), tool("highlight", "Highlight", "HIGHLIGHT"),
@@ -267,7 +270,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     // More tools: a menu of the rest; the one in use shows on its button.
     const byMode = (mode) => this.annotTools.find((t) => t.dataset.mode === mode);
     const inMenu = [["Mark text", ["UNDERLINE", "STRIKEOUT"]], ["Add", ["SHAPE", "STAMPS", "STAMP"]],
-      ["Change", ["EDITTEXT", "IMAGES", "LINKS"]], ["Protect", ["CERTSIGN", "REDACT"]]];
+      ["Sign", ["CERTSIGN"]]];
     this.moreTools = inMenu.flatMap(([, modes]) => modes.map(byMode));
     for (const item of this.moreTools) {
       item.classList.remove("compact");
@@ -279,13 +282,15 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this.moreToolsMenu = el("div", { class: "rd-menu rd-toolsmenu", role: "menu", "aria-label": "More tools", hidden: true },
       ...inMenu.flatMap(([label, modes], i) => [...(i ? [el("hr")] : []), el("div", { class: "label", "aria-hidden": "true" }, label), ...modes.map(byMode)]));
     this.moreToolsBtn = el("button", { class: "rd-btn rd-tool rd-moretools", type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
-      title: "More tools: underline, shapes, stamps, pictures, links, Digital ID, redact", html: svg("more") + "<span>More tools</span>" + svg("down") });
+      title: "More tools: underline, strike out, shapes, stamps, pictures, Digital ID", html: svg("more") + "<span>More tools</span>" + svg("down") });
     const look = (words, control, tag = "label") => el(tag, { class: "rd-look" }, el("span", { "aria-hidden": "true" }, words), control);
     this.looks = [look("Colour", el("div", { class: "rd-swatches", role: "group", "aria-label": "Colour" }, ...this.swatches), "div"),
       look("Size", this.sizeSelect), look("Line", this.dashSelect), look("Fill", this.fillSelect)];
+    this.toolSets = { edit: ["EDITTEXT", "IMAGES", "LINKS", "REDACT"].map(byMode),
+      annotate: [...["HIGHLIGHT", "NOTE", "FREETEXT", "INK"].map(byMode), this.signBtn, this.moreToolsBtn] };
     this.annotbar = el("div", { class: "rd-findbar rd-annotbar", hidden: true, role: "toolbar", "aria-label": "Annotate" },
-      ...["NONE", "HIGHLIGHT", "NOTE", "FREETEXT", "INK"].map(byMode), this.signBtn, this.moreToolsBtn,
-      el("span", { class: "rd-sep" }),
+      byMode("NONE"), ...this.toolSets.edit, ...this.toolSets.annotate,
+      this.lookSep = el("span", { class: "rd-sep rd-looksep" }),
       this.looks[0], this.shapeSelect, this.stampSelect, this.stampDatedLabel, ...this.looks.slice(1),
       this.redactHow, this.redactApplyBtn,
       el("span", { class: "rd-sep" }), this.undoBtn, this.redoBtn, this.deleteBtn,
@@ -697,7 +702,8 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
     this._wireFind();
 
     // Annotating
-    this.annotateBtn.addEventListener("click", () => (this.annotbar.hidden ? this.openAnnotate() : this.closeAnnotate()));
+    this.editBtn.addEventListener("click", () => this._toggleTools("edit"));
+    this.annotateBtn.addEventListener("click", () => this._toggleTools("annotate"));
     for (const btn of this.annotTools) btn.addEventListener("click", () => {
       const fromMenu = !this.moreToolsMenu.hidden && this.moreToolsMenu.contains(btn);
       if (fromMenu) this._closeToolsMenu(true);
@@ -912,7 +918,7 @@ export class Reader extends Tabs(CheckOcrMode(CropMode(FormMode(Finding(Signing(
       return;
     }
     // With no tool left on, Escape closes the annotate bar (focus back on its button).
-    if (e.key === "Escape" && !this.annotbar.hidden) { this.closeAnnotate(); if (this.findbar.hidden) this.annotateBtn.focus(); return; }
+    if (e.key === "Escape" && !this.annotbar.hidden) { this.closeAnnotate(); if (this.findbar.hidden) (this.toolSet === "edit" ? this.editBtn : this.annotateBtn).focus(); return; }
     const v = this.pdfViewer;
     switch (e.key) {
       case "n": case "j": v.nextPage(); break;
