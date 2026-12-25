@@ -6,9 +6,11 @@ import http.client
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pikepdf
@@ -464,6 +466,33 @@ def test_phones_can_be_allowed_while_the_app_runs(server, monkeypatch):
     phone.close()
     assert reach("127.0.0.1", port, token) == 200
     assert int(allow(True)["mobile_drop_url"].split(":")[2].split("/")[0]) == there  # and again
+
+
+def test_a_name_nobody_knows_holds_nothing_up(server, monkeypatch):
+    """Some Macs look for half a minute for the computer's own name when nobody on the network knows it:
+    the switch for phones and the search for scanners stood still meanwhile."""
+    from pdfmanager import escl
+
+    real, enough, asked = socket.getaddrinfo, threading.Event(), []
+
+    def slow(host, *args, **kwargs):
+        if host != socket.gethostname():
+            return real(host, *args, **kwargs)
+        asked.append(host)
+        enough.wait(6)
+        raise socket.gaierror(8, "nodename nor servname provided, or not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
+    port, token = server
+    try:
+        start = time.monotonic()
+        status, data = ask(port, "POST", "/api/companion/allow", b'{"on": true}', **{"X-Pdfm-Token": token})
+        assert status == 200 and json.loads(data)["lan_enabled"]
+        escl._local_ipv4s()
+        assert time.monotonic() - start < 5
+        assert len(asked) == 1  # (nobody asks again while the first question is still open)
+    finally:
+        enough.set()
 
 
 def test_phones_stay_out_where_the_network_is_turned_off(server, tmp_path, monkeypatch):

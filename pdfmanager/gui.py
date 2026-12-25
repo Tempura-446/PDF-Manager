@@ -41,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
 
-from pdfmanager import (__version__, applog, filefacts, privacy,
+from pdfmanager import (__version__, applog, filefacts, ownname, privacy,
                         progress, quickactions, update)
 from pdfmanager.appdata import data_dir, write_private
 from pdfmanager.pageranges import PageRangeError
@@ -609,10 +609,7 @@ def _detect_lan_ip():
     private LAN addresses, and among them the network in use over those of
     virtual machines) without sending anything."""
     routed = _routed_ip()
-    try:
-        found = [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
-    except OSError:
-        found = []
+    found = ownname.addresses()
     if routed:  # (Linux often knows its own name only as 127.0.1.1)
         found = [routed, *found] if routed in found or not any(map(_usable_ip, found)) else found
     fallback = None

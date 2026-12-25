@@ -37,7 +37,7 @@ import time
 import urllib.parse
 from xml.etree import ElementTree
 
-from pdfmanager import core, progress
+from pdfmanager import core, ownname, progress
 
 SCAN_NS = "http://schemas.hp.com/imaging/escl/2011/05/03"
 PWG_NS = "http://www.pwg.org/schemas/2010/12/sm"
@@ -189,13 +189,9 @@ def _local_ipv4s():
                     addrs.append(ip)
         except OSError:
             pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = info[4][0]
-            if ip and not ip.startswith("127.") and ip not in addrs:
-                addrs.append(ip)
-    except OSError:
-        pass
+    for ip in ownname.addresses():
+        if ip and not ip.startswith("127.") and ip not in addrs:
+            addrs.append(ip)
     return addrs
 
 
