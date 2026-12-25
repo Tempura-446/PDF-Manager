@@ -47,7 +47,7 @@ const { chromium } = require("playwright");
 
     // C: straight from point to point.
     await page.keyboard.press("c");
-    out.button = await page.locator(".rd-scalebar button", { hasText: "Curves" }).getAttribute("aria-pressed");
+    out.button = await page.locator(".rd-scalebar button, .rd-morepanel button", { hasText: "Curves" }).getAttribute("aria-pressed");
     await click([100, 100]); await click([300, 100]); await click([350, 150]); await page.keyboard.press("Enter");
     out.straight = { ...(await last()), value: await real() };
     await page.keyboard.press("c");
