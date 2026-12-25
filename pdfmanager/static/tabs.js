@@ -252,6 +252,7 @@ export const Tabs = (Base) => class extends Base {
     // (Until it is shown, the viewer still holds the tab before: a turn of
     // the view asked for meanwhile waits for it, see rotate.)
     this.switching = (this.switching || 0) + 1;
+    this._typedIn();
     return this._serial(() => this.#switchToNow(tab)).finally(() => { this.switching--; });
   }
 
@@ -267,7 +268,18 @@ export const Tabs = (Base) => class extends Base {
     this._refresh();
   }
 
+  /** Ctrl+Tab: the next document in the bar (``step`` -1: the one before), round
+   *  and round; pressed quickly, each press counts from the one last asked for. */
+  _nextTab(step) {
+    const shown = this.tabs.filter((t) => t.shown || t.broken || t === this.activeTab);
+    if (shown.length < 2) return;
+    const from = this.switching && shown.includes(this.goingTo) ? this.goingTo : this.activeTab;
+    this.goingTo = shown[(shown.indexOf(from) + step + shown.length) % shown.length];
+    this.#switchTo(this.goingTo);
+  }
+
   async closeTab(tab = this.activeTab) {
+    if (tab === this.activeTab) this._typedIn();
     const answer = await this._serial(() => this.#closeTabNow(tab));
     if (answer !== "save") return;
     // Save first (as Ctrl+S would; Save as for a tool's result not saved anywhere yet), then close.

@@ -58,6 +58,13 @@ export const ReaderSave = (Base) => class extends Base {
     });
   }
 
+  /** What's being typed on the page (a line of text, a note) goes in: its
+   *  change joins the chain at once, before what's asked for next. */
+  _typedIn() {
+    this.textEditor?.finish(true);
+    this.noteCommit?.();
+  }
+
   _applyTextEdit(edit) {
     return this._changeDocument((bytes, tab) => this._post("/api/text/edit", bytes, tab, { edits: JSON.stringify([edit]) }), {
       failure: "Could not change the text: ",
@@ -231,7 +238,7 @@ export const ReaderSave = (Base) => class extends Base {
   /** Save the changes into the file itself when it was opened from this
    *  computer (Ctrl+S); otherwise as a copy. */
   async save({ replace = false } = {}) {
-    this.noteCommit?.();  // a note typed but not added yet goes in first
+    this._typedIn();  // a line or a note still being typed goes in first
     this._markFlush();   // (a markup's arrow presses not written yet go in first)
     await this.chain;  // a text change still on its way is included
     this._finishEditing();  // a stroke or note still being made counts (Ctrl+S straight after drawing)
@@ -326,7 +333,7 @@ export const ReaderSave = (Base) => class extends Base {
    *  original: "<name> (redacted).pdf", the Save dialog starting in the
    *  original's folder (a download in a plain browser). */
   async saveRedacted() {
-    this.noteCommit?.();
+    this._typedIn();
     this._markFlush();   // (a markup's arrow presses not written yet go in first)
     await this.chain;
     this._finishEditing();
@@ -620,7 +627,7 @@ export const ReaderSave = (Base) => class extends Base {
     document.body.append(progressBar);
 
     try {
-      this.noteCommit?.();
+      this._typedIn();
       this._markFlush?.();
       await this.chain;
       this._finishEditing();

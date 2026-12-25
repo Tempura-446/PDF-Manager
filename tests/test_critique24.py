@@ -124,7 +124,7 @@ def test_critique24_in_a_browser(app, tmp_path, monkeypatch):
     sign = text_pdf(docs / "Contract.pdf", pages=2, words="Contract for services")
     redact = text_pdf(docs / "Payroll.pdf", pages=1, words="Payroll for March: Jane Doe 3,200")
     close = text_pdf(docs / "Minutes.pdf", pages=2, words="Meeting minutes")
-    room = {w: text_pdf(docs / f"Report {w}.pdf", pages=2, words="Annual report") for w in (1280, 1180)}
+    room = {w: text_pdf(docs / f"Report {w}.pdf", pages=2, words="Annual report") for w in (1280, 1130)}
     broken = broken_pdf(docs / "Bank statement.pdf")
     # Recent: the damaged file before the others; opening it mustn't put it first.
     for p in (broken, extra, plain):
@@ -182,20 +182,21 @@ def test_critique24_in_a_browser(app, tmp_path, monkeypatch):
         row = next(row for row in rows if row["name"] == "Bank statement.pdf")
         assert row["facts"] == "can't be opened" and row["bad"], row
 
-    # 3. The panel steps aside while annotating or finding, and comes back; the note editor is in sight.
-    for w in (1280, 1180):
+    # 3. With room for both, nothing moves while annotating or finding (3.8.0); in a narrow window the
+    # panel steps aside, and comes back. The note editor is in sight.
+    for w, aside in ((1280, False), (1130, True)):
         room = out["room%d" % w]
         assert room["start"]["side"] and room["start"]["button"] == "true", room["start"]
-        assert not room["annotating"]["side"] and room["annotating"]["button"] == "false", room["annotating"]
-        assert room["annotating"]["column"] > room["start"]["column"] + 300, room
+        assert room["annotating"]["side"] != aside and room["annotating"]["button"] == ("false" if aside else "true"), room["annotating"]
+        assert room["annotating"]["column"] == room["start"]["column"] if not aside else room["annotating"]["column"] > room["start"]["column"] + 300, room
         assert room["note"] == {"box": True, "add": True}, room["note"]
         assert room["typed"] == "Check this", room["typed"]
         assert room["noteSaved"] == {"box": False}, "Ctrl+S adds the note being typed"
-        # One row at a time: find takes the annotate bar's place; the panel stays aside. Closing
-        # find brings the annotate bar back (0.24.1), the panel still aside.
-        assert room["finding"]["find"] and not room["finding"]["annot"] and not room["finding"]["side"], room["finding"]
-        assert room["after"]["annot"] and not room["after"]["side"] and not room["after"]["find"], room["after"]
-        assert room["byHand"]["side"] and room["byHand"]["annot"], "opened by hand while annotating, it stays"
+        # One row at a time: find takes the annotate bar's place; the panel stays where it is. Closing
+        # find brings the annotate bar back (0.24.1), the panel still where it was.
+        assert room["finding"]["find"] and not room["finding"]["annot"] and room["finding"]["side"] != aside, room["finding"]
+        assert room["after"]["annot"] and room["after"]["side"] != aside and not room["after"]["find"], room["after"]
+        assert room["byHand"]["side"] == aside and room["byHand"]["annot"], "opened (or closed) by hand while annotating, it stays so"
         assert room["hint"].startswith("Click a line to change it"), room["hint"]
         assert not any(t.startswith("Click a line") for t in room["hintAfterFind"]), room["hintAfterFind"]
 

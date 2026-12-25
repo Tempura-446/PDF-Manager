@@ -13,7 +13,8 @@ const { chromium } = require("playwright");
     const page = await browser.newPage({ viewport: { width, height: 800 } });
     page.setDefaultTimeout(15000);
     page.on("pageerror", (e) => out.errors.push(String(e.stack || e)));
-    page.on("console", (m) => { if (m.type() === "error") out.errors.push(m.text()); });
+    // (pdf.js says so when a document is switched away from while it still fetches a page.)
+    page.on("console", (m) => { if (m.type() === "error" && !/Transport destroyed|pdfPage is not loaded/.test(m.text())) out.errors.push(m.text()); });
     await page.goto(url + (id ? "&open=" + id : ""));
     await page.waitForSelector(id ? ".page .textLayer span" : "#home-host:not([hidden])");
     await page.waitForTimeout(400);
@@ -58,6 +59,122 @@ const { chromium } = require("playwright");
         if (width === 1280 || width === 480) await shot(page, `edit_${width}`);
       }
       await page.close();
+    },
+    // The More menu: what's done with a file, the rest in groups in its place.
+    async menu() {
+      const page = await open(cfg.menu), seen = (out.menu = { parts: {}, small: {} });
+      const state = () => page.evaluate(() => {
+        const m = reader.menu, part = [...m.children].find((p) => !p.hidden);
+        return { open: !m.hidden, part: part?.getAttribute("aria-label") || "", focus: document.activeElement.querySelector("span")?.textContent || document.activeElement.title,
+          scrolls: m.scrollHeight - m.clientHeight, rows: part ? [...part.querySelectorAll("button")].map((b) => b.querySelector("span").textContent) : [],
+          expanded: [...m.querySelectorAll("[aria-expanded=true]")].map((b) => b.textContent.trim()) };
+      });
+      await page.click(".rd-toolbar button[aria-label='More']");
+      seen.top = await state();
+      seen.icons = await page.evaluate(() => !(reader.menu.innerHTML + reader.commands().map((c) => c.svg).join("")).includes("undefined"));
+      await shot(page, "menu");
+      for (const name of ["View", "Pages and forms", "Check and compare", "Read and translate", "Export"]) {
+        await page.click(`.rd-menu:not([hidden]) button:has-text("${name}")`);
+        seen.parts[name] = await state();
+        if (name === "View") await shot(page, "menu_view");
+        await page.click(".rd-menu .rd-menupart:not([hidden]) .rd-menuback");
+      }
+      seen.back = await state();
+      // By keys alone: down to View, in, one down, back out, closed.
+      await page.keyboard.press("Home");
+      for (let i = 0; i < 20 && (await state()).focus !== "View"; i++) await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowDown");
+      seen.into = await state();
+      await page.keyboard.press("Escape");
+      seen.out = await state();
+      await page.keyboard.press("Escape");
+      seen.closed = await state();
+      // A choice in a group does its work and shows as on next time.
+      await page.click(".rd-toolbar button[aria-label='More']");
+      await page.click(".rd-menu button:has-text('View')");
+      await page.click(".rd-menu button:has-text('Dark pages')");
+      seen.dark = await page.evaluate(() => reader.pageTheme());
+      await page.click(".rd-toolbar button[aria-label='More']");
+      await page.click(".rd-menu button:has-text('View')");
+      seen.darkOn = await page.getAttribute(".rd-menu button:has-text('Dark pages')", "aria-checked");
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      // A phone and a low window.
+      for (const [w, h] of [[390, 700], [1280, 600]]) {
+        await page.setViewportSize({ width: w, height: h });
+        await page.waitForTimeout(150);
+        await page.click(".rd-toolbar button[aria-label='More']");
+        seen.small[w] = await page.evaluate(() => { const r = reader.menu.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; });
+        await page.keyboard.press("Escape");
+      }
+      await page.close();
+    },
+    // Keys: Ctrl+O on the start screen and a tool's page, Ctrl+Tab and Ctrl+W for documents.
+    async keys() {
+      const seen = (out.keys = {});
+      const page = await open("");
+      page.on("filechooser", () => {});  // (listening from the start: asked for with the key press, it can come too late)
+      const chooser = async () => { const [f] = await Promise.all([page.waitForEvent("filechooser", { timeout: 4000 }).catch(() => null), page.keyboard.press("Control+o")]); return !!f; };
+      seen.start = await chooser();
+      await page.evaluate(() => select("compress"));
+      await page.waitForTimeout(200);
+      seen.tool = await chooser();
+      await page.evaluate(() => select("home"));
+      await page.close();
+      const read = await open(cfg.three[0]);
+      await read.evaluate((ids) => openInReaderById(ids), cfg.three.slice(1));
+      await read.waitForFunction(() => reader.tabs.length === 3 && reader.tabs.every((t) => t.shown) && reader.loading.hidden);
+      const now = () => read.evaluate(() => reader.activeTab?.name);
+      const settled = () => read.waitForFunction(() => !reader.switching && reader.loading.hidden);
+      const press = async (...keys) => { for (const k of keys) await read.keyboard.press(k); await settled(); return now(); };
+      seen.at = await now();
+      seen.next = await press("Control+Tab");                       // round to the first
+      seen.twice = await press("Control+Tab", "Control+Tab");       // quickly: two further
+      seen.before = await press("Control+Shift+Tab");
+      seen.page = [await press("Control+PageDown"), await press("Control+PageUp")];
+      // A line being changed isn't lost: it's asked about.
+      await read.waitForSelector(".page[data-page-number='1'] .textLayer span");
+      await read.keyboard.press("e");
+      await read.click(".page[data-page-number='1'] .textLayer span:has-text('Page 1 of the report')");
+      await read.waitForSelector(".rd-textedit-box");
+      await read.keyboard.type("Changed ");
+      seen.saved = await read.evaluate(() => new Promise((done) => {  // Ctrl+S with the box still open saves the words too
+        const save = reader.save; reader.save = function () { reader.save = save; return save.call(this).then(() => done({ dirty: reader.activeTab.dirty, saved: reader.activeTab.undoDepth })); };
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }));
+      }));
+      await read.waitForFunction(() => reader.loading.hidden && [...document.querySelectorAll(".textLayer span")].some((s) => /Changed/.test(s.textContent)));
+      await read.click(".page[data-page-number='1'] .textLayer span:has-text('Changed')");
+      await read.waitForSelector(".rd-textedit-box");
+      await read.keyboard.type("Again ");
+      await read.keyboard.press("Control+w");
+      seen.asked = await read.waitForSelector("dialog[open]").then((d) => d.innerText(), () => "");
+      await read.click("dialog[open] button:has-text('Close without saving')");
+      await read.waitForFunction(() => reader.tabs.length === 2);
+      await settled();
+      await press("Control+w");
+      await read.waitForFunction(() => reader.tabs.length === 1);
+      await settled();
+      await press("Control+w");
+      await read.waitForFunction(() => !reader.tabs.length);
+      seen.empty = true;
+      await read.close();
+    },
+    // With room for both, opening Edit, Annotate or Find moves nothing; where the page is narrow the panel steps aside.
+    async calm() {
+      const seen = (out.calm = {});
+      for (const width of [1280, 1130]) {
+        const page = await open(cfg.calm, width);
+        const at = () => page.evaluate(() => ({ side: !reader.side.hidden, zoom: reader.zoomInput.value,
+          left: Math.round(document.querySelector(".page").getBoundingClientRect().left) }));
+        const steps = (seen[width] = { start: await at() });
+        const step = async (name, run) => { await run(); await page.waitForTimeout(350); steps[name] = await at(); };
+        await step("edit", () => page.click(".rd-toolbar button:has-text('Edit')"));
+        await step("annotate", () => page.click(".rd-toolbar button:has-text('Annotate & sign')"));
+        await step("find", () => page.keyboard.press("Control+f"));
+        await step("closed", async () => { await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); });
+        await page.close();
+      }
     },
   };
   try {

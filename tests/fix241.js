@@ -128,6 +128,7 @@ const { chromium } = require("playwright");
       await page.goto(url + "&open=" + cfg.plainId);
       await opened(page);
       await facts(page);
+      await page.setViewportSize({ width: 1130, height: 800 });  // (narrow enough for the panel to step aside)
       const state = () => page.evaluate(() => ({ side: !document.querySelector(".rd-side").hidden,
         find: !document.querySelector(".rd-findbar:not(.rd-annotbar):not(.rd-sigbar):not(.rd-formbar)").hidden,
         annot: !document.querySelector(".rd-annotbar").hidden, mode: reader.editMode || "NONE" }));

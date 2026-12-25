@@ -299,11 +299,17 @@
 .rd-menu button:hover, .rd-menu button:focus-visible { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .rd-menu button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .rd-menu button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); flex: none; }
-.rd-menu button .check { margin-left: auto; color: var(--accent); visibility: hidden; }
+.rd-menu button .check { margin-left: auto; display: grid; color: var(--accent); visibility: hidden; }
 .rd-menu button[aria-checked="true"] .check { visibility: visible; }
+.rd-menu kbd { margin-left: auto; padding-left: 18px; font: inherit; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.rd-menu kbd + .check { margin-left: 0; }
+.rd-menuinto { margin-left: auto; display: grid; }
+.rd-menu .rd-menuinto svg { width: 14px; height: 14px; }
+.rd-menu .rd-menuback { font-weight: 600; }
+.rd-menu button:disabled { opacity: .45; cursor: default; background: none; }
 .rd-menu hr { border: 0; border-top: 1px solid var(--border); margin: 6px 4px; }
 .rd-menu .label { font-size: var(--fs-xs); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 8px 10px 3px; }
-/* The More menu (with its Edit with list) scrolls inside the reader instead of running off it. */
+/* In a low window the More menu scrolls inside the reader instead of running off it. */
 .rd > .rd-menu:not(.rd-ctxmenu):not(.rd-zoommenu) { max-height: calc(100% - 60px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 @keyframes rd-menu-pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 

@@ -113,7 +113,7 @@ const fs = require("fs");
     }
 
     // ---- 3. Room for the page -----------------------------------------------------------
-    for (const [w, h] of [[1280, 800], [1180, 820]]) {
+    for (const [w, h] of [[1280, 800], [1130, 820]]) {
       const ctx = await browser.newContext({ viewport: { width: w, height: h } });
       const page = await ctx.newPage();
       watch(page);

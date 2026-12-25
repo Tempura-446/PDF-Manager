@@ -39,7 +39,8 @@ def seen(tmp_path_factory):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             opened = srv.RequestHandlerClass.opened
-            cfg = {"report": opened.add(a_pdf(folder / "Report.pdf", 5)), "shots": os.environ.get("ZPDF_SHOTS"),
+            cfg = {name: opened.add(a_pdf(folder / f"{name}.pdf", 5)) for name in ("report", "menu", "calm")}
+            cfg |= {"three": [opened.add(a_pdf(folder / f"{name}.pdf", 2)) for name in ("One", "Two", "Three")], "shots": os.environ.get("ZPDF_SHOTS"),
                    "only": os.environ.get("ZPDF_ONLY")}
             run = subprocess.run([node, str(HERE / "upgrades38.js"), url, json.dumps(cfg)],
                                  capture_output=True, text=True, encoding="utf-8", cwd=folder, timeout=240)
@@ -48,7 +49,7 @@ def seen(tmp_path_factory):
             srv.server_close()
     assert run.returncode == 0, run.stderr
     found = json.loads(run.stdout.strip().splitlines()[-1])
-    assert found["errors"] == []
+    assert found["errors"] == [], "\n".join(found["errors"])
     return found
 
 
@@ -69,3 +70,39 @@ def test_edit_has_its_own_button(seen):
     assert edit["redact"]["name"] == "Edit" and edit["redact"]["mode"] == "REDACT"
     assert edit["afterFind"] == edit["redact"]
     assert not {width: over for width, over in edit["fits"].items() if any(over)}
+
+
+def test_more_menu_is_short_and_grouped(seen):
+    menu = seen["menu"]
+    top = menu["top"]
+    assert top["rows"] == ["Open a PDF…", "Save", "Save as…", "Print…", "Document properties", "Close this document",
+                           "View", "Pages and forms", "Check and compare", "Read and translate", "Export",
+                           "Workspace sessions…", "All tools and commands…"], top
+    assert top["open"] and top["focus"] == "Open a PDF…" and top["scrolls"] <= 0, top
+    assert menu["icons"], "every row and command has its icon"
+    for name, part in menu["parts"].items():
+        assert part["part"] == name and part["rows"][0] == name and part["expanded"] == [name], part
+        assert 5 <= len(part["rows"]) <= 14 and part["scrolls"] <= 0 and part["focus"] == part["rows"][1], part
+    assert menu["back"]["part"] == "" and menu["back"]["focus"] == "Export" and menu["back"]["expanded"] == []
+    assert menu["into"]["part"] == "View" and menu["into"]["focus"] == "Cover page alone", menu["into"]
+    assert menu["out"]["open"] and menu["out"]["part"] == "" and menu["out"]["focus"] == "View", menu["out"]
+    assert not menu["closed"]["open"] and menu["closed"]["focus"] == "More", menu["closed"]
+    assert menu["dark"] == "night" and menu["darkOn"] == "true"
+    assert all(menu["small"].values()), menu["small"]
+
+
+def test_keys_open_switch_and_close(seen):
+    keys = seen["keys"]
+    assert keys["start"] and keys["tool"], keys
+    assert keys["at"] == "Three.pdf" and keys["next"] == "One.pdf" and keys["twice"] == "Three.pdf", keys
+    assert keys["before"] == "Two.pdf" and keys["page"] == ["Three.pdf", "Two.pdf"], keys
+    assert keys["saved"] == {"dirty": False, "saved": 1}, keys["saved"]
+    assert "Two" in keys["asked"] and keys["empty"], keys
+
+
+def test_opening_a_bar_moves_nothing(seen):
+    wide, narrow = seen["calm"]["1280"], seen["calm"]["1130"]
+    assert wide["start"]["side"], wide
+    assert all(step == wide["start"] for step in wide.values()), wide
+    assert narrow["start"]["side"] and narrow["closed"] == narrow["start"], narrow
+    assert not any(narrow[step]["side"] for step in ("edit", "annotate", "find")), narrow

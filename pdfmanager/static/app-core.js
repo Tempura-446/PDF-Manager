@@ -1027,11 +1027,13 @@ const KEYS = [
     ["Ctrl+P", "Print"], ["N or J", "Next page"], ["P or K", "Previous page"], ["Home / End", "First / last page"],
     ["Ctrl+Plus / Ctrl+Minus", "Zoom in / out"], ["Ctrl+0", "Automatic zoom"], ["R / Shift+R", "Turn the view"],
     ["T", "File panel"], ["E", "Edit text"], ["M", "Measure"]]],
+  // (In a browser's tab these are the browser's own.)
+  ["Open documents", [["Ctrl+Tab", "Next document"], ["Ctrl+Shift+Tab", "Previous document"], ["Ctrl+W", "Close the document"]], () => reader?.ownWindow()],
 ];
 function openKeys() {
   if ($("keys-dialog").open) return;
   const mac = isMac, say = (k) => (mac ? k.replace(/Ctrl\+/g, "⌘") : k);
-  $("keys-body").replaceChildren(...KEYS.map(([title, rows]) => el("section", {}, el("h3", {}, title),
+  $("keys-body").replaceChildren(...KEYS.filter(([, , when]) => !when || when()).map(([title, rows]) => el("section", {}, el("h3", {}, title),
     el("dl", {}, ...rows.flatMap(([k, what]) => [el("dt", {}, ...say(k).split(/( or | \/ )/).map((part) => / or | \/ /.test(part) ? part : el("kbd", {}, part))), el("dd", {}, what)])))));
   $("keys-body").style.removeProperty("--keys-key");
   $("keys-dialog").showModal();
@@ -1040,6 +1042,16 @@ function openKeys() {
   if (widest) $("keys-body").style.setProperty("--keys-key", Math.ceil(widest) + "px");
   $("keys-close").focus();
 }
+// Ctrl+O outside the reader (which has its own): what the page shown opens files with. (Never
+// the browser's own Open, which would leave ZPDF for the file.)
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "o" || inReader()) return;
+  e.preventDefault();
+  if (document.querySelector("dialog[open]")) return;
+  closeFlyout();
+  if (inHome()) document.querySelector("#home-host .start-acts .btn.seal")?.click();
+  else if ($("drop").offsetParent) $("file-input").click();
+});
 document.addEventListener("keydown", (e) => {
   if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey) return;
   const a = document.activeElement;
