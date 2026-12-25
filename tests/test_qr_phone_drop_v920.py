@@ -46,7 +46,7 @@ def test_companion_qr_mobile_drop_and_camera_scan_to_pdf(tmp_path, monkeypatch):
         with urllib.request.urlopen(f"{base}/mobile-drop", timeout=5) as res:
             assert res.status == 200
             html = res.read().decode("utf-8")
-            assert "ZPDF Phone Companion" in html
+            assert "Send a file to the computer" in html
 
         # 2. /api/companion/info & /api/companion/qr
         req = urllib.request.Request(f"{base}/api/companion/info", headers=headers)

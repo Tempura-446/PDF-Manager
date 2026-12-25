@@ -114,7 +114,7 @@ export class MangaLens {
     this.applyBtn = el("button", { type: "button", class: "btn sm", disabled: true, title: "Burn edited bubbles into this PDF page (Undoable)" }, "Apply to PDF");
     this.applyBtn.addEventListener("click", () => this.applyToPdf());
 
-    const closeBtn = el("button", { type: "button", class: "btn sm", title: "Close Manga Lens (Esc)" }, "×");
+    const closeBtn = el("button", { type: "button", class: "btn sm rd-lens-close", title: "Close Manga Lens (Esc)", "aria-label": "Close Manga Lens" }, "×");
     closeBtn.addEventListener("click", () => this.close());
 
     this.bar = el("div", { class: "rd-lens-bar", role: "region", "aria-label": "Manga Lens" },

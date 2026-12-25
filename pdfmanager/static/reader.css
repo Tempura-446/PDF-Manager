@@ -1322,16 +1322,18 @@ svg.rd-measures { position: absolute; inset: 0; width: 100%; height: 100%; overf
 /* ---- Live Manga Lens Overlay & Interactive Bubble Editor ------------------- */
 .rd-lens-bar {
   position: fixed;
-  left: 50%;
+  left: 0;
+  right: 0;
   bottom: 18px;
-  transform: translateX(-50%);
+  width: fit-content;
+  margin: 0 auto;
   z-index: 95;
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   max-width: calc(100vw - 32px);
-  padding: 8px 12px;
+  padding: 8px 48px 8px 12px;  /* (Close stays in the corner, however the rest wraps) */
   border-radius: 12px;
   background: var(--glass);
   -webkit-backdrop-filter: blur(22px) saturate(1.5);
@@ -1341,8 +1343,13 @@ svg.rd-measures { position: absolute; inset: 0; width: 100%; height: 100%; overf
   box-shadow: var(--float);
   font-size: 13px;
 }
+@media (max-width: 760px), (pointer: coarse) {
+  .rd-lens-bar { bottom: calc(max(12px, env(safe-area-inset-bottom)) + 68px); }  /* (above the page buttons) */
+}
+.rd-lens-close { position: absolute; top: 8px; right: 10px; }
 .rd-lens-title { font-weight: 700; letter-spacing: 0.01em; margin-right: 2px; }
 .rd-lens-sel {
+  max-width: 150px;
   font: inherit;
   padding: 3px 6px;
   border-radius: 6px;

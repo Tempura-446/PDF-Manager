@@ -4,13 +4,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>ZPDF Phone Companion</title>
+<title>ZPDF: this phone and your computer</title>
 <style>
-  :root { color-scheme: dark light; --bg:#0f1114; --card:#181c22; --fg:#f3f4f6; --muted:#9ca3af; --seal:#ef5a4c; --seal-ink:#14171c; --ok:#22c55e; --err:#ef4444; --line:#2a303c; }
+  :root { color-scheme: dark light; --bg:#0f1114; --card:#181c22; --fg:#f3f4f6; --muted:#9ca3af; --seal:#ef5a4c; --seal-ink:#14171c; --ok:#22c55e; --err:#f87171; --line:#2a303c; }
   @media (prefers-color-scheme: light) {
-    :root { --bg:#f6f6f3; --card:#ffffff; --fg:#111827; --muted:#6b7280; --seal:#d4382c; --seal-ink:#ffffff; --line:#e5e7eb; }
+    :root { --bg:#f6f6f3; --card:#ffffff; --fg:#111827; --muted:#5b6472; --seal:#d4382c; --seal-ink:#ffffff; --ok:#15803d; --err:#b91c1c; --line:#d5d9e0; }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  button:focus-visible { outline: 3px solid var(--muted); outline-offset: 2px; }
   body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); padding: 20px 16px 40px; }
   .wrap { max-width: 460px; margin: 0 auto; }
   h1 { font-size: 20px; margin: 0 0 6px; }
@@ -26,50 +28,50 @@
   #status.ok { color: var(--ok); }
   #status.err { color: var(--err); }
   .queue { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-  .thumb-item { position: relative; width: 68px; height: 88px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #000; }
+  .thumb-item { position: relative; width: 96px; height: 124px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #000; }
   .thumb-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .thumb-num { position: absolute; left: 4px; bottom: 4px; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: rgba(0,0,0,0.75); color: #fff; }
-  .thumb-rm { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border: 0; border-radius: 50%; background: rgba(0,0,0,0.78); color: #fff; font-size: 13px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
-  .thumb-nav { position: absolute; right: 3px; bottom: 3px; display: flex; gap: 2px; }
-  .thumb-mv { width: 18px; height: 18px; border: 0; border-radius: 4px; background: rgba(0,0,0,0.78); color: #fff; font-size: 12px; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
+  .thumb-rm { position: absolute; top: 3px; right: 3px; width: 32px; height: 32px; border: 0; border-radius: 50%; background: rgba(0,0,0,0.78); color: #fff; font-size: 17px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
+  .thumb-nav { position: absolute; right: 3px; bottom: 3px; display: flex; gap: 4px; }
+  .thumb-mv { width: 30px; height: 30px; border: 0; border-radius: 6px; background: rgba(0,0,0,0.78); color: #fff; font-size: 17px; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
   .desk-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
   .desk-head h2 { margin: 0; }
-  .mini-btn { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--fg); font-size: 12px; font-weight: 600; cursor: pointer; }
+  .mini-btn { min-height: 40px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--fg); font-size: 13px; font-weight: 600; cursor: pointer; }
   .desk-list { display: flex; flex-direction: column; gap: 8px; }
   .desk-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); }
   .desk-meta { min-width: 0; }
   .desk-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .desk-size { font-size: 11px; color: var(--muted); }
-  .desk-empty { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+  .desk-size { font-size: 12px; color: var(--muted); }
+  .desk-empty { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>ZPDF Phone Companion</h1>
-  <p class="sub">Local Wi-Fi transfer — zero cloud, two-way between your phone and desktop ZPDF.</p>
+  <h1>This phone and your computer</h1>
+  <p class="sub">Files go straight from one to the other over your Wi-Fi, never through the internet.</p>
 
   <div class="card">
-    <h2>1. Snap Document Pages (Wireless Scanner)</h2>
-    <p>Take one or more photos of paper pages. ZPDF bundles them into a clean PDF and opens it on your computer.</p>
+    <h2>Scan paper</h2>
+    <p>Take a photo of each page. ZPDF makes one PDF of them and opens it on your computer.</p>
     <div id="scan-queue" class="queue"></div>
     <input id="cam-input" type="file" accept="image/*" capture="environment" multiple>
-    <button id="cam-btn" class="btn" type="button">Take Photo / Add Page</button>
-    <button id="scan-send" class="btn secondary" type="button" style="margin-top:8px" hidden>Send Pages as PDF to Desktop</button>
+    <button id="cam-btn" class="btn" type="button">Take a photo</button>
+    <button id="scan-send" class="btn secondary" type="button" style="margin-top:8px" hidden>Send to the computer</button>
   </div>
 
   <div class="card">
-    <h2>2. Wireless File Drop</h2>
-    <p>Send any PDF, EPUB, CBZ, CBR, or image from your phone straight into ZPDF’s Reader.</p>
+    <h2>Send a file to the computer</h2>
+    <p>PDFs, e-books, comics and pictures from this phone open in ZPDF there.</p>
     <input id="file-input" type="file" accept=".pdf,.epub,.cbz,.cbr,image/*" multiple>
-    <button id="file-btn" class="btn secondary" type="button">Choose File to Send</button>
+    <button id="file-btn" class="btn secondary" type="button">Choose a file</button>
   </div>
 
   <div class="card">
     <div class="desk-head">
-      <h2>3. Grab from Desktop</h2>
+      <h2>Get a file from the computer</h2>
       <button id="desk-refresh" class="mini-btn" type="button">Refresh</button>
     </div>
-    <p>Download any document currently open in ZPDF on your computer.</p>
+    <p>These files are open in ZPDF there.</p>
     <div id="desk-list" class="desk-list"></div>
   </div>
 
@@ -81,7 +83,10 @@
   const token = hash.get("token") || "";
   const statusEl = document.getElementById("status");
   const setStatus = (msg, kind = "") => { statusEl.textContent = msg; statusEl.className = kind; };
-  if (!token) setStatus("Missing pairing token — re-scan the QR code from desktop ZPDF.", "err");
+  const NO_KEY = "This link isn't complete. On the computer, open Connect Phone in ZPDF and scan the code there again.";
+  const why = (err) => (err instanceof TypeError ? "The computer can't be reached. Is ZPDF open there, and is this phone on the same Wi-Fi?" : err?.message || String(err));
+  const refused = (res, data) => new Error(data?.error || (res.status === 401 || res.status === 403 ? NO_KEY : `The computer said no (${res.status}).`));
+  if (!token) setStatus(NO_KEY, "err");
 
   const scanPages = []; // File[]
   const scanQueue = document.getElementById("scan-queue");
@@ -158,13 +163,14 @@
       return box;
     }));
     scanSend.hidden = scanPages.length === 0;
-    scanSend.textContent = `Send ${scanPages.length} Page${scanPages.length === 1 ? "" : "s"} as PDF to Desktop`;
+    scanSend.textContent = scanPages.length === 1 ? "Send this page to the computer" : `Send ${scanPages.length} pages to the computer`;
+    document.getElementById("cam-btn").textContent = scanPages.length ? "Take another photo" : "Take a photo";
   };
 
   async function upload(files, mode) {
-    if (!token) { setStatus("Missing pairing token.", "err"); return; }
+    if (!token) { setStatus(NO_KEY, "err"); return; }
     if (!files.length) return;
-    setStatus("Sending to desktop ZPDF…");
+    setStatus("Sending…");
     const form = new FormData();
     form.append("mode", mode);
     for (const f of files) form.append("file", f, f.name || "page.jpg");
@@ -175,12 +181,12 @@
         body: form,
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      setStatus(`Sent “${data.name || "file"}” — opened on desktop!`, "ok");
+      if (!res.ok) throw refused(res, data);
+      setStatus(`It's open on your computer now.`, "ok");
       if (mode === "scan") { scanPages.length = 0; renderQueue(); }
       loadDesktopFiles();
     } catch (err) {
-      setStatus(`Transfer failed: ${err?.message || err}`, "err");
+      setStatus(`That didn't work. ${why(err)}`, "err");
     }
   }
 
@@ -192,13 +198,13 @@
   };
 
   async function downloadDesktopFile(file) {
-    if (!token) { setStatus("Missing pairing token.", "err"); return; }
-    setStatus(`Downloading “${file.name}”…`);
+    if (!token) { setStatus(NO_KEY, "err"); return; }
+    setStatus(`Fetching “${file.name}”…`);
     try {
       const res = await fetch(`/api/file/${encodeURIComponent(file.id)}`, {
         headers: { "X-Pdfm-Token": token },
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw refused(res);
       const blob = await res.blob();
       const hdrName = res.headers.get("X-Pdfm-Filename");
       let dlName = file.name || "document.pdf";
@@ -214,9 +220,9 @@
       a.click();
       a.remove();
       setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 15000);
-      setStatus(`Downloaded “${dlName}”.`, "ok");
+      setStatus(`“${dlName}” is on this phone now.`, "ok");
     } catch (err) {
-      setStatus(`Download failed: ${err?.message || err}`, "err");
+      setStatus(`That didn't work. ${why(err)}`, "err");
     }
   }
 
@@ -230,12 +236,12 @@
         headers: { "X-Pdfm-Token": token },
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!res.ok) throw refused(res, data);
       const files = data.files || [];
       if (!files.length) {
         const p = document.createElement("p");
         p.className = "desk-empty";
-        p.textContent = "No documents open on desktop yet. Open a PDF/EPUB/CBZ on your computer and tap Refresh.";
+        p.textContent = "No file is open there yet. Open one in ZPDF on the computer, then tap Refresh.";
         deskList.replaceChildren(p);
         return;
       }
@@ -262,7 +268,7 @@
     } catch (err) {
       const p = document.createElement("p");
       p.className = "desk-empty";
-      p.textContent = `Could not load desktop files: ${err?.message || err}`;
+      p.textContent = why(err);
       deskList.replaceChildren(p);
     }
   }
@@ -272,7 +278,7 @@
     for (const f of camInput.files || []) scanPages.push(f);
     camInput.value = "";
     renderQueue();
-    setStatus(`${scanPages.length} page(s) ready — add more or tap Send.`);
+    setStatus("");
   });
   scanSend.addEventListener("click", () => upload(scanPages, "scan"));
 

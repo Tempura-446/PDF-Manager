@@ -1692,6 +1692,7 @@ body.reader-mode #reader-host { display: block; flex: 1; min-height: 0; max-widt
   flex-shrink: 0;
   margin-bottom: 0;
 }
+.shelf-grid.list-view .shelf-badge { inset: auto 0 0 0; padding: 0; border-radius: 0; font-size: 9px; text-align: center; }  /* (a strip: the cover stays visible) */
 .shelf-grid.list-view .shelf-fav-btn { top: 8px; right: 42px; left: auto; opacity: 0.85; }
 .shelf-grid.list-view .shelf-info-btn { top: 8px; right: 10px; left: auto; opacity: 0.85; }
 .shelf-more-bar {

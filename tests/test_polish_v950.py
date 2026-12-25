@@ -178,7 +178,7 @@ def test_v950_frontend_wiring():
     assert "_stopReadAloud()" in render_js
 
     assert "/api/companion/files" in mobile_html
-    assert "Grab from Desktop" in mobile_html
+    assert "Get a file from the computer" in mobile_html
     assert "thumb-rm" in mobile_html
     assert "thumb-mv" in mobile_html
 

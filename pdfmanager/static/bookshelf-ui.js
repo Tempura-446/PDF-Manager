@@ -562,6 +562,12 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
     }
   };
 
+  /** New buttons for a row, and the keyboard stays on the one it was on. */
+  const refill = (bar, ...parts) => {
+    const at = [...bar.querySelectorAll("button")].indexOf(document.activeElement);
+    bar.replaceChildren(...parts);
+    if (at >= 0) bar.querySelectorAll("button")[at]?.focus();
+  };
   const renderControlsBar = (fmtCounts = {}) => {
     const totalAll = Number(fmtCounts.all) || 0;
     if (!totalAll && !activeFmt && !activeStatus) {
@@ -577,6 +583,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
     ].map(([val, lbl]) => el("button", {
       type: "button",
       class: activeFmt === val ? "shelf-ctrl-pill active" : "shelf-ctrl-pill",
+      "aria-pressed": String(activeFmt === val),
       onclick: () => {
         activeFmt = val;
         visibleLimit = 60;
@@ -592,6 +599,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
     ].map(([val, lbl]) => el("button", {
       type: "button",
       class: activeStatus === val ? "shelf-ctrl-pill active" : "shelf-ctrl-pill",
+      "aria-pressed": String(activeStatus === val),
       onclick: () => {
         activeStatus = activeStatus === val ? "" : val;
         visibleLimit = 60;
@@ -628,7 +636,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
       },
     }, listView ? "Grid view" : "List view");
 
-    shelfControlsBar.replaceChildren(
+    refill(shelfControlsBar,
       el("div", { class: "shelf-ctrl-group", role: "group", "aria-label": "Filter by format" }, ...fmtBtns),
       el("div", { class: "shelf-ctrl-group", role: "group", "aria-label": "Filter by reading status" }, ...statusBtns),
       el("div", { class: "shelf-ctrl-right" }, sortSel, layoutBtn),
@@ -680,6 +688,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
           el("button", {
             type: "button",
             class: (!favOnly && !activeTag) ? "shelf-tag-pill active" : "shelf-tag-pill",
+            "aria-pressed": String(!favOnly && !activeTag),
             onclick: () => { favOnly = false; activeTag = ""; visibleLimit = 60; refreshShelf(shelfFilter.value); },
           }, "All tags"),
         ];
@@ -687,6 +696,7 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
           pills.push(el("button", {
             type: "button",
             class: favOnly ? "shelf-tag-pill active" : "shelf-tag-pill",
+            "aria-pressed": String(favOnly),
             onclick: () => { favOnly = !favOnly; activeTag = ""; visibleLimit = 60; refreshShelf(shelfFilter.value); },
           }, `★ Favorites (${favCount})`));
         }
@@ -694,10 +704,11 @@ function buildBookshelfSection({ inHome, openInReaderById } = {}) {
           pills.push(el("button", {
             type: "button",
             class: activeTag === t.name ? "shelf-tag-pill active" : "shelf-tag-pill",
+            "aria-pressed": String(activeTag === t.name),
             onclick: () => { favOnly = false; activeTag = activeTag === t.name ? "" : t.name; visibleLimit = 60; refreshShelf(shelfFilter.value); },
           }, `${t.name} (${t.count})`));
         }
-        shelfTagsBar.replaceChildren(...pills);
+        refill(shelfTagsBar, ...pills);
       } else {
         shelfTagsBar.hidden = true;
         shelfTagsBar.replaceChildren();

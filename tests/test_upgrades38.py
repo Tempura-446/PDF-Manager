@@ -173,6 +173,7 @@ def test_the_bookshelf_names_books_and_works_by_keyboard(seen):
     assert [c.split()[0] for c in s["stops"]] == ["shelf-tag-edit", "shelf-fav-btn", "shelf-info-btn"], s["stops"]
     assert s["favorite"] == [f"Favorite: {title}", "true"] and s["details"] == title, s
     assert s["heading"] == ["mdick_v2_final.pdf"], s["heading"]
+    assert s["filter"] == [["Finished", "true", 0], ["Finished", "false", 3]], s["filter"]
     assert s["goingOn"] == title and s["found"] == title, s
     for theme, pairs in s["muted"].items():
         for ink, paper in pairs:
@@ -201,7 +202,7 @@ def test_the_main_button_is_the_same_red_everywhere(seen):
     for scheme, red in (("light", [212, 56, 44]), ("dark", [239, 90, 76])):
         at = seen["colour"][scheme]
         assert [b["name"] for b in at["start"]] == ["Open a file"], at["start"]
-        assert [b["name"] for b in at["settings"]] == ["Save"], at["settings"]
+        assert at["settings"] == [], "Settings count at once, so nothing there is the main button"
         assert len(at["tool"]) == 1, at["tool"]
         assert [b["name"] for b in at["window"]] == ["Save"], at["window"]
         assert at["onlyClose"] == [], "a window that only closes has no main button"
@@ -213,6 +214,31 @@ def test_the_main_button_is_the_same_red_everywhere(seen):
 # What the programs inside ZPDF are called says nothing to the people using it. (The list of extra models gives
 # the model's own name, in brackets after what it's for.)
 INSIDE = re.compile(r"Turbo|PDFium|C\+\+|ONNX|DirectML|FTS5|SQLite|\bRAM\b|\bLLMs?\b|\bLAN\b|SHA-256|MADLAD|PP-OCR|inpaint|neural|Kokoro|Baberu|\bLaMa\b|endpoint", re.I)
+
+
+def test_manga_lens_can_always_be_closed(seen):
+    lens = seen["lens"]
+    assert lens["1280"]["bar"]["bottom"] - lens["1280"]["bar"]["top"] < 56, "one line"
+    for width in ("1280", "700", "380"):
+        assert (lens[width]["dock"] is None) == (width == "1280"), "a narrow window has page buttons at the bottom"
+        assert lens[width]["dock"] is None or lens[width]["bar"]["bottom"] <= lens[width]["dock"], "they don't cover Manga Lens"
+        bar, close = lens[width]["bar"], lens[width]["close"]
+        assert not lens[width]["hit"], "nothing is under Close"
+        assert 0 <= close["top"] - bar["top"] < 16 and 0 <= bar["right"] - close["right"] < 16
+        assert bar["left"] >= 0 and bar["right"] <= int(width)
+    assert lens["1280"]["bar"]["left"] > 64, "the buttons at the left stay free"
+    assert lens["closed"]
+
+
+def test_the_page_for_phones(seen):
+    phone = seen["phone"]
+    assert phone["before"] is False, "nothing to send yet"
+    assert phone["one"] == ["Take another photo", "Send this page to the computer"]
+    assert phone["three"] == "Send 3 pages to the computer"
+    assert phone["small"] == [] and phone["wide"] <= 0
+    assert phone["sent"] == ["It's open on your computer now.", False, "Take a photo"]
+    assert phone["away"] == "The computer can't be reached. Is ZPDF open there, and is this phone on the same Wi-Fi?"
+    assert "Connect Phone" in phone["noKey"]
 
 
 def test_the_words_are_everyday_ones():
@@ -238,6 +264,7 @@ def test_the_words_are_everyday_ones():
     package = Path(gui.__file__).parent
     page = Words()
     page.feed((package / "gui.html").read_text(encoding="utf-8"))
+    page.feed((package / "static" / "mobile-drop.html").read_text(encoding="utf-8"))
 
     def strings(value):
         if isinstance(value, str):
@@ -255,7 +282,7 @@ def test_the_words_are_everyday_ones():
     for file in (package / "locales").glob("*.json"):
         said += [str(v) for v in json.loads(file.read_text(encoding="utf-8")).values()]
     # Texts in the scripts: what's in quotes and reads like a sentence or a name.
-    for file in (package / "static").glob("*.js"):
+    for file in [*(package / "static").glob("*.js"), package / "static" / "mobile-drop.html"]:
         for line in file.read_text(encoding="utf-8").splitlines():
             if not line.lstrip().startswith(("//", "*", "/*", "import ", "export ")):
                 said += [m for m in re.findall(r"""["`]([A-Z][^"`]* [^"`]*)["`]""", line)]

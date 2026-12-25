@@ -12,6 +12,7 @@ const { chromium } = require("playwright");
   const open = async (id, width = 1280, more = {}) => {
     const page = await browser.newPage({ viewport: { width, height: 800 }, ...more });
     page.setDefaultTimeout(15000);
+    page.on("filechooser", () => {});  // (listening from the start: asked for with the key press, it can come too late)
     page.on("pageerror", (e) => out.errors.push(String(e.stack || e)));
     // (pdf.js says so when a document is switched away from while it still fetches a page.)
     page.on("console", (m) => { if (m.type() === "error" && !/Transport destroyed|pdfPage is not loaded/.test(m.text())) out.errors.push(m.text()); });
@@ -114,7 +115,6 @@ const { chromium } = require("playwright");
     async keys() {
       const seen = (out.keys = {});
       const page = await open("");
-      page.on("filechooser", () => {});  // (listening from the start: asked for with the key press, it can come too late)
       const chooser = async () => { const [f] = await Promise.all([page.waitForEvent("filechooser", { timeout: 4000 }).catch(() => null), page.keyboard.press("Control+o")]); return !!f; };
       seen.start = await chooser();
       await page.evaluate(() => select("compress"));
@@ -280,8 +280,8 @@ const { chromium } = require("playwright");
       seen.answer = await page.textContent("#update-status");
       const before = (await stored()).check;
       await page.click("#set-check");
-      await said("Saved");
-      seen.atStart = (await stored()).check === !before;
+      // ("Saved" may still stand there from the last change.)
+      for (let i = 0; i < 40 && !(seen.atStart = (await stored()).check === !before); i++) await page.waitForTimeout(100);
       await shot(page, "settings_about");
       await page.close();
     },
@@ -342,6 +342,15 @@ const { chromium } = require("playwright");
       seen.favorite = await page.evaluate(() => [document.activeElement.getAttribute("aria-label"), document.activeElement.getAttribute("aria-pressed")]);
       await page.waitForFunction(() => [...document.querySelectorAll(".shelf-grid .shelf-cover")].every((i) => i.naturalWidth > 1));
       await shot(page, "shelf_covers");
+      // A filter says that it's chosen, and the keyboard stays on it.
+      const chosen = () => page.evaluate(() => [document.activeElement.textContent, document.activeElement.getAttribute("aria-pressed"), document.querySelectorAll(".shelf-grid .shelf-card").length]);
+      await page.getByRole("button", { name: "Finished", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => !document.querySelector(".shelf-grid .shelf-card"));
+      seen.filter = [await chosen()];
+      await page.keyboard.press("Enter");
+      await moby.waitFor();
+      seen.filter.push(await chosen());
       await moby.locator(".shelf-info-btn").click();
       seen.details = await page.textContent("dialog.book-detail-modal h3");
       await page.keyboard.press("Escape");
@@ -352,8 +361,10 @@ const { chromium } = require("playwright");
       await page.keyboard.press("PageDown");
       await page.waitForTimeout(1200);
       await home();
-      seen.goingOn = await page.locator(".continue-card .shelf-name").first().textContent();
-      await page.locator(".continue-card .continue-dismiss").first().focus();
+      // (The other parts read their files meanwhile, so the book needn't be the first one.)
+      const card = page.locator(".continue-card", { hasText: /mdick|Moby/ });
+      seen.goingOn = await card.locator(".shelf-name").textContent();
+      await card.locator(".continue-dismiss").focus();
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => ![...document.querySelectorAll(".continue-card .shelf-name")].some((n) => /Moby/.test(n.textContent)));
       // Words found inside a book name it by its title.
@@ -391,7 +402,7 @@ const { chromium } = require("playwright");
             .map(({ b, c, ink }) => ({ name: b.textContent.trim(), fill: c.slice(0, 3), ink: ink.slice(0, 3), on: b.getAttribute("aria-pressed") === "true" }));
         });
         const home = await open(null, 1280, { colorScheme });
-        at.start = await filled(home);
+        at.start = (await filled(home)).filter((b) => !b.on);  // (a chosen Bookshelf filter is filled too)
         await home.click('#nav-settings, [aria-label="Settings"], button:has-text("Settings")');
         await home.waitForSelector("dialog[open]");
         at.settings = await filled(home);
@@ -415,10 +426,64 @@ const { chromium } = require("playwright");
         await read.close();
       }
     },
+    // Manga Lens: one line where there's room, and Close in its corner where there isn't.
+    async lens() {
+      const page = await open(cfg.calm), seen = (out.lens = {});
+      await page.keyboard.press("Shift+T");
+      await page.waitForSelector(".rd-lens-bar");
+      for (const width of [1280, 700, 380]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.waitForTimeout(150);
+        seen[width] = await page.evaluate(() => {
+          const box = (e) => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+          const bar = document.querySelector(".rd-lens-bar"), close = bar.querySelector(".rd-lens-close");
+          const c = box(close), hit = [...bar.children].filter((e) => e !== close).map(box).some((r) => r.left < c.right && c.left < r.right && r.top < c.bottom && c.top < r.bottom);
+          const dock = document.querySelector(".rd-mobile-dock");
+          return { bar: box(bar), close: c, hit, dock: dock.offsetWidth ? box(dock).top : null };
+        });
+      }
+      await shot(page, "lens");
+      await page.click(".rd-lens-close");
+      seen.closed = !(await page.isVisible(".rd-lens-bar"));
+      await page.close();
+    },
+    // The page a phone gets when it scans the code of Connect Phone.
+    async phone() {
+      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true }), seen = (out.phone = {});
+      page.on("pageerror", (e) => out.errors.push(String(e.stack || e)));
+      await page.goto(url.replace("/#token", "/mobile-drop#token"));
+      await page.waitForSelector(".desk-row");
+      seen.before = await page.isVisible("#scan-send");
+      const photo = await page.screenshot({ type: "jpeg" });
+      const take = (n) => page.setInputFiles("#cam-input", Array.from({ length: n }, (_, i) => ({ name: `p${i}.jpg`, mimeType: "image/jpeg", buffer: photo })));
+      await take(1);
+      seen.one = [await page.innerText("#cam-btn"), await page.innerText("#scan-send")];
+      await take(2);
+      seen.three = await page.innerText("#scan-send");
+      seen.small = await page.evaluate(() => [...document.querySelectorAll("button")].filter((b) => b.offsetWidth && Math.min(b.offsetWidth, b.offsetHeight) < 30).map((b) => b.title || b.textContent));
+      seen.wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      await shot(page, "phone");
+      await page.click("#scan-send");
+      await page.waitForSelector("#status.ok");
+      seen.sent = [await page.innerText("#status"), await page.isVisible("#scan-send"), await page.innerText("#cam-btn")];
+      await page.route("**/api/companion/**", (r) => r.abort());
+      await page.click("#desk-refresh");
+      await page.waitForSelector(".desk-empty");
+      seen.away = await page.innerText(".desk-empty");
+      await page.goto("about:blank");
+      await page.goto(url.replace(/\/#token.*/, "/mobile-drop"));
+      seen.noKey = await page.innerText("#status");
+      await page.close();
+    },
   };
   try {
-    await Promise.all(Object.entries(parts).filter(([name]) => !cfg.only || cfg.only === name)
-      .map(([name, part]) => part().catch((e) => out.errors.push(`${name}: ${e.stack || e}`))));
+    const left = Object.entries(parts).filter(([name]) => !cfg.only || cfg.only === name);
+    const run = ([name, part]) => part().catch((e) => out.errors.push(`${name}: ${e.stack || e}`));
+    // What a phone sends opens in every window, so its part waits until the others are done.
+    const last = left.splice(0).filter((one) => one[0] === "phone" || !left.push(one));
+    const worker = async () => { for (let next; (next = left.shift()); ) await run(next); };
+    await Promise.all([1, 2, 3, 4].map(worker));  // (all at once is too much for a small machine)
+    for (const one of last) await run(one);
   } finally {
     await browser.close();
   }
