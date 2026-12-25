@@ -34,7 +34,7 @@ def everywhere(path, name=NAME):
     c.save()
     D, N = pikepdf.Dictionary, pikepdf.Name
     with pikepdf.open(path, allow_overwriting_input=True) as pdf:
-        with pdf.open_metadata(set_pikepdf_as_editor=False) as meta:
+        with pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False) as meta:  # (an older pikepdf drops the subject)
             meta["dc:title"], meta["dc:creator"] = f"Contract with {name}", [name]
             meta["pdf:Keywords"], meta["pdfaid:part"] = f"contract, {name}, 2026", "2"
         second, third = pdf.pages[1], pdf.pages[2]
