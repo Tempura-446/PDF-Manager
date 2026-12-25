@@ -45,7 +45,7 @@ jobs:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     if: vars.PC_RUNNER != 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -154,7 +154,7 @@ jobs:
       - name: Install
         run: python -m pip install -e ".[test]"
       - name: Check benchmark thresholds
-        run: python packaging/benchmark.py --pages 10 --workloads compare compare_scanned redact_remove redact_image textedit library_index turbo_render --repeats 1 --thresholds packaging/perf_thresholds.json --threshold-multiplier 1.5
+        run: python packaging/benchmark.py --pages 10 --workloads compare compare_scanned redact_remove redact_image textedit library_index turbo_render wordpage pdfafix --repeats 1 --thresholds packaging/perf_thresholds.json --threshold-multiplier 1.5
 
   # On the owner's PC: the whole suite in a fresh virtual environment, so the
   # PC's own Python and its packages are left as they are.
