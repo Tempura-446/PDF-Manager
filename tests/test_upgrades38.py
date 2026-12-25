@@ -14,6 +14,7 @@ import pytest
 from reportlab.pdfgen import canvas
 
 from pdfmanager import appdata, gui
+from test_redact_places import everywhere
 
 HERE = Path(__file__).parent
 
@@ -41,7 +42,9 @@ def seen(tmp_path_factory):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             opened = srv.RequestHandlerClass.opened
-            cfg = {name: opened.add(a_pdf(folder / f"{name}.pdf", 5)) for name in ("report", "menu", "calm")}
+            cfg = {name: opened.add(a_pdf(folder / f"{name}.pdf", 5)) for name in ("report", "menu", "calm", "twice")}
+            clean = everywhere(folder / "clean.pdf")
+            cfg |= {"clean": opened.add(clean), "cleanPath": str(clean)}
             cfg |= {"three": [opened.add(a_pdf(folder / f"{name}.pdf", 2)) for name in ("One", "Two", "Three")], "shots": os.environ.get("ZPDF_SHOTS"),
                    "only": os.environ.get("ZPDF_ONLY")}
             run = subprocess.run([node, str(HERE / "upgrades38.js"), url, json.dumps(cfg)],
@@ -108,6 +111,16 @@ def test_opening_a_bar_moves_nothing(seen):
     assert all(step == wide["start"] for step in wide.values()), wide
     assert narrow["start"]["side"] and narrow["closed"] == narrow["start"], narrow
     assert not any(narrow[step]["side"] for step in ("edit", "annotate", "find")), narrow
+
+
+def test_clean_those_too(seen):
+    clean = seen["clean"]
+    asked = clean["asked"]
+    assert asked["title"] == "“Jane Doe” is still in the file" and asked["buttons"] == ["Leave them", "Clean those too"], asked
+    assert len(asked["places"]) == 6 and asked["places"][0].startswith("The document's details (") and "A link on page 2" in asked["places"], asked
+    assert "Also removed, because it says it: the attached file letter.txt." in clean["done"] and clean["title"] == "Contract with ███", clean
+    assert "“of the report” can still be read on pages 2, 3, 4, 5." in clean["others"] and clean["marked"] == "Black out 4 areas", clean
+    assert "Also taken out of" in clean["tool"] and "Checked: nothing redacted is left" in clean["tool"] and clean["offered"] == 0, clean
 
 
 def contrast(a, b):

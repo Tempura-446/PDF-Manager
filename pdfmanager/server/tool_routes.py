@@ -98,7 +98,8 @@ class ToolRoutesMixin:
 
     def _redact_find(self, body):
         """Where the Redact tool's words and kinds of numbers are found, so
-        the page editor can show them before anything is blacked out."""
+        the page editor can show them before anything is blacked out ("words":
+        a list of what the reader blacked out, to find it elsewhere)."""
         fields, uploads = _parse_multipart(self.headers.get("Content-Type", ""), body)
         if not uploads:
             raise UserError("no file")
@@ -109,7 +110,7 @@ class ToolRoutesMixin:
             found = redact.find_text(path, terms, patterns,
                                      case_sensitive=_bool(fields.get("case_sensitive")),
                                      whole_words=_bool(fields.get("whole_words")),
-                                     password=fields.get("password") or None)
+                                     password=fields.get("password") or None, words=self._words(fields.get("words")))
         return self._send(HTTPStatus.OK, {"boxes": {str(p + 1): [list(b) for b in boxes]
                                                     for p, boxes in found.items()}})
 
@@ -118,7 +119,9 @@ class ToolRoutesMixin:
         ("boxes": {"1": [[x0, y0, x1, y1]]} in PDF points from the bottom
         left of each page); sends back the redacted PDF, and in
         X-Pdfm-Redacted how many areas, on which pages, and which pages had
-        to become pictures (and why)."""
+        to become pictures (and why), and where the words still are: the
+        "hidden" places (said shorter in "places"), which /api/redact/clean
+        takes them out of given "terms", and the pages that show them ("shown")."""
         fields, uploads = _parse_multipart(self.headers.get("Content-Type", ""), body)
         if not uploads:
             raise UserError("no file")
@@ -136,7 +139,46 @@ class ToolRoutesMixin:
             _keep_protected(src, out, password)
             data = out.read_bytes()
         summary = {"areas": sum(report.values()), "pages": list(report),
-                   "pictures": {str(k): v for k, v in report.pictures.items()}}
+                   "pictures": {str(k): v for k, v in report.pictures.items()}, **self._still_there(report)}
+        return self._send(HTTPStatus.OK, data, "application/pdf",
+                          {"X-Pdfm-Redacted": json.dumps(summary, ensure_ascii=True)})
+
+    @staticmethod
+    def _words(raw):
+        try:
+            return [str(t) for t in json.loads(raw or "[]") if str(t).strip()]
+        except (ValueError, TypeError):
+            raise UserError("the list of words is damaged; black it out again") from None
+
+    @staticmethod
+    def _still_there(report):
+        """Where blacked-out words still are, short enough for a header."""
+        found = (report.proof or {}).get("found") or []
+        said = [f["what"].lower() for f in found]
+        shown = {int(m.group(1)) for f in found if (m := re.fullmatch(r"the text of page (\d+)", f["where"]))}
+        terms, room = [], 20_000
+        for term in report.terms if found else ():
+            if any(" ".join(term.lower().split())[:80] == what for what in said) and (room := room - len(term)) > 0:
+                terms.append(term)
+        hidden = redact.hidden_places(report.proof)[:200] if report.proof else []
+        return {"hidden": hidden, "places": redact.places_said(hidden), "shown": sorted(shown)[:500], "terms": terms}
+
+    def _redact_clean(self, body):
+        """After Black out: take the words that were under the boxes
+        ("terms", as _redact_apply gave them) out of the places no page
+        shows. Sends back the PDF, and what was "cleaned" in X-Pdfm-Redacted."""
+        fields, uploads = _parse_multipart(self.headers.get("Content-Type", ""), body)
+        if not uploads:
+            raise UserError("no file")
+        terms = self._words(fields.get("terms"))
+        password = fields.get("password") or None
+        with tempfile.TemporaryDirectory(prefix="pdfm-") as tmp:
+            src, out = Path(tmp) / "file.pdf", Path(tmp) / "cleaned.pdf"
+            src.write_bytes(uploads[0][2])
+            report = redact.clean(src, out, terms, password=password)
+            _keep_protected(src, out, password)
+            data = out.read_bytes()
+        summary = {"cleaned": report.cleaned, "words": redact.cleaned_words(report.cleaned) if report.cleaned else "", **self._still_there(report)}
         return self._send(HTTPStatus.OK, data, "application/pdf",
                           {"X-Pdfm-Redacted": json.dumps(summary, ensure_ascii=True)})
 

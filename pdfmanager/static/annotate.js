@@ -24,6 +24,16 @@ function viewRect(viewport, [x0, y0, x1, y1]) {
 }
 
 
+/** What the server said about a redaction. */
+function said(res) {
+  try { return JSON.parse(res.headers.get("X-Pdfm-Redacted") || "{}"); } catch (e) { return {}; }  // the default words do
+}
+/** “Jane Doe”, or how many there are when it's more than two. */
+function quoted(words) {
+  const short = (w) => `“${w.length > 40 ? w.slice(0, 38) + "…" : w}”`;
+  return words.length > 2 ? `Some of what you blacked out` : words.map(short).join(" or ") || "What you blacked out";
+}
+
 /** The set of tools (one of the bar's two) that ``mode`` belongs to. */
 const EDITS = new Set(["EDITTEXT", "IMAGES", "LINKS", "REDACT"]);
 const setOf = (mode) => (EDITS.has(mode) ? "edit" : "annotate");
@@ -1324,24 +1334,70 @@ export const Annotating = (Base) => class extends Base {
       el("p", {}, "Until then, Undo (Ctrl+Z) brings it back. Saving makes a redacted copy beside the original, unless you choose to replace it.")],
       [["cancel", "Cancel"], ["ok", count === 1 ? "Black out 1 area" : `Black out ${count} areas`, true]]);
     if (answer !== "ok") return;
+    let done = {};
     const boxes = Object.fromEntries(Object.entries(marks).filter(([, list]) => list.length));
     await this._changeDocument((bytes, t) => this._post("/api/redact/apply", bytes, t, { boxes: JSON.stringify(boxes) }), {
       failure: "Could not redact: ",
       kind: "redact",  // Save makes a redacted copy from now on; replacing the original is asked
       after: (res) => {
-        let done = {};
-        try { done = JSON.parse(res.headers.get("X-Pdfm-Redacted") || "{}"); } catch (e) { /* the default words do */ }
+        done = said(res);
         const pictures = Object.entries(done.pictures || {});
         let message = `Blacked out ${done.areas || count} area${(done.areas || count) === 1 ? "" : "s"}.`;
         if (pictures.length) {
           message += ` Page${pictures.length === 1 ? "" : "s"} ${pictures.map(([p]) => p).join(", ")} became `
             + `${pictures.length === 1 ? "a picture" : "pictures"} (${[...new Set(pictures.map(([, why]) => why))].join("; ")}).`;
         }
-        this.toast(message + " Save a redacted copy to keep it.", 12000, [["Save redacted copy…", () => this.saveRedacted()],
-          ...(tab.fileId ? [["Replace original", () => this.replaceWithRedacted()]] : [])]);
+        this.#redacted(message, tab, done);
       },
     });
     if (this.markupMode === "REDACT") this.#showRedactCount();
+    if (done.hidden?.length && this.activeTab === tab) await this.#cleanHidden(tab, done);
+  }
+
+  /** After blacking out: what was done, where the words can still be seen, and how to keep it. */
+  #redacted(message, tab, { shown = [], terms = [] } = {}) {
+    if (shown.length && terms.length) {
+      const pages = shown.length > 6 ? `${shown.slice(0, 6).join(", ")} and ${shown.length - 6} more` : shown.join(", ");
+      this.toast(`${message} ${quoted(terms)} can still be read on page${shown.length === 1 ? "" : "s"} ${pages}.`, 15000,
+        [["Mark it there too", () => this.#markWords(tab, terms)], ["Save redacted copy…", () => this.saveRedacted()]]);
+      return;
+    }
+    this.toast(message + " Save a redacted copy to keep it.", 12000, [["Save redacted copy…", () => this.saveRedacted()],
+      ...(tab.fileId ? [["Replace original", () => this.replaceWithRedacted()]] : [])]);
+  }
+
+  /** The words are gone from the page, but the file says them where no page shows it: take them out of there too? */
+  async #cleanHidden(tab, { hidden, places: all = hidden, terms }) {
+    const places = all.slice(0, 8), files = hidden.some((where) => /attached file/.test(where));
+    const answer = await this._dialog(`${quoted(terms)} is still in the file`, [
+      el("p", {}, "It’s gone from the page, but the file also says it where you don’t see it:"),
+      el("ul", { class: "rd-places" }, ...places.map((where) => el("li", {}, where[0].toUpperCase() + where.slice(1))),
+        all.length > places.length ? el("li", {}, `and ${all.length - places.length} more`) : null),
+      el("p", {}, files ? "Cleaning takes it out of these places. An attached file that says it is removed whole. Undo (Ctrl+Z) brings it back."
+        : "Cleaning takes it out of these places. Undo (Ctrl+Z) brings it back.")],
+      [["leave", "Leave them"], ["clean", "Clean those too", true]]);
+    if (answer !== "clean" || this.activeTab !== tab) return;
+    await this._changeDocument((bytes, t) => this._post("/api/redact/clean", bytes, t, { terms: JSON.stringify(terms) }), {
+      failure: "Could not clean them: ",
+      kind: "redact",
+      after: (res) => { const now = said(res); this.#redacted(now.words || "Nothing was left to clean.", tab, now); },
+    });
+  }
+
+  /** Mark every place on the pages where the words can still be read, to look at before Black out. */
+  async #markWords(tab, words) {
+    if (this.activeTab !== tab) return;
+    try {
+      const res = await this._post("/api/redact/find", await this._currentBytes(), tab, { words: JSON.stringify(words) });
+      const found = await res.json();
+      if (!res.ok) throw new Error(found.error || res.statusText);
+      if (this.activeTab !== tab) return;
+      this.useTool("REDACT");
+      const pages = Object.keys(found.boxes).map(Number);
+      for (const n of pages) this.#addRedactions(n, found.boxes[n]);
+      if (pages.length) this.pdfViewer.currentPageNumber = Math.min(...pages);
+      this.toast(pages.length ? "Marked. Click × on what should stay, then Black out." : "Nothing more was found on the pages.", 8000);
+    } catch (e) { this.toast("Could not look for it: " + (e.message || e)); }
   }
   // -- end of reader redaction --
 };

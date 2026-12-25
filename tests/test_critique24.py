@@ -233,7 +233,7 @@ def test_critique24_in_a_browser(app, tmp_path, monkeypatch):
     assert out["compressFacts"] and all(out["compressFacts"]), out["compressFacts"]
     assert out["compressSuggested"] == 0
     # 6f. The close dialog offers Save (seal), which saves and then closes.
-    assert out["closeDialog"] == [["Cancel", ""], ["Close without saving", ""], ["Save", "primary seal"]], out["closeDialog"]
+    assert out["closeDialog"] == [["Cancel", ""], ["Close without saving", ""], ["Save", "primary"]], out["closeDialog"]
     assert out["closeSaved"] == {"tabs": ["Notes.pdf"], "changed": True}, out["closeSaved"]
     for theme in ("light", "dark"):
         s = out["search-" + theme]

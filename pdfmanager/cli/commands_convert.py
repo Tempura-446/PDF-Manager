@@ -335,7 +335,7 @@ def run_redact(a, src, out, pw):
     # -- end of true redaction --
     found = redact.redact(src, out, terms=a.text or [], patterns=patterns, boxes=a.box or [],
                           case_sensitive=a.case_sensitive, whole_words=a.whole_words,
-                          dpi=a.dpi, password=pw, method=method)
+                          dpi=a.dpi, password=pw, method=method, clean=getattr(a, "clean_hidden", False))
     # -- true redaction --
     extra = "".join(f"; page {page} became a picture ({why})"
                     for page, why in getattr(found, "pictures", {}).items())
@@ -346,8 +346,10 @@ def run_redact(a, src, out, pw):
     # -- end of true redaction --
     if not found:
         return f"{out}  (nothing found to redact{extra})"
+    if getattr(found, "cleaned", None):
+        print(f"  {redact.cleaned_words(found.cleaned)}")
     if getattr(found, "proof", None):
-        print(f"  {redact.proof_words(found.proof)}")
+        print(f"  {redact.proof_words(found.proof, '--clean-hidden')}")
     return f"{out}  ({sum(found.values())} area(s) on page(s) {', '.join(map(str, found))}{extra})"
 
 

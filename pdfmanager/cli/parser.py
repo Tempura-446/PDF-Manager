@@ -359,6 +359,9 @@ def _register_edit_and_security_commands(per_file, other):
                     help="remove: take out what's under the boxes, the rest of the page stays "
                          "searchable text (default; pages that can't be edited safely become "
                          "pictures); image: turn every redacted page into a picture")
+    sp.add_argument("--clean-hidden", action="store_true",
+                    help="take the words out of the title, keywords, form values, comments and links "
+                         "as well, and remove attached files that say them")
 
     sp = per_file("form", commands_convert.run_form,
                   "add fillable form fields (without --field: list the fields already there)")

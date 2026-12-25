@@ -501,6 +501,9 @@ OPERATIONS = [
                 _f("reason_code", "Redaction reason code (optional)", "text", "",
                    placeholder="(b)(6) or GDPR Art. 17",
                    hint="Recorded in the redaction log and stamped on rasterized boxes."),
+                _f("clean_hidden", "Clean hidden places too", "check", False,
+                   hint="Takes the words out of the title, keywords, form values, comments and links as well, "
+                        "and removes attached files that say them."),
                 _f("export_log", "Also save redaction log (.json)", "check", False),
                 # -- true redaction --
                 _f("method", "How", "select", "remove",

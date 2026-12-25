@@ -1049,7 +1049,8 @@ async function showResult(name, blob, resultId, note = "", skipped = []) {
     el("div", { class: "result-body" },
       el("div", { class: "result-title" }, icon("check"), "Done"),
       el("div", { class: "result-name" }, name), subEl,
-      note ? el("div", { class: "result-note" }, ...note.split("\n").map((line) => el("div", /^Careful\b/.test(line) ? { class: "careful" } : {}, line))) : null,
+      note ? el("div", { class: "result-note" }, ...note.split("\n").map((line) => el("div", /^Careful\b/.test(line) ? { class: "careful" } : {}, line)),
+        /“Clean those too”/.test(note) && $("f-clean_hidden") ? el("button", { type: "button", class: "btn sm", onclick: () => { $("f-clean_hidden").checked = true; run(false); } }, "Clean those too") : null) : null,
       // Files that couldn't be opened were left out: said again here, by name.
       skipped.length ? el("div", { class: "result-skipped" }, icon("alert"),
         el("span", {}, `${plural(skipped.length, "file")} ${skipped.length === 1 ? "was" : "were"} left out (can't be opened): `, el("b", {}, skipped.join(", ")))) : null,

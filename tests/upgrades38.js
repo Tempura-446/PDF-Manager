@@ -176,6 +176,60 @@ const { chromium } = require("playwright");
         await page.close();
       }
     },
+    // Blacked out on the page, but still said in hidden places or on other pages: one button for each.
+    async clean() {
+      const seen = (out.clean = {});
+      const blackOut = async (page, words) => {
+        await page.evaluate(() => { reader.useTool("REDACT"); });
+        const at = await page.evaluate((t) => {
+          const node = [...document.querySelectorAll(".page[data-page-number='1'] .textLayer span")].find((s) => s.textContent.includes(t)).firstChild;
+          const range = document.createRange(), from = node.data.indexOf(t);
+          range.setStart(node, from); range.setEnd(node, from + t.length);
+          const b = range.getBoundingClientRect();
+          return [b.left, b.top, b.right, b.bottom];
+        }, words);
+        await page.mouse.move(at[0] - 1, at[1] - 3);
+        await page.mouse.down();
+        await page.mouse.move(at[2] + 1, at[3] + 3, { steps: 4 });
+        await page.mouse.up();
+        await page.click(".rd-redact-apply");
+        await page.click("dialog[open] button.primary");
+        await page.waitForFunction(() => reader.loading.hidden && reader.activeTab.dirty);
+      };
+      const page = await open(cfg.clean);
+      await blackOut(page, "Jane Doe");
+      await page.waitForSelector("dialog[open] .rd-places");
+      seen.asked = await page.evaluate(() => ({ title: document.querySelector("dialog[open] h3").textContent,
+        places: [...document.querySelectorAll("dialog[open] li")].map((li) => li.textContent),
+        buttons: [...document.querySelectorAll("dialog[open] .actions button")].map((b) => b.textContent) }));
+      await shot(page, "clean_asked");
+      await page.click("dialog[open] button.primary");
+      await page.waitForFunction(() => /Also taken out/.test(reader.toastEl?.textContent || ""));
+      seen.done = await page.evaluate(() => reader.toastEl.textContent);
+      seen.title = await page.evaluate(async () => (await reader.doc.getMetadata()).info.Title);
+      await page.close();
+      const twice = await open(cfg.twice);
+      await blackOut(twice, "of the report");
+      await twice.waitForFunction(() => /can still be read/.test(reader.toastEl?.textContent || ""));
+      seen.others = await twice.evaluate(() => reader.toastEl.textContent);
+      await twice.click(".rd-toast button:has-text('Mark it there too')");
+      await twice.waitForFunction(() => /^Black out \d+ areas/.test(document.querySelector(".rd-redact-apply").textContent));
+      seen.marked = await twice.textContent(".rd-redact-apply");
+      await shot(twice, "clean_marked");
+      await twice.close();
+      // The Redact page does the same with its result.
+      const home = await open(null);
+      await home.evaluate(() => document.querySelector('#tools button[data-op="redact"], #tools button[data-id="redact"]').click());
+      await home.setInputFiles("#file-input", cfg.cleanPath);
+      await home.fill("#f-terms", "Jane Doe");
+      await home.click("#run");
+      await home.click("#result .result-note button:has-text('Clean those too')");
+      await home.waitForFunction(() => /Also taken out/.test(document.querySelector("#result .result-note")?.textContent || ""));
+      seen.tool = await home.innerText("#result .result-note");
+      seen.offered = await home.locator("#result .result-note button").count();
+      await shot(home, "clean_tool");
+      await home.close();
+    },
     // The button that does the work is the same red everywhere; teal shows what's chosen.
     async colour() {
       const seen = (out.colour = {});

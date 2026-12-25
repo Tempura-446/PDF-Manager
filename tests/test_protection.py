@@ -147,14 +147,14 @@ def test_the_check_names_where_a_redacted_word_is_still_kept(tmp_path):
     assert all(f["what"] == "John Smith" for f in proof["found"])
     assert "page 1" not in " ".join(where)             # the page itself is clean
     words = redact.proof_words(proof)
-    assert words.startswith("Careful") and "title" in words and "Remove hidden data" in words
+    assert words.startswith("Careful") and "title" in words and "“Clean those too” takes it out of there" in words
 
 
 def test_the_check_reads_a_kind_of_number_too(tmp_path):
     src = plain(tmp_path / "p.pdf", ["Card 4111 1111 1111 1111", "Mail ada@example.org"], title="for ada@example.org")
     report = redact.redact(src, tmp_path / "out.pdf", patterns=[r"[\w.]+@[\w.]+"])
     assert not report.proof["clean"]
-    assert report.proof["found"] == [{"where": "the document's details (title)", "what": "ada@example.org"}]
+    assert report.proof["found"] == [{"where": "the document's details (title)", "what": "ada@example.org", "hidden": True}]
 
 
 def test_boxes_leave_nothing_under_them(tmp_path):
