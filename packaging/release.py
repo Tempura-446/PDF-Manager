@@ -248,7 +248,61 @@ def publish(root, version, changelog, out_dir, checks=True, dry_run=False, sign_
     except Exception as exc:
         raise ReleaseError(f"ZPDF {version} is published on {RELEASES}, but pushing its tag failed ({exc}); "
                            f"push it with: git push origin {tag}") from None
+    _update_releases_readme(version, root)
     return files
+
+
+def update_readme_text(readme, version):
+    """Rewrite the Latest Release header and download table links in
+    ZPDF-releases README.md to point at ``version``."""
+    updated = re.sub(
+        r"(## Latest Release \(`v)\d+\.\d+\.\d+(`\))",
+        rf"\g<1>{version}\g<2>",
+        readme,
+        count=1,
+    )
+    updated = re.sub(
+        r"(releases/download/v)\d+\.\d+\.\d+/",
+        rf"\g<1>{version}/",
+        updated,
+    )
+    updated = re.sub(
+        r"(ZPDF-)\d+\.\d+\.\d+(-(?:windows-standalone|windows|macos|linux|android)\.(?:zip|dmg|apk))",
+        rf"\g<1>{version}\g<2>",
+        updated,
+    )
+    updated = re.sub(
+        r"(zpdf_)\d+\.\d+\.\d+(_amd64\.deb)",
+        rf"\g<1>{version}\g<2>",
+        updated,
+    )
+    return updated
+
+
+def _update_releases_readme(version, root):
+    """Best-effort update of ZPDF-releases README.md download table via gh api."""
+    import base64
+    import json
+
+    try:
+        raw = run(["gh", "api", f"repos/{RELEASES}/contents/README.md"], cwd=root)
+        info = json.loads(raw)
+        sha = info.get("sha")
+        content = base64.b64decode(info["content"]).decode("utf-8")
+        updated = update_readme_text(content, version)
+        if not sha or updated == content:
+            return
+        payload = json.dumps({
+            "message": f"docs: update README download links for ZPDF v{version}",
+            "content": base64.b64encode(updated.encode("utf-8")).decode("ascii"),
+            "sha": sha,
+        })
+        subprocess.run(
+            ["gh", "api", "-X", "PUT", f"repos/{RELEASES}/contents/README.md", "--input", "-"],
+            input=payload, text=True, cwd=root, check=True, capture_output=True,
+        )
+    except Exception as exc:
+        print(f"Note: could not auto-update {RELEASES} README.md ({exc})", file=sys.stderr)
 
 
 def _keygen(out_path):

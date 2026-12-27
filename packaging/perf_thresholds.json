@@ -43,6 +43,18 @@
       "min_pages_per_s": 1.4,
       "max_peak_py_mb": 32.0,
       "max_rss_mb": 280.0
+    },
+    "wordpage:10": {
+      "max_median_s": 16.0,
+      "min_pages_per_s": 0.6,
+      "max_peak_py_mb": 64.0,
+      "max_rss_mb": 320.0
+    },
+    "pdfafix:10": {
+      "max_median_s": 6.0,
+      "min_pages_per_s": 1.5,
+      "max_peak_py_mb": 24.0,
+      "max_rss_mb": 320.0
     }
   }
 }
