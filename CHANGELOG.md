@@ -4,6 +4,12 @@ What changed in each version of ZPDF. The newest is first; each section is
 also the notes of its release on
 [ZPDF-releases](https://github.com/Tempura-446/ZPDF-releases/releases).
 
+## 3.8.1
+
+- **Connect Phone and the search for network scanners no longer hang on some Macs.** To find its address on the Wi-Fi, ZPDF asked for the computer's own name, and where nobody on the network knows that name, a Mac can look for it for a long time. ZPDF now waits a second at most and goes by the network in use. In 3.7.3 and 3.8.0 the switch in Connect Phone could stand still because of this.
+- **Android, blacking out text**: what other programs had attached unseen to the remaining pages is taken out of the new file too.
+- Under the hood: the code for e-books and for finding form fields is in smaller files now, a test compares the texts of all five languages, and PDF to Word and PDF/A have speed limits that are checked with every change.
+
 ## 3.8.0
 
 The interface upgrades from the audit: what you use most is easier to reach, the words are everyday ones, and the Android app has a light look and speaks five languages.

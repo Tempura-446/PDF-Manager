@@ -10,8 +10,8 @@ android {
         applicationId = "com.tempura446.zpdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3800
-        versionName = "3.8.0"
+        versionCode = 3801
+        versionName = "3.8.1"
     }
 
     signingConfigs {
