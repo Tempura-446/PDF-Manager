@@ -46,7 +46,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import pdfmanager
-from pdfmanager import appdata, compare, core, library_index, redact, textedit, turborender
+from pdfmanager import appdata, compare, core, library_index, pdfafix, redact, textedit, turborender, wordpage
 
 
 ALL_WORKLOADS = (
@@ -58,6 +58,8 @@ ALL_WORKLOADS = (
     "batch",
     "library_index",
     "turbo_render",
+    "wordpage",
+    "pdfafix",
 )
 
 
@@ -346,6 +348,24 @@ def run_benchmarks(
                     turborender.clear_cache()
                     turborender.close_doc_pool()
                 rows.append({"workload": f"turbo_render({dpi}dpi)", **res})
+
+            if "wordpage" in workloads:
+                out = root / f"wordpage_{pages}.docx"
+                res = _measure(
+                    lambda: (wordpage.convert(digital_a, out), out)[1],
+                    pages=pages,
+                    repeats=repeats,
+                )
+                rows.append({"workload": "wordpage", **res})
+
+            if "pdfafix" in workloads:
+                out = root / f"pdfafix_{pages}.pdf"
+                res = _measure(
+                    lambda: (pdfafix.convert(digital_a, out, level="2"), out)[1],
+                    pages=pages,
+                    repeats=repeats,
+                )
+                rows.append({"workload": "pdfafix", **res})
 
     return {"environment": env, "results": rows}
 

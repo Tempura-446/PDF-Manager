@@ -26,6 +26,7 @@ jobs:
     # releases are built on the PC by packaging/release.py anyway)
     if: vars.PC_RUNNER != 'true' || github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

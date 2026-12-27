@@ -100,3 +100,32 @@ def test_the_workflow_and_the_build_fit_the_script():
     workflow = (ROOT / ".github" / "workflows" / follow_release.FOLLOW).read_text(encoding="utf-8")
     assert re.findall(r'^    - cron: "\S+ (\S+) \* \* \*"', workflow, re.M) == ["*/3"]
     assert re.search(r"^permissions:\n((?:  .*\n)+)", workflow, re.M)[1].split("#")[0].split() == ["contents:", "read", "actions:", "write"]
+
+
+def test_update_readme_text():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("zpdf_release", ROOT / "packaging" / "release.py")
+    assert spec is not None and spec.loader is not None
+    release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release)
+
+    sample = (
+        "## Latest Release (`v3.4.0`)\n"
+        "| **Windows** | [`ZPDF-3.4.0-windows-standalone.zip`]"
+        "(https://github.com/Tempura-446/ZPDF-releases/releases/download/v3.4.0/ZPDF-3.4.0-windows-standalone.zip) |\n"
+        "| **macOS** | [`ZPDF-3.4.0-macos.dmg`]"
+        "(https://github.com/Tempura-446/ZPDF-releases/releases/download/v3.4.0/ZPDF-3.4.0-macos.dmg) |\n"
+        "| **Linux** | [`zpdf_3.4.0_amd64.deb`]"
+        "(https://github.com/Tempura-446/ZPDF-releases/releases/download/v3.4.0/zpdf_3.4.0_amd64.deb) |\n"
+        "| **Android** | [`ZPDF-3.4.0-android.apk`]"
+        "(https://github.com/Tempura-446/ZPDF-releases/releases/download/v3.4.0/ZPDF-3.4.0-android.apk) |\n"
+        "## Highlights\n- **v3.4.0 — Old highlight**\n"
+    )
+    out = release.update_readme_text(sample, "3.8.1")
+    assert "## Latest Release (`v3.8.1`)" in out
+    assert "releases/download/v3.8.1/ZPDF-3.8.1-windows-standalone.zip" in out
+    assert "releases/download/v3.8.1/ZPDF-3.8.1-macos.dmg" in out
+    assert "releases/download/v3.8.1/zpdf_3.8.1_amd64.deb" in out
+    assert "releases/download/v3.8.1/ZPDF-3.8.1-android.apk" in out
+    assert "- **v3.4.0 — Old highlight**" in out  # historical highlights untouched

@@ -161,7 +161,7 @@ class PageToolsKeepAndRemoveTest {
             val src = threePages("tied.pdf", tie)
             val out = file("redacted.pdf")
             val boxes = mapOf(0 to listOf(RedactionBox(0f, 0f, 1f, 0.5f)))
-            assertEquals(1, MobilePdfTools.replaceRedactedPages(src, out, boxes, emptyMap(), null, picture()))
+            assertEquals(1, MobilePdfTools.replaceRedactedPages(src, out, boxes, emptyMap(), null, picture = picture()))
             assertEquals(what, listOf("", "Public two", "Public three"), texts(out))
             assertFalse("blacking out, with $what", holds(out, SECRET))
         }
@@ -172,7 +172,7 @@ class PageToolsKeepAndRemoveTest {
         val out = file("redacted.pdf")
         MobilePdfTools.replaceRedactedPages(
             threePages("plain.pdf"), out, mapOf(0 to listOf(RedactionBox(0f, 0f, 1f, 0.5f))),
-            mapOf(0 to listOf(StickyNote(0.5f, 0.75f, "Ask Zoë"))), null, picture(),
+            mapOf(0 to listOf(StickyNote(0.5f, 0.75f, "Ask Zoë"))), null, picture = picture(),
         )
         PDDocument.load(out).use { pd ->
             val note = pd.getPage(0).annotations.single()
@@ -316,5 +316,34 @@ class PageToolsKeepAndRemoveTest {
             fail("an empty watermark")
         } catch (_: IllegalArgumentException) {
         }
+    }
+
+    @Test
+    fun redactionScrubsHiddenMetadata() {
+        val src = threePages("hidden_meta.pdf") { pd, pages ->
+            pd.documentInformation.title = "Confidential $SECRET"
+            pd.documentInformation.author = "Agent $SECRET"
+            pd.documentInformation.keywords = SECRET
+            pages[1].cosObject.setItem(
+                COSName.getPDFName("PieceInfo"),
+                COSDictionary().apply { setString(COSName.getPDFName("Private"), SECRET) },
+            )
+        }
+        val out = file("hidden_meta_redacted.pdf")
+        MobilePdfTools.replaceRedactedPages(
+            src,
+            out,
+            mapOf(0 to listOf(RedactionBox(0.05f, 0.05f, 0.95f, 0.25f))),
+            emptyMap(),
+            null,
+        ) {
+            MobilePdfTools.PagePicture(
+                Bitmap.createBitmap(100, 140, Bitmap.Config.ARGB_8888),
+                612f,
+                792f,
+            )
+        }
+        assertFalse("hidden metadata must be scrubbed after redaction", holds(out, SECRET))
+        assertEquals(3, PDDocument.load(out).use { it.numberOfPages })
     }
 }
